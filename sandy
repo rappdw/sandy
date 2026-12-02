@@ -3492,7 +3492,7 @@ _sandy_rsy_remote_ws_ok() {   # $1 = --rsync|--rsync-from  $2 = host  $3 = works
     elif [ "$_SANDY_GR_SANDY" = 1 ] || [ "$6" = guard=sandy ]; then
         error "$1: refusing the workspace $3 on $2: it is, is inside, or holds that host's sandy state directory ($5)."
     elif [ "$6" != guard=none ]; then
-        error "$1: the probe of $2 did not end with its workspace judgment, so whether $3 is that host's home or sandy state directory is unknown."
+        error "$1: the probe of $2 did not end with its workspace judgment (last line: $(_sandy_term_text "${6:-nothing}")), so whether $3 is that host's home or sandy state directory is unknown."
     else
         return 0
     fi
@@ -10075,7 +10075,9 @@ _SANDY_RSY_WS_CRED_SH='_rsy_ws_creds() {
 # (dash, and the macOS /bin/sh, have it), so a spelling pwd -P does not fold
 # (letter case, a firmlink, a bind mount) is still seen. The probe prints the
 # verdict as its LAST line and the caller reads only the last line, so a path
-# holding a newline earlier in the output cannot forge it.
+# holding a newline earlier in the output cannot forge it. A shell whose test
+# has no -ef (it would call every pair different) prints unknown, which the
+# caller refuses like a missing verdict.
 _SANDY_RSY_GUARD_SH='_rsy_anc() {
     _ra_a="$1"
     [ -n "$_ra_a" ] && [ -n "$2" ] || return 1
@@ -10086,6 +10088,7 @@ _SANDY_RSY_GUARD_SH='_rsy_anc() {
     done
 }
 _rsy_guard() {
+    if ! [ / -ef / ] 2>/dev/null; then echo unknown; return 0; fi
     if _rsy_anc "$2" "$1"; then echo home
     elif _rsy_anc "$1" "$3" || _rsy_anc "$3" "$1"; then echo sandy
     else echo none; fi

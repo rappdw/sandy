@@ -36650,6 +36650,41 @@ check "§268(16r) gitdir control: with no alias the same git directory is 'pendi
 _S268_AHP="$(cd -P "$_S268_AH" 2>/dev/null && pwd -P || true)"
 check "§268(16s) gitdir: with HOME empty, a git directory that is by identity the account's own home -> 'home' (judged only)" \
     bash -c 'test -d "$2" || exit 77; test "$1" = home || { echo "got: $1"; exit 1; }' _ "$(_s268_gdjudge "" "$_U/s" "$_S268_AHP" "$_U/g1" "$_U/g1")" "$_S268_AHP"
+# The REAL comparator (the checks above stand one in): a directory and a
+# link to it, left unresolved, are the same directory; two directories are
+# not. A comparator that compares spellings fails the first.
+_S268_SD="$(sed -n '/^_sandy_same_dir() {/,/^}$/p' "$SANDY_SCRIPT")"
+mkdir -p "$_U/sd/d" "$_U/sd/e"; ln -s d "$_U/sd/l"
+check "§268(16t) the real _sandy_same_dir: a directory and an unresolved link to it are the same; two directories are not" \
+    bash -c 'case "$1" in *"_sandy_same_dir() {"*) ;; *) echo "not extracted"; exit 1 ;; esac
+             eval "$1"
+             _sandy_same_dir "$2/d" "$2/l" && _sandy_same_dir "$2/l" "$2/d" && ! _sandy_same_dir "$2/d" "$2/e"' _ "$_S268_SD" "$_U/sd"
+# --update-sessions: its refresh loop's #636 step, run as written (extracted
+# from the comment to its fi) inside a one-pass loop: a refused workspace is
+# named with the --stop and --remove-sandbox commands and skipped; a project
+# reaches the refresh.
+_S268_UPD="$(awk 'index($0,"# #636: a session an older sandy started")>0 {on=1} on {print} on && $0=="        fi" {exit}' "$SANDY_SCRIPT")"
+_s268_upd() {   # $1 = HOME  $2 = workspace -> output
+    env -u SANDY_HOME HOME="$1" SANDY_HOME="$_U/s" S268_A="" S268_B="" bash -c '
+        set -u
+        . "$1"
+        warn() { printf "WARN %s\n" "$*"; }; info() { :; }
+        _upd_build_failed=(); _upd_refused=(); _upd_sess=sess-a; _upd_ws="$3"
+        for _upd_i in 0; do
+            eval "$2"
+            echo REFRESH
+        done
+        echo "failed=${_upd_build_failed[0]:-} refused=${_upd_refused[0]:-}"' _ "$_S268_U/judge.sh" "$_S268_UPD" "$2" 2>&1
+}
+check "§268(16u) --update-sessions: a session whose workspace is \$HOME is skipped, named, with the --stop and --remove-sandbox commands, and marked refused" \
+    bash -c 'case "$1" in *"_sandy_workspace_judge"*) ;; *) echo "step not extracted"; exit 1 ;; esac
+             o="$2"; printf "%s\n" "$o"
+             printf "%s\n" "$o" | grep -qF "WARN   sess-a: sandy now refuses its workspace $3 (it is your home directory)" &&
+             printf "%s\n" "$o" | grep -qF "End it with: sandy --stop --workspace $3; then sandy --remove-sandbox --workspace $3" &&
+             ! printf "%s\n" "$o" | grep -q REFRESH && printf "%s\n" "$o" | grep -qx "failed=1 refused=1"' \
+    _ "$_S268_UPD" "$(_s268_upd "$_U/h" "$_U/h")" "$_U/h"
+check "§268(16v) control: --update-sessions refreshes a session in an ordinary project" \
+    bash -c 'o="$1"; printf "%s\n" "$o"; printf "%s\n" "$o" | grep -qx REFRESH && ! printf "%s\n" "$o" | grep -q WARN' _ "$(_s268_upd "$_U/h" "$_U/plain")"
 # macOS: the real aliases, through the launcher. A case-folded spelling of
 # HOME (APFS is case-insensitive by default) and the firmlinked
 # /System/Volumes/Data spelling. Skipped elsewhere, and on a case-sensitive
@@ -36674,7 +36709,7 @@ if [ "$(uname -s)" = Darwin ]; then
 else
     skip "§268(16j-k) macOS only: the case-folded and /System/Volumes/Data spellings of \$HOME through the launcher (here: $(uname -s))"
 fi
-unset _U _S268_AH _S268_AHP _S268_U
+unset _U _S268_AH _S268_AHP _S268_U _S268_SD _S268_UPD
 # (17)-(23) a sandbox an older sandy made for the home directory: made by a
 # COPY of this sandy whose judgment allows everything (what sandy did before).
 # The launch's refusal then says how to remove it, and the maintenance
@@ -36777,6 +36812,21 @@ eval "$_SANDY_RSY_GUARD_SH"; _rsy_guard "$2" "$3" "$4"'"'"' _ "$@"; }
              test "$(g "$1" "$2/s/x" "$2/h" "$2/s")" = sandy &&
              test "$(g "$1" "$2/o" "$2/h" "$2/o/s2")" = sandy &&
              test "$(g "$1" "$2/o" "$2/hl" "$2/s")" = none' _ "$_S268_GSH" "$_S268_G"
+# A probe shell whose test has no -ef would call every pair different, so
+# the verdict says unknown, which the caller refuses. Run in bash with `[`
+# shimmed to refuse -ef, as such a shell would.
+check "§268(29b) the probe's verdict on a shell without -ef: unknown, not none (a home workspace must not pass as allowed)" \
+    bash -c 'eval "$1"; eval "$_SANDY_RSY_GUARD_SH"
+             command -v _rsy_guard >/dev/null || { echo "not extracted"; exit 1; }
+             test "$(_rsy_guard "$2/h" "$2/h" "$2/s")" = home || { echo "real test: no home verdict"; exit 1; }
+             [() { case "${2:-}" in -ef) return 2 ;; esac; builtin [ "$@"; }
+             test "$(_rsy_guard "$2/h" "$2/h" "$2/s")" = unknown && test "$(_rsy_guard "$2/o" "$2/h" "$2/s")" = unknown' _ "$_S268_GSH" "$_S268_G"
+_C=rs-unknown; : > "$_S268_R/log"
+mkdir -p "$_A6_DIR/$_C/ws" "$_S268_R/rhome/proj"
+mkdir -p "$_A6_DIR/$_C/sh/sandboxes/ws-$(printf '%s' "$(cd "$_A6_DIR/$_C/ws" && pwd -P)" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-8)"
+_a6_launch "$_C" "${_S268_RENV[@]}" S268_TAIL=guard=unknown -- --rsync desthost --dest-workspace '~/proj' --yes
+check "§268(29c) --rsync: a probe ending guard=unknown is refused, naming it (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF "did not end with its workspace judgment (last line: guard=unknown)" "$2/out" && ! grep -q "^rsync" "$3"' _ "$_A6_RC" "$_A6_DIR/$_C" "$_S268_R/log"
 # A remote HOME whose name holds a newline and a forged line: the probe's
 # home_p is overwritten, so the spellings no longer show the workspace is the
 # home directory, and a forged verdict line (guard=none) comes first. Only the
@@ -36801,7 +36851,7 @@ _a6_launch "$_C" "${_S268_RENV[@]}" S268_TAIL=junk -- --rsync desthost --dest-wo
 check "§268(32) --rsync: a probe whose last line is not its verdict is refused, naming that (rc ${_A6_RC:-none})" \
     bash -c 'test "$1" = 1 && grep -qF "did not end with its workspace judgment" "$2/out" && ! grep -q "^rsync" "$3"' _ "$_A6_RC" "$_A6_DIR/$_C" "$_S268_R/log"
 _a6_done
-unset -f _s268_ran _s268_refused _s268_allowed _s268_kill_tree _s268_bounded _s268_judge _s268_gdjudge _s268_mkgit
+unset -f _s268_ran _s268_refused _s268_allowed _s268_kill_tree _s268_bounded _s268_judge _s268_gdjudge _s268_mkgit _s268_upd
 unset _C _S268_G _S268_GSH _S268_EVIL _S268_K _S268_OLD _S268_KEEP _S268_W _S268_H8 _S268_SB _S268_R _S268_RENV _S268_RW
 echo ""
 
