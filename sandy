@@ -3379,55 +3379,78 @@ _sandy_account_home() {   # $1 = variable to set
     printf -v "$1" '%s' ~
     case "${!1}" in /*) ;; *) printf -v "$1" '%s' "" ;; esac
 }
+# _sandy_guarded_judge P: how physical path P stands to the home directory
+# and to $SANDY_HOME (#636), for the workspace (_sandy_workspace_judge) and the
+# gitdir a .git file names (_sandy_gitdir_judge). The home directory is both
+# $HOME and the account's own (_sandy_account_home), so an empty, unset or
+# wrong HOME does not hide it. Two judgments, and either one counts: the
+# physical spellings, with a path boundary (_sandy_guarded_rel), and the
+# identity of the directories along each path (_sandy_ancestor_is), which also
+# sees a spelling `pwd -P` does not fold (letter case on a case-insensitive
+# volume, a macOS firmlink, a bind mount). A $HOME, account home or
+# $SANDY_HOME that is not a directory is not judged. Sets:
+#   _SANDY_GJ_HOME   the physical home directory P is or holds, or ""
+#   _SANDY_GJ_HSAME  1 when P is that home directory itself
+#   _SANDY_GJ_SANDY  is | inside | holds ($SANDY_HOME), or ""
+#   _SANDY_GJ_SH     the physical $SANDY_HOME ("" when not judged)
+# Builtins only, apart from one `cd` per directory spelled (_sandy_phys_dir).
+_sandy_guarded_judge() {   # $1 = physical path
+    local _gq_h _gq_c _gq_a=""
+    _SANDY_GJ_HOME=""; _SANDY_GJ_HSAME=0; _SANDY_GJ_SANDY=""; _SANDY_GJ_SH=""
+    _sandy_account_home _gq_a
+    [ "$_gq_a" != "${HOME:-}" ] || _gq_a=""   # one judgment (and one cd) when they agree
+    for _gq_c in "${HOME:-}" "$_gq_a"; do
+        [ -n "$_gq_c" ] && [ -d "$_gq_c" ] || continue
+        _sandy_phys_dir "$_gq_c" _gq_h || continue
+        _sandy_guarded_rel "$1" "$_gq_h" ""
+        if [ "$_SANDY_GR_HOME" = 1 ] || _sandy_ancestor_is "$_gq_h" "$1"; then
+            _SANDY_GJ_HOME="$_gq_h"
+            if [ "$1" = "$_gq_h" ] || _sandy_same_dir "$1" "$_gq_h"; then _SANDY_GJ_HSAME=1; fi
+            break
+        fi
+    done
+    if [ -d "${SANDY_HOME:-}" ]; then _sandy_phys_dir "$SANDY_HOME" _SANDY_GJ_SH || _SANDY_GJ_SH=""; fi
+    [ -n "$_SANDY_GJ_SH" ] || return 0
+    _sandy_guarded_rel "$1" "" "$_SANDY_GJ_SH"
+    if [ "$1" = "$_SANDY_GJ_SH" ] || _sandy_same_dir "$1" "$_SANDY_GJ_SH"; then
+        _SANDY_GJ_SANDY=is
+    elif case "$1/" in "${_SANDY_GJ_SH%/}/"*) true ;; *) false ;; esac \
+         || _sandy_ancestor_is "$1" "$_SANDY_GJ_SH"; then
+        _SANDY_GJ_SANDY=inside
+    elif [ "$_SANDY_GR_SANDY" = 1 ] || _sandy_ancestor_is "$_SANDY_GJ_SH" "$1"; then
+        _SANDY_GJ_SANDY=holds
+    fi
+    return 0
+}
 # _sandy_workspace_judge DIR: whether DIR may be a workspace (#636). A
 # workspace is mounted read-write, so it must never be the home directory or
 # a directory holding it (that hands the agent ~/.ssh, cloud credentials and
 # browser profiles), nor $SANDY_HOME, a directory in it or one holding it
 # (every sandbox's credentials and history, the approval records, the host
-# config and .secrets). The home directory is both $HOME and the account's
-# own (_sandy_account_home). Sets _SANDY_WSJ_VERDICT to home, sandy, or ""
-# (allowed), _SANDY_WSJ_WHY to the reason, and _SANDY_WSJ_PHYS to DIR's
-# physical path (DIR as given when it cannot be entered: --rsync-from judges
-# the canonical path of a workspace it has yet to create).
-# Two judgments, and either refuses: the physical spellings, with a path
-# boundary (_sandy_guarded_rel, as for the gitdir), and the identity of the
-# directories along each path (_sandy_ancestor_is), which also sees a
-# spelling `pwd -P` does not fold (letter case on a case-insensitive volume,
-# a firmlink, a bind mount). A $HOME or $SANDY_HOME that is not a directory
-# is not judged.
+# config and .secrets), as _sandy_guarded_judge judges them; home first.
+# Sets _SANDY_WSJ_VERDICT to home, sandy, or "" (allowed), _SANDY_WSJ_WHY to
+# the reason, and _SANDY_WSJ_PHYS to DIR's physical path (DIR as given when it
+# cannot be entered: --rsync-from judges the canonical path of a workspace it
+# has yet to create).
 _sandy_workspace_judge() {   # $1 = directory
-    local _wj_h _wj_s="" _wj_c _wj_a=""
     _SANDY_WSJ_VERDICT=""; _SANDY_WSJ_WHY=""; _SANDY_WSJ_PHYS=""
     _sandy_phys_dir "$1" _SANDY_WSJ_PHYS || _SANDY_WSJ_PHYS="$1"
-    _sandy_account_home _wj_a
-    [ "$_wj_a" != "${HOME:-}" ] || _wj_a=""   # one judgment (and one cd) when they agree
-    for _wj_c in "${HOME:-}" "$_wj_a"; do
-        [ -n "$_wj_c" ] && [ -d "$_wj_c" ] || continue
-        _sandy_phys_dir "$_wj_c" _wj_h || continue
-        _sandy_guarded_rel "$_SANDY_WSJ_PHYS" "$_wj_h" ""
-        if [ "$_SANDY_GR_HOME" = 1 ] || _sandy_ancestor_is "$_wj_h" "$_SANDY_WSJ_PHYS"; then
-            _SANDY_WSJ_VERDICT=home
-            if [ "$_SANDY_WSJ_PHYS" = "$_wj_h" ] || _sandy_same_dir "$_SANDY_WSJ_PHYS" "$_wj_h"; then
-                _SANDY_WSJ_WHY="it is your home directory"
-            else
-                _SANDY_WSJ_WHY="it holds your home directory ($_wj_h)"
-            fi
-            return 0
+    _sandy_guarded_judge "$_SANDY_WSJ_PHYS"
+    if [ -n "$_SANDY_GJ_HOME" ]; then
+        _SANDY_WSJ_VERDICT=home
+        if [ "$_SANDY_GJ_HSAME" = 1 ]; then
+            _SANDY_WSJ_WHY="it is your home directory"
+        else
+            _SANDY_WSJ_WHY="it holds your home directory ($_SANDY_GJ_HOME)"
         fi
-    done
-    if [ -d "${SANDY_HOME:-}" ]; then _sandy_phys_dir "$SANDY_HOME" _wj_s || _wj_s=""; fi
-    [ -n "$_wj_s" ] || return 0
-    _sandy_guarded_rel "$_SANDY_WSJ_PHYS" "" "$_wj_s"
-    if [ "$_SANDY_WSJ_PHYS" = "$_wj_s" ] || _sandy_same_dir "$_SANDY_WSJ_PHYS" "$_wj_s"; then
-        _SANDY_WSJ_WHY="it is sandy's own state directory (\$SANDY_HOME)"
-    elif case "$_SANDY_WSJ_PHYS/" in "${_wj_s%/}/"*) true ;; *) false ;; esac \
-         || _sandy_ancestor_is "$_SANDY_WSJ_PHYS" "$_wj_s"; then
-        _SANDY_WSJ_WHY="it is inside sandy's own state directory (\$SANDY_HOME: $_wj_s)"
-    elif [ "$_SANDY_GR_SANDY" = 1 ] || _sandy_ancestor_is "$_wj_s" "$_SANDY_WSJ_PHYS"; then
-        _SANDY_WSJ_WHY="it holds sandy's own state directory (\$SANDY_HOME: $_wj_s)"
-    else
         return 0
     fi
+    case "$_SANDY_GJ_SANDY" in
+        is)     _SANDY_WSJ_WHY="it is sandy's own state directory (\$SANDY_HOME)" ;;
+        inside) _SANDY_WSJ_WHY="it is inside sandy's own state directory (\$SANDY_HOME: $_SANDY_GJ_SH)" ;;
+        holds)  _SANDY_WSJ_WHY="it holds sandy's own state directory (\$SANDY_HOME: $_SANDY_GJ_SH)" ;;
+        *)      return 0 ;;
+    esac
     _SANDY_WSJ_VERDICT=sandy
     return 0
 }
@@ -3733,7 +3756,7 @@ _sandy_worktree_is_ours() {   # $1 = admin dir
 # and _SANDY_GD_PHYS (the physical gitdir, when outside), _SANDY_GD_PREV (the
 # directory an approval names, for `changed`), _SANDY_GD_AT (its date).
 _sandy_gitdir_judge() {   # $1 = GITDIR_REL  $2 = GITDIR_HOST
-    local _gj_w _gj_f _gj_a _gj_b _gj_ws _gj_tg _gj_sh _gj_hm _gj_g="$2"
+    local _gj_w _gj_f _gj_a _gj_b _gj_ws _gj_tg _gj_g="$2"
     _SANDY_GD_VERDICT=none; _SANDY_GD_PHYS=""; _SANDY_GD_PREV=""; _SANDY_GD_AT=""
     _SANDY_GD_COMMON=""; _SANDY_GD_WTADMIN=""
     [ -n "$1" ] || return 0
@@ -3752,14 +3775,14 @@ _sandy_gitdir_judge() {   # $1 = GITDIR_REL  $2 = GITDIR_HOST
     fi
     # Never sandy's state or the home directory, nor a directory above
     # either (`gitdir: ../..` onto a directory holding HEAD, objects/, refs/):
-    # no approval is offered, since none could make that mount safe. Compared
-    # physically, with a path boundary, `/` holding everything.
-    _gj_sh=""; _gj_hm=""
-    if [ -d "${SANDY_HOME:-}" ]; then _sandy_phys_dir "$SANDY_HOME" _gj_sh || _gj_sh=""; fi
-    if [ -d "${HOME:-}" ]; then _sandy_phys_dir "$HOME" _gj_hm || _gj_hm=""; fi
-    _sandy_guarded_rel "$_SANDY_GD_PHYS" "$_gj_hm" "$_gj_sh"
-    if [ "$_SANDY_GR_SANDY" = 1 ]; then _SANDY_GD_VERDICT=sandy; return 0; fi
-    if [ "$_SANDY_GR_HOME" = 1 ]; then _SANDY_GD_VERDICT=home; return 0; fi
+    # no approval is offered, since none could make that mount safe. Judged
+    # as the workspace is (_sandy_guarded_judge, #636): by physical spelling,
+    # with a path boundary, `/` holding everything, and by the identity of
+    # the directories (a case-variant or firmlink spelling of $HOME is still
+    # $HOME), $HOME and the account's own home both. sandy first.
+    _sandy_guarded_judge "$_SANDY_GD_PHYS"
+    if [ -n "$_SANDY_GJ_SANDY" ]; then _SANDY_GD_VERDICT=sandy; return 0; fi
+    if [ -n "$_SANDY_GJ_HOME" ]; then _SANDY_GD_VERDICT=home; return 0; fi
     if [ -n "$_SANDY_GD_WTADMIN" ]; then
         # #582: the second recognized relationship. The admin dir names this
         # workspace's .git as its worktree, so this workspace IS that linked

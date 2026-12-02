@@ -13416,7 +13416,7 @@ _S130_DIR="$(cd "$(mktemp -d)" && pwd -P)"
 # The block, after the two helpers it resolves the gitdir with (shared with
 # the by-name symlink sweep).
 : > "$_S130_DIR/gitblk.sh"
-for _f in _sandy_gitdir_rel _sandy_gitfile_read _sandy_gitdir_host _sandy_ws_physical _sandy_is_gitdir _sandy_phys_dir _sandy_guarded_rel _sandy_gitmodules_read _sandy_gitmodules_pairs \
+for _f in _sandy_gitdir_rel _sandy_gitfile_read _sandy_gitdir_host _sandy_ws_physical _sandy_is_gitdir _sandy_phys_dir _sandy_guarded_rel _sandy_same_dir _sandy_ancestor_is _sandy_account_home _sandy_guarded_judge _sandy_gitmodules_read _sandy_gitmodules_pairs \
           _sandy_gitmodules_parse _sandy_submodule_name_ok _sandy_gitdir_submodule_of _sandy_gitdir_judge _sandy_gitdir_gate; do
     sed -n "/^$_f() {/,/^}\$/p" "$SANDY_SCRIPT" >> "$_S130_DIR/gitblk.sh"
 done
@@ -36567,7 +36567,7 @@ check "§268(16) --approvals: exit 1, an incomplete report whose error says the 
 # filesystem: it also calls S268_A and S268_B the same directory, an alias
 # no spelling reveals. The macOS checks below use the real thing.
 _S268_U="$_A6_DIR/unit"; mkdir -p "$_S268_U"
-for _f in _sandy_phys_dir _sandy_guarded_rel _sandy_same_dir _sandy_ancestor_is _sandy_account_home _sandy_workspace_judge; do
+for _f in _sandy_phys_dir _sandy_guarded_rel _sandy_same_dir _sandy_ancestor_is _sandy_account_home _sandy_guarded_judge _sandy_workspace_judge _sandy_gitdir_judge; do
     sed -n "/^$_f() {/,/^}\$/p" "$SANDY_SCRIPT"
 done > "$_S268_U/judge.sh"
 unset _f
@@ -36581,7 +36581,7 @@ _sandy_same_dir() {
 }
 STUB
 check "§268(16pre) the judgment's functions were extracted, the real comparator before the stand-in (mutation: a rename empties one and the checks below go vacuous)" \
-    bash -c 'test "$(grep -c "^_sandy_[a-z_]*() {" "$1")" = 8 && grep -q "^_sandy_ancestor_is() {" "$1" && grep -q "^_sandy_account_home() {" "$1" && bash -n "$1"' _ "$_S268_U/judge.sh"
+    bash -c 'test "$(grep -c "^_sandy_[a-z_]*() {" "$1")" = 10 && grep -q "^_sandy_ancestor_is() {" "$1" && grep -q "^_sandy_account_home() {" "$1" && grep -q "^_sandy_guarded_judge() {" "$1" && grep -q "^_sandy_gitdir_judge() {" "$1" && bash -n "$1"' _ "$_S268_U/judge.sh"
 # $1 = HOME  $2 = SANDY_HOME  $3 $4 = the alias pair (or "")  $5 = workspace
 # -> "verdict|why"
 _s268_judge() {
@@ -36614,6 +36614,42 @@ check "§268(16h) HOME naming another directory: the account's own home is still
     bash -c 'test -d "$2" || exit 77; case "$1" in home\|*) exit 0 ;; esac; echo "got: $1"; exit 1' _ "$(_s268_judge "$_U/h" "$_U/s" "" "" "$_S268_AH")" "$_S268_AH"
 check "§268(16i) control: an ordinary directory is allowed with HOME empty" \
     test "$(_s268_judge "" "$_U/s" "" "" "$_U/plain")" = "|"
+# The gitdir a .git file names (#598) gets the same judgment: a gitdir that
+# is, by identity, the home directory, a directory holding it, or $SANDY_HOME
+# (or in or above it) is the hard home/sandy verdict, never the approval
+# prompt. Here a real git directory (HEAD, objects/, refs/) that the stand-in
+# calls the same as HOME, HOME's parent, SANDY_HOME, or a directory in or
+# above it. Outside the workspace, so the verdict is reached; no submodule
+# relationship (a stub), so the control is `pending`, the prompt.
+# $1 = HOME  $2 = SANDY_HOME  $3 $4 = alias pair  $5 = gitdir -> verdict
+_s268_gdjudge() {
+    env -u SANDY_HOME HOME="$1" SANDY_HOME="$2" S268_A="$3" S268_B="$4" bash -c '
+        set -u
+        . "$1"
+        _sandy_gitdir_submodule_of() { return 1; }
+        WORK_DIR="$3"; SANDBOX_DIR=""
+        _sandy_gitdir_judge "gitdir: x" "$2"
+        printf "%s\n" "$_SANDY_GD_VERDICT"' _ "$_S268_U/judge.sh" "$5" "$_U/wsg"
+}
+_s268_mkgit() { mkdir -p "$1/objects" "$1/refs"; printf 'ref: refs/heads/main\n' > "$1/HEAD"; }
+mkdir -p "$_U/wsg" "$_U/p/h/st"; _s268_mkgit "$_U/g1"; _s268_mkgit "$_U/al/g5"
+check "§268(16l) gitdir: by identity \$HOME itself -> the hard 'home' verdict, not the prompt" \
+    test "$(_s268_gdjudge "$_U/h" "$_U/s" "$_U/h" "$_U/g1" "$_U/g1")" = home
+check "§268(16m) gitdir: by identity a directory holding \$HOME -> 'home'" \
+    test "$(_s268_gdjudge "$_U/p/h" "$_U/s" "$_U/p" "$_U/g1" "$_U/g1")" = home
+check "§268(16n) gitdir: by identity \$SANDY_HOME itself -> 'sandy'" \
+    test "$(_s268_gdjudge "$_U/h" "$_U/s" "$_U/s" "$_U/g1" "$_U/g1")" = sandy
+check "§268(16o) gitdir: in a directory that is, by identity, \$SANDY_HOME -> 'sandy'" \
+    test "$(_s268_gdjudge "$_U/h" "$_U/s" "$_U/s" "$_U/al" "$_U/al/g5")" = sandy
+check "§268(16p) gitdir: by identity a directory holding \$SANDY_HOME -> 'sandy'" \
+    test "$(_s268_gdjudge "$_U/h" "$_U/q/s" "$_U/q" "$_U/g1" "$_U/g1")" = sandy
+check "§268(16q) gitdir: sandy before home, when it is both (by identity \$HOME, with \$SANDY_HOME inside)" \
+    test "$(_s268_gdjudge "$_U/p/h" "$_U/p/h/st" "$_U/p/h" "$_U/g1" "$_U/g1")" = sandy
+check "§268(16r) gitdir control: with no alias the same git directory is 'pending' (the approval prompt), so the stand-in decides above" \
+    test "$(_s268_gdjudge "$_U/h" "$_U/s" "" "" "$_U/g1")" = pending
+_S268_AHP="$(cd -P "$_S268_AH" 2>/dev/null && pwd -P || true)"
+check "§268(16s) gitdir: with HOME empty, a git directory that is by identity the account's own home -> 'home' (judged only)" \
+    bash -c 'test -d "$2" || exit 77; test "$1" = home || { echo "got: $1"; exit 1; }' _ "$(_s268_gdjudge "" "$_U/s" "$_S268_AHP" "$_U/g1" "$_U/g1")" "$_S268_AHP"
 # macOS: the real aliases, through the launcher. A case-folded spelling of
 # HOME (APFS is case-insensitive by default) and the firmlinked
 # /System/Volumes/Data spelling. Skipped elsewhere, and on a case-sensitive
@@ -36638,7 +36674,7 @@ if [ "$(uname -s)" = Darwin ]; then
 else
     skip "§268(16j-k) macOS only: the case-folded and /System/Volumes/Data spellings of \$HOME through the launcher (here: $(uname -s))"
 fi
-unset _U _S268_AH _S268_U
+unset _U _S268_AH _S268_AHP _S268_U
 # (17)-(23) a sandbox an older sandy made for the home directory: made by a
 # COPY of this sandy whose judgment allows everything (what sandy did before).
 # The launch's refusal then says how to remove it, and the maintenance
@@ -36765,7 +36801,7 @@ _a6_launch "$_C" "${_S268_RENV[@]}" S268_TAIL=junk -- --rsync desthost --dest-wo
 check "§268(32) --rsync: a probe whose last line is not its verdict is refused, naming that (rc ${_A6_RC:-none})" \
     bash -c 'test "$1" = 1 && grep -qF "did not end with its workspace judgment" "$2/out" && ! grep -q "^rsync" "$3"' _ "$_A6_RC" "$_A6_DIR/$_C" "$_S268_R/log"
 _a6_done
-unset -f _s268_ran _s268_refused _s268_allowed _s268_kill_tree _s268_bounded _s268_judge
+unset -f _s268_ran _s268_refused _s268_allowed _s268_kill_tree _s268_bounded _s268_judge _s268_gdjudge _s268_mkgit
 unset _C _S268_G _S268_GSH _S268_EVIL _S268_K _S268_OLD _S268_KEEP _S268_W _S268_H8 _S268_SB _S268_R _S268_RENV _S268_RW
 echo ""
 
