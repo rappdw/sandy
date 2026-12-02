@@ -40,3 +40,6 @@
 [submodule "research/trueforge"]
 	path = research/trueforge
 	url = git@github.com:truefoundry/trueforge.git
+[submodule "research/strands-box"]
+	path = research/strands-box
+	url = https://github.com/strands-agents/box
