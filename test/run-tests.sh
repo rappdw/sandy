@@ -36405,6 +36405,180 @@ unset -f _s266_pids _s266_ws
 unset _S266_V _S266_BAD _S266_C _S266_T _S266_D _S266_BODY
 echo ""
 
+# ============================================================
+section "§269: on macOS a path spelled through /System/Volumes/Data (a firmlink, which pwd -P and readlink -f keep) is judged as the directory it is: a gitdir that is \$HOME or \$SANDY_HOME, and a link into \$SANDY_HOME, are refused under either spelling; a data-volume path with no other spelling is left as it is"
+# ============================================================
+# WHY. /Users/me and /System/Volumes/Data/Users/me are one directory on macOS,
+# but a firmlink is not a symbolic link: `cd -P`, `pwd -P` and `readlink -f`
+# keep the spelling they are given. The gitdir gate and the symlink check
+# compare physical paths as strings, so a `.git` file naming
+# /System/Volumes/Data$HOME was not "your home directory" (a refusal became
+# an approval prompt), and a link at a by-name path into
+# /System/Volumes/Data$SANDY_HOME was not "$SANDY_HOME" (#209's refusal
+# became a prompt). _sandy_firmlink_fold rewrites such a path to its
+# system-volume spelling when the two are the same directory (-ef).
+#
+# Linux has no firmlink. (a) drives sandy's own functions, extracted, with
+# two seams set in the harness shell only: the data-volume root
+# (_SANDY_FIRMLINK_DATA, a constant in sandy) is a fixture directory, and the
+# fixture's "data-volume" copies of $HOME and $SANDY_HOME are separate real
+# directories that _sandy_same_dir (the -ef test) is overridden to call the
+# same as the originals -- as a firmlink is, and as cd -P cannot see. In
+# (1), where no override is needed, a symlink stands in for the firmlink: -ef
+# follows it. (b) runs on macOS only, with nothing overridden, on the real
+# /System/Volumes/Data.
+_S269_D="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/s269.XXXXXX")" && pwd -P)"
+_s269_fn() {   # $1 = function name: its definition, from sandy
+    awk -v n="$1" 'index($0, n "() {") == 1 { print; if ($0 ~ /; }[[:space:]]*$/) exit; on = 1; next }
+                   on { print } on && /^}/ { exit }' "$SANDY_SCRIPT"
+}
+: > "$_S269_D/lib.sh"
+for _S269_F in _sandy_firmlink_fold _sandy_same_dir _sandy_phys_dir _sandy_ws_physical _sandy_is_gitdir \
+               _sandy_gitdir_worktree_common _sandy_worktree_is_ours _sandy_gitdir_submodule_of \
+               _sandy_gitmodules_read _sandy_gitmodules_pairs _sandy_gitmodules_parse _sandy_submodule_name_ok \
+               _sandy_gitfile_read _sandy_unhex _sandy_gitdir_judge _sandy_gitdir_gate \
+               _sandy_symlink_classify _sandy_symlink_inside _sandy_symlink_recorded _sandy_symlink_target_judged \
+               _sandy_symlink_path_unjudged; do
+    _s269_fn "$_S269_F" >> "$_S269_D/lib.sh"
+done
+_S269_NFN="$(grep -cE '^_sandy_[a-z_]+\(\) \{' "$_S269_D/lib.sh" || true)"
+# The same line sandy runs at its top, so the constant is sandy's own.
+grep -m1 '^_SANDY_FIRMLINK_DATA=' "$SANDY_SCRIPT" >> "$_S269_D/lib.sh" || true
+cat >> "$_S269_D/lib.sh" <<'S269LIB'
+error() { printf 'ERROR %s\n' "$*" >&2; }
+error_lit() { printf 'ERROR %s\n' "$*" >&2; }
+warn() { printf 'WARN %s\n' "$*" >&2; }
+warn_lit() { printf 'WARN %s\n' "$*" >&2; }
+_sandy_daemon_fatal() { :; }
+_sandy_symlink_is_byname_rel() { [ "$1" = .claude ]; }
+_sandy_symlink_is_byname_mount_rel() { return 1; }
+S269LIB
+check "§269(pre) the 21 functions and the data-volume constant were extracted from sandy, and it is /System/Volumes/Data (mutation: a rename empties the harness and every check below would fail for the wrong reason; got ${_S269_NFN:-0})" \
+    bash -c 'test "$1" = 21 && grep -qx "_SANDY_FIRMLINK_DATA=/System/Volumes/Data" "$2/lib.sh" && bash -n "$2/lib.sh"' _ "$_S269_NFN" "$_S269_D"
+
+# The fixture: $T/home ($HOME), $T/home/.sandy ($SANDY_HOME), $T/sh (a second
+# $SANDY_HOME outside $HOME), and under $T/svd (the data-volume root) a copy
+# of each path, each a git directory by structure. $T/svd$T/other has no
+# "system-volume" twin: _sandy_same_dir says different.
+_S269_T="$_S269_D/t"
+_s269_gd() { mkdir -p "$1/objects" "$1/refs"; printf 'ref: refs/heads/main\n' > "$1/HEAD"; }
+for _S269_P in home home/.sandy home/.sandy/sub sh sh/sub other; do
+    _s269_gd "$_S269_T/$_S269_P"; _s269_gd "$_S269_T/svd$_S269_T/$_S269_P"
+done
+mkdir -p "$_S269_T/ws"
+cat > "$_S269_D/seam.sh" <<'S269SEAM'
+. "$S269_D/lib.sh"
+T="$S269_D/t"
+OS=Darwin
+_SANDY_FIRMLINK_DATA="$T/svd"
+# The firmlinked directories of this fixture: the data-volume spelling of
+# $T/home and $T/sh (and so everything below them) is the same directory.
+_sandy_same_dir() {
+    case "$2" in "$T/home"|"$T/sh") [ "$1" = "$_SANDY_FIRMLINK_DATA$2" ] ;; *) return 1 ;; esac
+}
+HOME="$T/home"; SANDY_HOME="$T/sh"; WORK_DIR="$T/ws"; SANDBOX_DIR=""; REAL_WORK_DIR=""
+# _sandy_gitdir_judge for a gitdir path; prints the verdict.
+s269_judge() { printf 'gitdir: %s\n' "$1" > "$WORK_DIR/.git"; _sandy_gitdir_judge "gitdir: $1" "$1"; printf '%s\n' "$_SANDY_GD_VERDICT"; }
+S269SEAM
+_s269() { S269_D="$_S269_D" bash -c ". \"\$S269_D/seam.sh\"; $1"; }
+
+# (1) The fold itself, with sandy's real -ef: a symlink at the data-volume
+# spelling stands in for the firmlink.
+mkdir -p "$_S269_D/f/svd$_S269_D/f" "$_S269_D/f/real/x" "$_S269_D/f/svd$_S269_D/f/diff/x"
+ln -s "$_S269_D/f/real" "$_S269_D/f/svd$_S269_D/f/real"
+cat > "$_S269_D/fold.sh" <<'S269FOLD'
+. "$S269_D/lib.sh"
+OS="${S269_OS:-Darwin}"; _SANDY_FIRMLINK_DATA="$S269_D/f/svd"; F="$S269_D/f"
+p="$1"; _sandy_firmlink_fold p; printf '%s\n' "$p"
+S269FOLD
+_s269_fold() { S269_D="$_S269_D" bash "$_S269_D/fold.sh" "$1"; }
+_S269_F="$_S269_D/f"
+check "§269(1a) a data-volume path whose leading part is the same directory as its system-volume spelling is rewritten to that spelling, an existing path and one whose tail does not exist yet" \
+    bash -c 'test "$(S269_D="$1" bash "$1/fold.sh" "$1/f/svd$1/f/real/x")" = "$1/f/real/x" && test "$(S269_D="$1" bash "$1/fold.sh" "$1/f/svd$1/f/real/new/deeper")" = "$1/f/real/new/deeper" && test "$(S269_D="$1" bash "$1/fold.sh" "$1/f/svd$1/f/real")" = "$1/f/real"' _ "$_S269_D"
+check "§269(1b) a data-volume path that is a different directory from its system-volume spelling (here: none exists) is left as it is" \
+    bash -c 'test "$(S269_D="$1" bash "$1/fold.sh" "$1/f/svd$1/f/diff/x")" = "$1/f/svd$1/f/diff/x"' _ "$_S269_D"
+check "§269(1c) a path not under the data-volume root is untouched: the system-volume spelling, a sibling sharing the root as a string prefix, the root itself, and a path with a .. component" \
+    bash -c 'for p in "$1/f/real/x" "$1/f/svdx$1/f/real/x" "$1/f/svd" "$1/f/svd/" "$1/f/svd$1/f/real/../real/x"; do test "$(S269_D="$1" bash "$1/fold.sh" "$p")" = "$p" || { echo "changed: $p"; exit 1; }; done' _ "$_S269_D"
+check "§269(1d) off macOS the fold is a no-op: the same aliased path is left as it is" \
+    bash -c 'test "$(S269_OS=Linux S269_D="$1" bash "$1/fold.sh" "$1/f/svd$1/f/real/x")" = "$1/f/svd$1/f/real/x"' _ "$_S269_D"
+
+# (2) The gitdir gate, end to end through _sandy_gitdir_judge and
+# _sandy_gitdir_gate: the data-volume spelling of $HOME, of $SANDY_HOME and
+# of a directory inside $SANDY_HOME is refused as the plain one is.
+_S269_R="$(_s269 's269_judge "$T/home"; s269_judge "$T/svd$T/home"; s269_judge "$T/svd$T/sh"; s269_judge "$T/svd$T/sh/sub"; s269_judge "$T/svd$T/other"' 2>&1 | tr '\n' ' ')"
+check "§269(2a) control: the plain spelling of \$HOME is refused as home (the probe ran; got: $_S269_R)" \
+    bash -c 'case "$1" in "home "*) ;; *) exit 1 ;; esac' _ "$_S269_R"
+check "§269(2b) a .git file naming /System/Volumes/Data\$HOME is refused as home, not offered for approval (got: $_S269_R)" \
+    bash -c 'test "$(echo "$1" | cut -d" " -f2)" = home' _ "$_S269_R"
+check "§269(2c) /System/Volumes/Data\$SANDY_HOME and a git directory inside it are refused as sandy's own state (got: $_S269_R)" \
+    bash -c 'test "$(echo "$1" | cut -d" " -f3-4)" = "sandy sandy"' _ "$_S269_R"
+check "§269(2d) a data-volume directory that is not the same directory as any system-volume path is judged as itself: unrecognized, so pending approval, not refused (got: $_S269_R)" \
+    bash -c 'test "$(echo "$1" | cut -d" " -f5)" = pending' _ "$_S269_R"
+_S269_R="$(_s269 'HOME="$T/svd$T/home"; s269_judge "$T/home"; SANDY_HOME="$T/svd$T/sh"; s269_judge "$T/sh"; HOME="$T/home"; SANDY_HOME="$T/sh"; OS=Linux; s269_judge "$T/svd$T/home"' 2>&1 | tr '\n' ' ')"
+check "§269(2e) \$HOME and \$SANDY_HOME themselves spelled through the data volume: the plain spelling of each is still refused (home, sandy) (got: $_S269_R)" \
+    bash -c 'test "$(echo "$1" | cut -d" " -f1-2)" = "home sandy"' _ "$_S269_R"
+check "§269(2f) off macOS the same data-volume spelling is not folded (pending): the fold, not something else in the fixture, made (2b) refuse (got: $_S269_R)" \
+    bash -c 'test "$(echo "$1" | cut -d" " -f3)" = pending' _ "$_S269_R"
+_S269_RC=0
+_S269_OUT="$(_s269 'printf "gitdir: %s\n" "$T/svd$T/home" > "$WORK_DIR/.git"; _sandy_gitdir_gate "$T/svd$T/home" "$T/svd$T/home"; echo REACHED' 2>&1 </dev/null)" || _S269_RC=$?
+check "§269(2g) the launch gate refuses it, exit 1, naming the home directory and offering no approval (rc $_S269_RC)" \
+    bash -c 'test "$1" = 1 && printf "%s" "$2" | grep -qF "is or holds your home directory: $3/home" && ! printf "%s" "$2" | grep -qE "REACHED|one-time approval"' _ "$_S269_RC" "$_S269_OUT" "$_S269_T"
+
+# (3) The symlink check: a link at a by-name path into
+# /System/Volumes/Data$SANDY_HOME is #209's refusal, not an entry the gate
+# would offer to approve; a link elsewhere into /System/Volumes/Data$HOME is
+# judged as a link into $HOME; and the check before docker run refuses a
+# mount through such a link even when the gate recorded its data-volume
+# spelling (what an approval given before this fix holds).
+ln -s "$_S269_T/svd$_S269_T/home/.sandy" "$_S269_T/ws/.claude"
+_S269_R="$(_s269 'SANDY_HOME="$T/home/.sandy"; REAL_WORK_DIR="$T/ws"; DANGEROUS_SYMLINKS=(); SYMLINK_HOST_PATHS=(); SYMLINK_CONTAINER_PATHS=(); _SANDY_SL_RELS=(); _SANDY_SL_TGTS=(); _SANDY_SL_SHWARN=$'"'"'\n'"'"'
+    _sandy_symlink_classify "$WORK_DIR/.claude" "$T/svd$T/home/.sandy"
+    echo "N=${#DANGEROUS_SYMLINKS[@]}"
+    mkdir -p "$T/ws/d"; ln -s "$T/svd$T/home/other" "$T/ws/d/x" 2>/dev/null || true
+    _sandy_symlink_classify "$WORK_DIR/d/x" "$T/svd$T/home/other"
+    echo "N=${#DANGEROUS_SYMLINKS[@]} H=${SYMLINK_HOST_PATHS[*]:-} C=${SYMLINK_CONTAINER_PATHS[*]:-}"' 2>&1)"
+check "§269(3a) a by-name link into /System/Volumes/Data\$SANDY_HOME is ignored with #209's warning and never reaches the approval list" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "Ignoring symlink into sandy'"'"'s own state: .claude -> $2/home/.sandy" && printf "%s\n" "$1" | grep -qx "N=0"' _ "$_S269_R" "$_S269_T"
+check "§269(3b) a link into /System/Volumes/Data\$HOME is judged and mounted as the \$HOME path it is (host path folded, container path the link's own)" \
+    bash -c 'printf "%s\n" "$1" | grep -qxF "N=1 H=$2/home/other C=$2/svd$2/home/other"' _ "$_S269_R" "$_S269_T"
+_S269_R="$(_s269 'SANDY_HOME="$T/home/.sandy"; REAL_WORK_DIR="$T/ws"; _SANDY_SL_RELS=(.claude); _SANDY_SL_TGTS=("$T/svd$T/home/.sandy")
+    if _sandy_symlink_path_unjudged "$T/ws/.claude/x" hit; then echo "HIT=$hit"; else echo NOHIT; fi' 2>&1)"
+check "§269(3c) before docker run, a mount through that link is refused as a target in \$SANDY_HOME, though the gate recorded its data-volume spelling (got: $_S269_R)" \
+    bash -c 'test "$1" = "HIT=.claude -> $2/home/.sandy"' _ "$_S269_R" "$_S269_T"
+
+# (b) macOS only, nothing overridden: the real firmlink.
+if [ "$(uname -s)" = Darwin ] && [ -d /System/Volumes/Data ]; then
+    _S269_M="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/s269m.XXXXXX")" && pwd -P)"
+    _s269_gd "$_S269_M/home"; _s269_gd "$_S269_M/sh"; mkdir -p "$_S269_M/ws"
+    printf 'gitdir: %s\n' "/System/Volumes/Data$_S269_M/home" > "$_S269_M/ws/.git"
+    _S269_P="$(cd "/System/Volumes/Data$_S269_M" 2>/dev/null && pwd -P || true)"
+    check "§269(b1) premise, macOS: /System/Volumes/Data$_S269_M is the same directory as $_S269_M, and pwd -P keeps its spelling (got: ${_S269_P:-<cannot enter>})" \
+        bash -c '[ "/System/Volumes/Data$1" -ef "$1" ] && test "$2" = "/System/Volumes/Data$1"' _ "$_S269_M" "$_S269_P"
+    _S269_R="$(bash -c '. "$1/lib.sh"; OS="$(uname -s)"; HOME="$2/home"; SANDY_HOME="$2/sh"; WORK_DIR="$2/ws"; SANDBOX_DIR=""; REAL_WORK_DIR=""
+        p="/System/Volumes/Data$2/home"; _sandy_firmlink_fold p; echo "F=$p"
+        _sandy_gitdir_judge "gitdir: /System/Volumes/Data$2/home" "/System/Volumes/Data$2/home"; echo "V=$_SANDY_GD_VERDICT"' _ "$_S269_D" "$_S269_M" 2>&1 | tr '\n' ' ')"
+    check "§269(b2) macOS, real firmlink: the fold gives the system-volume spelling, and a .git file naming /System/Volumes/Data\$HOME is refused as home (got: $_S269_R)" \
+        test "$_S269_R" = "F=$_S269_M/home V=home "
+    _S269_R="$(env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" HOME="$_S269_M/home" SANDY_HOME="/System/Volumes/Data$_S269_M/sh" \
+        bash "$SANDY_SCRIPT" --print-state </dev/null 2>/dev/null | grep -o '"sandy_home":"[^"]*"' || true)"
+    check "§269(b3) macOS: sandy folds a \$SANDY_HOME spelled through the data volume at startup (--print-state reports the system-volume spelling; got: ${_S269_R:-nothing})" \
+        test "$_S269_R" = "\"sandy_home\":\"$_S269_M/sh\""
+    # A workspace named through the data volume gets the sandbox of its
+    # system-volume spelling (here --remove-sandbox, which names it and stops).
+    _S269_H="$(printf '%s' "$_S269_M/ws" | shasum -a 256 || true)"; _S269_H="${_S269_H:0:8}"
+    _S269_R="$(env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" HOME="$_S269_M/home" SANDY_HOME="$_S269_M/sh" \
+        bash "$SANDY_SCRIPT" --remove-sandbox --workspace "/System/Volumes/Data$_S269_M/ws" --dry-run </dev/null 2>&1 || true)"
+    check "§269(b4) macOS: --workspace /System/Volumes/Data\$W resolves to \$W and its sandbox ws-<hash of \$W> (got: $_S269_R)" \
+        bash -c 'printf "%s" "$1" | grep -qF "no sandbox for $2/ws (expected $2/sh/sandboxes/ws-$3)"' _ "$_S269_R" "$_S269_M" "$_S269_H"
+    rm -rf "$_S269_M"
+else
+    skip "§269(b) the real /System/Volumes/Data firmlink exists only on macOS"
+fi
+rm -rf "$_S269_D"
+unset -f _s269_fn _s269_gd _s269 _s269_fold
+unset _S269_D _S269_F _S269_T _S269_P _S269_R _S269_RC _S269_OUT _S269_NFN _S269_M _S269_H
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary

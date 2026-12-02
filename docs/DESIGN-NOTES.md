@@ -1540,6 +1540,15 @@ Dangerous symlinks (absolute, or relative escapes via `..`) are surfaced at laun
 
 **`SANDY_AUTO_APPROVE_PRIVILEGED` covers two of the three gates, and the asymmetry is deliberate.** It bypasses the passive-privileged keys and the Dockerfile build; the symlink gate branches only on `[ ! -t 0 ]` and ignores it. That was never written down until #296 asked; the reason it should stay is the symlink gate's own design — a *new* escape is a hard error, never a re-prompt, so no approval of new content happens without a deliberate human act, and an env-wide bypass would silently mount every future escape read-write. Guarded by §162.
 
+#### macOS firmlinks: one directory, two spellings (2.12.1)
+
+`/Users/me` and `/System/Volumes/Data/Users/me` are one directory on macOS, and `pwd -P`, `cd -P` and `readlink -f` keep whichever spelling they are given, because a firmlink is not a symlink. Every refusal that compares physical paths as strings (the gitdir gate's `home`/`sandy` verdicts, the symlink check's #209 refusal of `$SANDY_HOME`, the `.gstack` collision check, `SANDY_SCREENSHOT_DIR`'s "too broad") was one spelling away from degrading into an approval prompt, and a repository chooses the spelling (a `.git` file, a link target). The fix is one helper, `_sandy_firmlink_fold`, applied wherever a physical path is produced rather than at each comparison, so that a later comparison cannot forget it. Choices:
+
+- **Same-directory test, not a list of firmlinks.** `-ef` (device and inode) decides, at the shortest leading part that matches. The firmlink list (`/usr/share/firmlinks`, plus `synthetic.conf` entries) varies by release and machine; the inode does not lie. It is a shell test, so a launch pays no process (§256's budget is unchanged: 323 on Linux, 355 on the macOS path).
+- **A data-volume path with no system-volume twin is left alone, not refused.** It is a directory with no other spelling, so the string comparison is already right; refusing it would only refuse legitimate paths. The alternative, checking each forbidden path in both spellings, would cover the refusals but not the sandbox name and the approvals, which need one spelling everywhere.
+- **`$HOME` and `$SANDY_HOME` are folded once at startup**, rather than compared in both spellings, so every existing raw comparison (`[[ $t == $HOME/* ]]`, the container-path mapping) stays a single comparison.
+- Out of scope: Linux bind mounts that alias `$HOME` (only the user can create one; a repository cannot), and case variants of the prefix (`pwd -P` and `readlink -f` return the on-disk case).
+
 ### Security knobs
 
 Each of these is documented at length in `docs/DESIGN-NOTES.md`; the security-critical ones also have dedicated documents under `docs/security/`.

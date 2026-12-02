@@ -376,6 +376,56 @@ NETWORK_NAME="sandy_net_$$"
 # setup, which runs well before the legacy isolation block) can branch on it.
 OS="$(uname -s)"
 
+# --- macOS firmlinks -----------------------------------------------------------
+# On macOS the system volume's directories that hold data (/Users,
+# /Applications, /Library, /opt, /private, /usr/local, /Volumes, ...) are
+# FIRMLINKS into the data volume, which is also mounted at /System/Volumes/Data:
+# /Users/me and /System/Volumes/Data/Users/me are one directory. A firmlink is
+# not a symbolic link, so `cd -P`, `pwd -P` and `readlink -f` keep whichever
+# spelling they are given, and a physical comparison that is a string
+# comparison sees two directories: a `.git` file naming
+# /System/Volumes/Data/Users/me/.git was not "your home directory" to the gitdir
+# gate, and a link to /System/Volumes/Data/Users/me/.sandy was not "$SANDY_HOME"
+# to the symlink check. _sandy_firmlink_fold rewrites the path in the variable
+# named $1 to its system-volume spelling: when the path begins
+# /System/Volumes/Data/ and, for the shortest leading part /R of the rest,
+# /System/Volumes/Data/R and /R are the same directory (`-ef`: the same device
+# and inode, a shell test, so no process), that prefix is dropped. A path with
+# no such part is left as it is: it names a directory that has no other
+# spelling (nothing on the data volume outside the firmlinked directories is
+# reachable another way), so comparing it as spelled is already right. A
+# path holding an empty, `.` or `..` component is left too: every caller
+# hands it a physical path, which has none. A no-op except on macOS.
+# Every physical path sandy compares against $HOME, $SANDY_HOME or the
+# workspace goes through it: $HOME and $SANDY_HOME just below, the workspace
+# wherever it is resolved, _sandy_phys_dir, _sandy_ws_physical and the
+# hold-registry key, and each `readlink -f` of the symlink check.
+_SANDY_FIRMLINK_DATA=/System/Volumes/Data
+_sandy_firmlink_fold() {   # $1 = name of a variable holding an absolute path
+    [ "${OS:-}" = Darwin ] || return 0
+    local _ff_p="${!1}" _ff_r _ff_q="" _ff_c
+    case "$_ff_p" in "$_SANDY_FIRMLINK_DATA"/?*) ;; *) return 0 ;; esac
+    _ff_r="${_ff_p#"$_SANDY_FIRMLINK_DATA"/}"
+    case "/${_ff_r%/}/" in *//*|*/./*|*/../*) return 0 ;; esac
+    while [ -n "$_ff_r" ]; do
+        _ff_c="${_ff_r%%/*}"
+        case "$_ff_r" in */*) _ff_r="${_ff_r#*/}" ;; *) _ff_r="" ;; esac
+        _ff_q="$_ff_q/$_ff_c"
+        [ -d "$_SANDY_FIRMLINK_DATA$_ff_q" ] || return 0
+        if _sandy_same_dir "$_SANDY_FIRMLINK_DATA$_ff_q" "$_ff_q"; then
+            printf -v "$1" '%s' "${_ff_p#"$_SANDY_FIRMLINK_DATA"}"
+            return 0
+        fi
+    done
+    return 0
+}
+# True when $1 and $2 are the same file (device and inode; a shell test).
+_sandy_same_dir() { [ "$1" -ef "$2" ]; }
+# $HOME and $SANDY_HOME as every comparison sees them (and as sandy passes
+# them on): the same directories, in their system-volume spelling.
+_sandy_firmlink_fold HOME
+_sandy_firmlink_fold SANDY_HOME
+
 # --- Skill pack registry ---
 # To add a new pack: add entries to both arrays at the same index.
 # Repos must be GitHub repos (used for tarball download and release checks).
@@ -3231,6 +3281,7 @@ _sandy_ws_physical() {
     [ -n "$_real" ] || _real="$(cd "$WORK_DIR" 2>/dev/null && pwd -P)" || return 1
     [ -n "$_real" ] || return 1
     while case "$_real" in //*) true ;; *) false ;; esac; do _real="${_real#/}"; done
+    _sandy_firmlink_fold _real
     case "$_p" in /*) ;; *) return 1 ;; esac
     while case "$_p" in /|//) false ;; */) true ;; *) false ;; esac; do _p="${_p%/}"; done
     _base="${_p##*/}"; _par="${_p%/*}"; [ -n "$_par" ] || _par=/
@@ -3242,6 +3293,7 @@ _sandy_ws_physical() {
     [ -n "$_rp" ] || return 1
     # `pwd -P` keeps a leading `//` too; on Linux and macOS it is `/`.
     while case "$_rp" in //*) true ;; *) false ;; esac; do _rp="${_rp#/}"; done
+    _sandy_firmlink_fold _rp
     [ -z "$_base" ] || _rp="${_rp%/}/$_base"
     if [ "$_rp" = "$_real" ]; then printf '%s' "$WORK_DIR"; return 0; fi
     case "$_rp" in "$_real"/*) printf '%s/%s' "$WORK_DIR" "${_rp#"$_real"/}"; return 0 ;; esac
@@ -3325,13 +3377,15 @@ _sandy_is_gitdir() {
 # are those of where it physically lies, so a workspace reached through a link
 # is judged where it is, and so is the gitdir.
 
-# The physical path of directory $1 into variable $2 (a leading `//` dropped);
-# 1 when it cannot be entered.
+# The physical path of directory $1 into variable $2 (a leading `//` dropped,
+# a macOS firmlink spelling folded: _sandy_firmlink_fold); 1 when it cannot be
+# entered.
 _sandy_phys_dir() {   # $1 = directory  $2 = variable to set
     local _pd_o
     _pd_o="$(CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P)" || return 1
     while case "$_pd_o" in //*) true ;; *) false ;; esac; do _pd_o="${_pd_o#/}"; done
     [ -n "$_pd_o" ] || return 1
+    _sandy_firmlink_fold _pd_o
     printf -v "$2" '%s' "$_pd_o"
 }
 # The submodules .gitmodules file $1 declares, as the parallel arrays
@@ -4056,6 +4110,7 @@ _sandy_hold_key() {   # $1 = dir  $2 $3 = variables
     _hk_p="$(CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P)" || return 1
     [ -n "$_hk_p" ] || return 1
     while case "$_hk_p" in //*) true ;; *) false ;; esac; do _hk_p="${_hk_p#/}"; done
+    _sandy_firmlink_fold _hk_p
     _sandy_hex "$_hk_p" _hk_x
     if [ ${#_hk_x} -gt 200 ]; then
         _hk_x="$(printf '%s' "$_hk_p" | sha256)"; _hk_x="s${_hk_x%% *}"
@@ -4424,6 +4479,7 @@ _sandy_hold_orphans() {   # $1 = workspace  $2 = sandbox
     for _hor_g in "$1/.git" "$(WORK_DIR="$1" _sandy_gitdir_host "$(WORK_DIR="$1" _sandy_gitdir_rel)")"; do
         [ -n "$_hor_g" ] && [ -d "$_hor_g" ] && [ ! -L "$_hor_g" ] || continue
         _hor_p="$(CDPATH='' cd -P -- "$_hor_g" 2>/dev/null && pwd -P)" || continue
+        _sandy_firmlink_fold _hor_p
         [ -n "$_hor_p" ] && _hor_roots="$_hor_roots$_hor_p"$'\n'
     done
     [ -n "$_hor_roots" ] || return 0
@@ -5514,6 +5570,7 @@ _sandy_configured_hooks_rel() {
     hp="$(exec git -C "$wd" config --path --get core.hooksPath 2>/dev/null)" || return 0
     [ -n "$hp" ] || return 0
     wd_real="$(cd "$wd" 2>/dev/null && pwd -P || echo "$wd")"
+    _sandy_firmlink_fold wd_real
     case "$hp" in
         /*) case "$hp/" in "$wd_real"/*) rel="${hp#"$wd_real"/}" ;; *) return 0 ;; esac ;;
         *)  rel="${hp#./}"; rel="${rel%/}" ;;
@@ -5584,6 +5641,7 @@ _sandy_extra_hooks_dir() {
     hp_real="$(cd "$hp_abs" 2>/dev/null && pwd -P)" || return 0
     [ -n "$hp_real" ] && [ -d "$hp_real" ] || return 0
     wd_real="$(cd "$wd" 2>/dev/null && pwd -P || echo "$wd")"
+    _sandy_firmlink_fold hp_real; _sandy_firmlink_fold wd_real
     [ "$hp_real" = "$wd_real" ] && return 0        # workspace root: never :ro the whole tree
     case "$hp_real/" in "$wd_real"/*) ;; *) return 0 ;; esac
     case "$hp" in
@@ -8374,6 +8432,7 @@ _sandy_validate_config() {
     # regression from the #15.4 pwd -P change, which only canonicalized abs_path.
     local _sh_canon
     _sh_canon="$(cd "$SANDY_HOME" 2>/dev/null && pwd -P || printf '%s' "$SANDY_HOME")"
+    _sandy_firmlink_fold abs_path; _sandy_firmlink_fold _sh_canon
     case "$abs_path" in
         "$_sh_canon"/config|"$_sh_canon"/.secrets)
             tier="privileged" ;;
@@ -8614,6 +8673,7 @@ _sandy_emit_approvals() {
     if [ -z "$err" ]; then
         [ -n "$ws" ] || ws="$(pwd)"
         if [ -d "$ws" ]; then wd="$(cd "$ws" 2>/dev/null && pwd -P)" || wd=""; fi
+        [ -z "$wd" ] || _sandy_firmlink_fold wd
         [ -n "$wd" ] || err="workspace does not exist or is not a directory: $ws"
     fi
     if [ -z "$err" ]; then
@@ -8869,6 +8929,7 @@ _sandy_accounts() {
     local -a _sbs=()
     if [ -n "$_ws" ]; then
         _wd="$(cd "$_ws" 2>/dev/null && pwd -P)" || _wd=""
+        [ -z "$_wd" ] || _sandy_firmlink_fold _wd
         if [ -z "$_wd" ]; then error "--accounts: workspace does not exist or is not a directory: $_ws"; return 1; fi
         _name="$(_sandy_slug_for "$_wd")"
         if [ ! -d "$SANDY_HOME/sandboxes/$_name" ]; then
@@ -9499,6 +9560,7 @@ if [[ "${1:-}" == "--reset-sandbox" ]]; then
     _rs_wd="${_rs_workspace:-$PWD}"
     [ -d "$_rs_wd" ] || { error "--reset-sandbox: workspace not found: $_rs_wd"; exit 1; }
     _rs_wd="$(cd "$_rs_wd" 2>/dev/null && pwd -P)" || { error "--reset-sandbox: cannot resolve workspace"; exit 1; }
+    _sandy_firmlink_fold _rs_wd
     _rs_hash="$(printf '%s' "$_rs_wd" | sha256)"; _rs_hash="${_rs_hash%% *}"; _rs_hash="${_rs_hash:0:8}"
     _rs_base="$(basename "$_rs_wd" | tr -cd 'a-zA-Z0-9._-')"; _rs_base="${_rs_base:-project}"
     _rs_name="${_rs_base}-${_rs_hash}"
@@ -10066,6 +10128,7 @@ if [[ "${1:-}" == "--rsync" ]]; then
     _rsy_wd="${_rsy_ws:-$PWD}"
     [ -d "$_rsy_wd" ] || { error "--rsync: workspace not found: $_rsy_wd"; exit 1; }
     _rsy_wd="$(cd "$_rsy_wd" 2>/dev/null && pwd -P)" || { error "--rsync: cannot resolve workspace"; exit 1; }
+    _sandy_firmlink_fold _rsy_wd
     _rsy_name="$(_sandy_slug_for "$_rsy_wd")"
     _rsy_src="$SANDY_HOME/sandboxes/$_rsy_name"
     [ -d "$_rsy_src" ] || { error "--rsync: no sandbox for $_rsy_wd (expected $_rsy_src)."; exit 1; }
@@ -10456,6 +10519,7 @@ if [[ "${1:-}" == "--rsync-from" ]]; then
     [ "$_rsf_nows" = true ] && _rsf_wsmode=skip
     if [ -d "$_rsf_wd" ]; then
         _rsf_wd="$(cd "$_rsf_wd" 2>/dev/null && pwd -P)" || { error "--rsync-from: cannot resolve workspace"; exit 1; }
+        _sandy_firmlink_fold _rsf_wd
     elif [ "$_rsf_nows" = true ]; then
         error "--rsync-from: workspace not found here: $_rsf_wd (clone or copy it first, or drop --no-workspace to pull it with the sandbox)"
         exit 1
@@ -10463,6 +10527,7 @@ if [[ "${1:-}" == "--rsync-from" ]]; then
         case "$_rsf_wd" in /*) ;; *) _rsf_wd="$PWD/$_rsf_wd" ;; esac
         _rsf_wrc=0
         _rsf_wnew="$(_sandy_rsy_canon "$_rsf_wd")" || _rsf_wrc=$?
+        [ -z "$_rsf_wnew" ] || _sandy_firmlink_fold _rsf_wnew
         if [ "$_rsf_wrc" -ne 0 ] || [ -z "$_rsf_wnew" ]; then
             error "--rsync-from: cannot create the workspace $_rsf_wd here: $(_sandy_rsy_canon_why "$_rsf_wrc")."
             exit 1
@@ -10766,7 +10831,9 @@ DETAIL
         _rsf_wstage=""
         # The sandbox is named for this canonical path; never install it under
         # a name the workspace does not resolve to.
-        if [ "$(cd "$_rsf_wd" 2>/dev/null && pwd -P)" != "$_rsf_wd" ]; then
+        _rsf_wchk="$(cd "$_rsf_wd" 2>/dev/null && pwd -P)" || _rsf_wchk=""
+        [ -z "$_rsf_wchk" ] || _sandy_firmlink_fold _rsf_wchk
+        if [ "$_rsf_wchk" != "$_rsf_wd" ]; then
             error "--rsync-from: $_rsf_wd does not resolve to itself after the move; the workspace is in place, the sandbox was NOT installed."
             exit 1
         fi
@@ -10840,6 +10907,7 @@ if [[ "${1:-}" == "--unlock" ]]; then
     _ulk_ws="${_ulk_ws:-$PWD}"
     [ -d "$_ulk_ws" ] || { error "--unlock: workspace not found: $_ulk_ws"; exit 1; }
     WORK_DIR="$(cd "$_ulk_ws" 2>/dev/null && pwd -P)" || { error "--unlock: cannot resolve workspace"; exit 1; }
+    _sandy_firmlink_fold WORK_DIR
     _ulk_hash="$(printf '%s' "$WORK_DIR" | sha256)"; _ulk_hash="${_ulk_hash%% *}"; _ulk_hash="${_ulk_hash:0:8}"
     _ulk_base="$(basename "$WORK_DIR" | tr -cd 'a-zA-Z0-9._-')"; _ulk_base="${_ulk_base:-project}"
     _ulk_sb="$SANDY_HOME/sandboxes/${_ulk_base}-${_ulk_hash}"
@@ -10944,6 +11012,7 @@ if [[ "${1:-}" == "--ack-report" ]]; then
     _ack_ws="${_ack_ws:-$PWD}"
     [ -d "$_ack_ws" ] || { error "--ack-report: workspace not found: $_ack_ws"; exit 1; }
     WORK_DIR="$(cd "$_ack_ws" 2>/dev/null && pwd -P)" || { error "--ack-report: cannot resolve workspace"; exit 1; }
+    _sandy_firmlink_fold WORK_DIR
     _ack_rec="$(_sandy_session_report_path "$SANDY_HOME/sandboxes/$(_sandy_slug_for "$WORK_DIR")")"
     if [ ! -e "$_ack_rec" ] && [ ! -L "$_ack_rec" ]; then
         info "No session-end report is pending for $WORK_DIR. Nothing to do."
@@ -11157,6 +11226,7 @@ if [[ "${1:-}" == "--remove-sandbox" ]]; then
             exit 1
         fi
         _rms_wd="$(cd "$_rms_wd" 2>/dev/null && pwd -P)" || { error "--remove-sandbox: cannot resolve workspace"; exit 1; }
+        _sandy_firmlink_fold _rms_wd
         _rms_hash="$(printf '%s' "$_rms_wd" | sha256)"; _rms_hash="${_rms_hash%% *}"; _rms_hash="${_rms_hash:0:8}"
         _rms_base="$(basename "$_rms_wd" | tr -cd 'a-zA-Z0-9._-')"; _rms_base="${_rms_base:-project}"
         _rms_name="${_rms_base}-${_rms_hash}"
@@ -12322,6 +12392,7 @@ if [[ "${1:-}" == "--exec" ]]; then
     _ex_wd="${_ex_workspace:-$PWD}"
     [ -d "$_ex_wd" ] || { error "--exec: workspace not found: $_ex_wd"; exit 1; }
     _ex_wd="$(cd "$_ex_wd" 2>/dev/null && pwd -P)" || { error "--exec: cannot resolve workspace"; exit 1; }
+    _sandy_firmlink_fold _ex_wd
     _ex_hash="$(printf '%s' "$_ex_wd" | sha256)"; _ex_hash="${_ex_hash%% *}"; _ex_hash="${_ex_hash:0:8}"
     _ex_base="$(basename "$_ex_wd" | tr -cd 'a-zA-Z0-9._-')"; _ex_base="${_ex_base:-project}"
     _ex_name="${_ex_base}-${_ex_hash}"
@@ -12450,6 +12521,7 @@ if [[ "${1:-}" == "--login" ]]; then
     _lg_wd="${_lg_workspace:-$PWD}"
     [ -d "$_lg_wd" ] || { error "--login: workspace not found: $_lg_wd"; exit 1; }
     _lg_wd="$(cd "$_lg_wd" 2>/dev/null && pwd -P)" || { error "--login: cannot resolve workspace"; exit 1; }
+    _sandy_firmlink_fold _lg_wd
     _lg_hash="$(printf '%s' "$_lg_wd" | sha256)"; _lg_hash="${_lg_hash%% *}"; _lg_hash="${_lg_hash:0:8}"
     _lg_base="$(basename "$_lg_wd" | tr -cd 'a-zA-Z0-9._-')"; _lg_base="${_lg_base:-project}"
     _lg_name="${_lg_base}-${_lg_hash}"
@@ -12728,6 +12800,7 @@ if [[ "${1:-}" == "--provision" ]]; then
     _pv_wd="${_pv_workspace:-$PWD}"
     [ -d "$_pv_wd" ] || { error "--provision: workspace not found: $_pv_wd"; exit 1; }
     _pv_wd="$(cd "$_pv_wd" 2>/dev/null && pwd -P)" || { error "--provision: cannot resolve workspace"; exit 1; }
+    _sandy_firmlink_fold _pv_wd
     _pv_hash="$(printf '%s' "$_pv_wd" | sha256)"; _pv_hash="${_pv_hash%% *}"; _pv_hash="${_pv_hash:0:8}"
     _pv_base="$(basename "$_pv_wd" | tr -cd 'a-zA-Z0-9._-')"; _pv_base="${_pv_base:-project}"
     _pv_name="${_pv_base}-${_pv_hash}"
@@ -17164,6 +17237,9 @@ else
     WORK_DIR_LOGICAL="$(pwd)"
     WORK_DIR="$(pwd -P)"
 fi
+# A workspace reached through /System/Volumes/Data on macOS is the same
+# directory as its system-volume spelling, and gets the same sandbox.
+_sandy_firmlink_fold WORK_DIR
 
 # --- Daemon-mode dispatcher (--start only; milestone 1.1.0, #17 Batch 1) ---
 # Gated entirely on SANDY_START — when it's false (the default, i.e. every
@@ -19418,6 +19494,7 @@ if [ -n "${SANDY_SCREENSHOT_DIR:-}" ]; then
     # HOME can itself contain a symlink (macOS /var -> /private/var, or a
     # relocated home). Compare physical paths on both sides of the guard.
     _ssd_home_real="$(cd "$HOME" 2>/dev/null && pwd -P || echo "$HOME")"
+    _sandy_firmlink_fold _ssd_real; _sandy_firmlink_fold _ssd_home_real
     case "$_ssd_real" in
         "$HOME"|"$_ssd_home_real"|/|"")
             echo "[sandy] ERROR: SANDY_SCREENSHOT_DIR='$SANDY_SCREENSHOT_DIR' is too broad (resolves to '$_ssd_real'). Pick a specific subdirectory." >&2
@@ -20150,6 +20227,9 @@ _sandy_symlink_recorded() {   # $1 = rel  $2 = target
 _sandy_symlink_classify() {
     local link="$1" target="$2" _sl_rel link_rel raw
     [ -z "$target" ] && return 0
+    # A target spelled through /System/Volumes/Data (macOS) is judged as the
+    # directory it is: $HOME, $SANDY_HOME and the workspace are folded too.
+    _sandy_firmlink_fold target
     # Outside means outside: a sibling such as <workspace>-secrets shares the
     # workspace's spelling as a prefix but is not in it (_sandy_symlink_inside).
     if ! _sandy_symlink_inside "$target"; then
@@ -20282,9 +20362,11 @@ _sandy_symlink_skip_parse() {
             _ce="$(_sandy_gitdir_worktree_common "$_ga")"
             if [ -n "$_ce" ]; then
                 _ce="$(readlink -f "$_ce" 2>/dev/null || true)"
+                [ -z "$_ce" ] || _sandy_firmlink_fold _ce
                 [ -z "$_ce" ] || _gits="$_gits"$'\n'"$(printf '%s' "$_ce" | tr '[:upper:]' '[:lower:]')"
             fi
             _ga="$(readlink -f "$_ga" 2>/dev/null || true)"
+            [ -z "$_ga" ] || _sandy_firmlink_fold _ga
             [ -z "$_ga" ] || _gits="$_gits"$'\n'"$(printf '%s' "$_ga" | tr '[:upper:]' '[:lower:]')"
         fi
     fi
@@ -20459,8 +20541,10 @@ _sandy_gstack_forbidden() {   # $1 = workspace dir -> prints what it overlaps, r
     [ "$(uname -s 2>/dev/null)" != Darwin ] || _SANDY_PATH_CI=1
     _t="$(readlink -f "$WORK_DIR/.gstack" 2>/dev/null || true)"
     [ -n "$_t" ] || return 1
+    _sandy_firmlink_fold _t
     REAL_WORK_DIR="$(cd "$WORK_DIR" 2>/dev/null && pwd -P)" || return 1
     while case "$REAL_WORK_DIR" in //*) true ;; *) false ;; esac; do REAL_WORK_DIR="${REAL_WORK_DIR#/}"; done
+    _sandy_firmlink_fold REAL_WORK_DIR
     # The workspace, or a directory above it (which holds all of it).
     _x="$_t"; _w="$REAL_WORK_DIR"
     if [ -n "$_SANDY_PATH_CI" ]; then
@@ -20477,6 +20561,7 @@ _sandy_gstack_forbidden() {   # $1 = workspace dir -> prints what it overlaps, r
     _ga="$(_sandy_gitdir_host "$(_sandy_gitdir_rel)")"
     if [ -n "$_ga" ]; then
         _pt="$(readlink -f "$_ga" 2>/dev/null || true)"
+        [ -z "$_pt" ] || _sandy_firmlink_fold _pt
         if [ -n "$_pt" ] && _sandy_path_overlaps "$_t" "$_pt"; then printf 'the gitdir .git names'; return 0; fi
     fi
     # The commondir of .git or of that gitdir (relative to the gitdir that
@@ -20487,6 +20572,7 @@ _sandy_gstack_forbidden() {   # $1 = workspace dir -> prints what it overlaps, r
         [ -n "$_cd" ] || continue
         case "$_cd" in /*) ;; *) _cd="$_g/$_cd" ;; esac
         _pt="$(cd "$_cd" 2>/dev/null && pwd -P)" || continue
+        _sandy_firmlink_fold _pt
         if [ -n "$_pt" ] && _sandy_path_overlaps "$_t" "$_pt"; then printf 'the main repository .git (commondir)'; return 0; fi
     done
     return 1
@@ -20522,7 +20608,7 @@ _sandy_symlink_resolve() {
         _sr_o=""
         if [ -n "$_sr_r" ] && { [ -e "$WORK_DIR/$_sr_r" ] || [ -L "$WORK_DIR/$_sr_r" ]; }; then
             _sr_t="$(exec readlink -f "$WORK_DIR/$_sr_r" 2>/dev/null)" || true
-            if [ -n "$_sr_t" ]; then _sr_o="$_sr_t$_sr_tail"; fi
+            if [ -n "$_sr_t" ]; then _sandy_firmlink_fold _sr_t; _sr_o="$_sr_t$_sr_tail"; fi
         fi
         [ -n "$_sr_o" ] || [ -n "$_sr_r" ] || _sr_o="$REAL_WORK_DIR$_sr_tail"
         if [ -n "$_sr_o" ] || [ -z "$_sr_r" ]; then
@@ -20624,6 +20710,7 @@ _sandy_symlink_canon() {
         */*) _par="$(readlink -f "$WORK_DIR/${1%/*}" 2>/dev/null || true)" ;;
         *) _par="$REAL_WORK_DIR" ;;
     esac
+    [ -z "$_par" ] || _sandy_firmlink_fold _par
     { [ -n "$_par" ] && _sandy_symlink_inside "$_par"; } || return 0
     _pr="${_par#"$REAL_WORK_DIR"}"; _pr="${_pr#/}"
     printf '%s' "${_pr:+$_pr/}${1##*/}"
@@ -20662,6 +20749,7 @@ _sandy_symlink_walk() {
         { [ -e "$_w" ] || [ -L "$_w" ]; } || return 1
         _t="$(readlink -f "$_w" 2>/dev/null || true)"
         [ -n "$_t" ] || return 1
+        _sandy_firmlink_fold _t
         if _sandy_symlink_inside "$_t"; then _in=1; continue; fi
         [ "$_in" = 0 ] || _ok=""
         _in=0
@@ -20727,6 +20815,7 @@ _sandy_symlink_internal_sweep() {
             _w="$WORK_DIR/$_q"
             if [ -L "$_w" ]; then
                 _t="$(readlink -f "$_w" 2>/dev/null || true)"
+                [ -z "$_t" ] || _sandy_firmlink_fold _t
                 if [ -n "$_t" ] && _sandy_symlink_inside "$_t" && ! _sandy_symlink_recorded "$_q" "$_t"; then
                     DANGEROUS_SYMLINKS+=("$_q -> $_t")
                     _SANDY_SL_RELS+=("$_q"); _SANDY_SL_TGTS+=("$_t")
@@ -20821,6 +20910,7 @@ _sandy_symlink_path_unjudged() {
         { [ -e "$_w" ] || [ -L "$_w" ]; } || return 1
         _t="$(readlink -f "$_w" 2>/dev/null || true)"
         [ -n "$_t" ] || return 1
+        _sandy_firmlink_fold _t
         if _sandy_symlink_inside "$_t"; then
             # #544: a link at the path mounted read-write by name
             # (.gstack) that stays in the workspace must be one this
@@ -20853,7 +20943,10 @@ _sandy_symlink_path_unjudged() {
         else
             _qp=""
         fi
-        [ -n "$_shp" ] || _shp="$(cd "$SANDY_HOME" 2>/dev/null && pwd -P)" || _shp=""
+        if [ -z "$_shp" ]; then
+            _shp="$(cd "$SANDY_HOME" 2>/dev/null && pwd -P)" || _shp=""
+            [ -z "$_shp" ] || _sandy_firmlink_fold _shp
+        fi
         case "$_t" in
             "$SANDY_HOME"|"$SANDY_HOME"/*|"${_shp:-$SANDY_HOME}"|"${_shp:-$SANDY_HOME}"/*)
                 _pu_q="${_q:-${_qp:-$_w}}"; _pu_hit=1; break ;;
@@ -20935,6 +21028,7 @@ _sandy_gitdir_check_mounts() {
 _sandy_symlink_unjudged_refuse() {
     local _l _t _shp _sh="" _other=""
     _shp="$(cd "$SANDY_HOME" 2>/dev/null && pwd -P)" || _shp=""
+    [ -z "$_shp" ] || _sandy_firmlink_fold _shp
     error "A path sandy mounts or copies by name leaves the workspace through a link the"
     error "symlink check did not judge (added after the check, or a mount it does not know):"
     while IFS= read -r _l; do
@@ -21042,6 +21136,7 @@ _sandy_resolve_symlinks() {
     # `pwd -P` keeps a leading `//` (`--workspace //path`); readlink -f does not,
     # so strip it or nothing inside the workspace would compare as inside.
     while case "$REAL_WORK_DIR" in //*) true ;; *) false ;; esac; do REAL_WORK_DIR="${REAL_WORK_DIR#/}"; done
+    _sandy_firmlink_fold REAL_WORK_DIR
     _SANDY_PROTECTED_RELS_LOADED=""   # #494: re-read the protected lists for this scan
     _SANDY_BYNAME_LOADED=""; _SANDY_BYNAME_EXTRA=""   # issue 42: and the by-name list, on first need (hooksPath read just below)
     _SANDY_BYNAME_HOOKSPATH="$(exec git -C "$WORK_DIR" config --path --get core.hooksPath 2>/dev/null)" || _SANDY_BYNAME_HOOKSPATH=""
