@@ -137,9 +137,11 @@ other launches exit `1`.
 (or from `/`, `/Users`, or `~/.sandy` and anything under it), that would hand
 the agent `~/.ssh`, your cloud and git credentials, browser profiles, and every
 sandbox's credentials and approvals. No approval or setting can make that
-safe, so sandy refuses it outright. The comparison is physical, so a link
-to your home directory counts too, and a sibling such as `/Users/you-work`
-does not. `--rsync` and `--rsync-from` refuse such a workspace on either host.
+safe, so sandy refuses it outright. It compares the directories themselves,
+so a link to your home directory, a different letter case on macOS
+(`/users/you`) or the `/System/Volumes/Data` spelling count too, and a
+sibling such as `/Users/you-work` does not. Your account's home counts even
+when `HOME` is empty or points elsewhere. `--rsync` and `--rsync-from` refuse such a workspace on either host.
 
 **Fix.** `cd` into a project directory and run `sandy` there, or name one with
 `sandy --workspace PATH`. If an older sandy already made a sandbox for your
