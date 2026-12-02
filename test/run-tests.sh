@@ -36438,7 +36438,7 @@ for _S269_F in _sandy_firmlink_fold _sandy_same_dir _sandy_phys_dir _sandy_ws_ph
                _sandy_gitmodules_read _sandy_gitmodules_pairs _sandy_gitmodules_parse _sandy_submodule_name_ok \
                _sandy_gitfile_read _sandy_unhex _sandy_gitdir_judge _sandy_gitdir_gate \
                _sandy_symlink_classify _sandy_symlink_inside _sandy_symlink_recorded _sandy_symlink_target_judged \
-               _sandy_symlink_path_unjudged; do
+               _sandy_symlink_path_unjudged _sandy_configured_hooks_rel _sandy_extra_hooks_dir; do
     _s269_fn "$_S269_F" >> "$_S269_D/lib.sh"
 done
 _S269_NFN="$(grep -cE '^_sandy_[a-z_]+\(\) \{' "$_S269_D/lib.sh" || true)"
@@ -36452,9 +36452,10 @@ warn_lit() { printf 'WARN %s\n' "$*" >&2; }
 _sandy_daemon_fatal() { :; }
 _sandy_symlink_is_byname_rel() { [ "$1" = .claude ]; }
 _sandy_symlink_is_byname_mount_rel() { return 1; }
+_sandy_protected_dirs() { printf '.git/hooks\n'; }
 S269LIB
-check "§269(pre) the 21 functions and the data-volume constant were extracted from sandy, and it is /System/Volumes/Data (mutation: a rename empties the harness and every check below would fail for the wrong reason; got ${_S269_NFN:-0})" \
-    bash -c 'test "$1" = 21 && grep -qx "_SANDY_FIRMLINK_DATA=/System/Volumes/Data" "$2/lib.sh" && bash -n "$2/lib.sh"' _ "$_S269_NFN" "$_S269_D"
+check "§269(pre) the 23 functions and the data-volume constant were extracted from sandy, and it is /System/Volumes/Data (mutation: a rename empties the harness and every check below would fail for the wrong reason; got ${_S269_NFN:-0})" \
+    bash -c 'test "$1" = 23 && grep -qx "_SANDY_FIRMLINK_DATA=/System/Volumes/Data" "$2/lib.sh" && bash -n "$2/lib.sh"' _ "$_S269_NFN" "$_S269_D"
 
 # The fixture: $T/home ($HOME), $T/home/.sandy ($SANDY_HOME), $T/sh (a second
 # $SANDY_HOME outside $HOME), and under $T/svd (the data-volume root) a copy
@@ -36545,6 +36546,19 @@ _S269_R="$(_s269 'SANDY_HOME="$T/home/.sandy"; REAL_WORK_DIR="$T/ws"; _SANDY_SL_
     if _sandy_symlink_path_unjudged "$T/ws/.claude/x" hit; then echo "HIT=$hit"; else echo NOHIT; fi' 2>&1)"
 check "§269(3c) before docker run, a mount through that link is refused as a target in \$SANDY_HOME, though the gate recorded its data-volume spelling (got: $_S269_R)" \
     bash -c 'test "$1" = "HIT=.claude -> $2/home/.sandy"' _ "$_S269_R" "$_S269_T"
+
+# (4) core.hooksPath set to the data-volume spelling of a directory in the
+# workspace: that directory is still mounted :ro (_sandy_extra_hooks_dir) and
+# watched at session end (_sandy_configured_hooks_rel). Without the fold it was
+# "outside the workspace", so neither, and the agent could write a hook the
+# host's git runs.
+mkdir -p "$_S269_T/home/ws2/.githooks" "$_S269_T/svd$_S269_T/home/ws2/.githooks"
+_S269_RC=0
+env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git init -q "$_S269_T/home/ws2" >/dev/null 2>&1 || _S269_RC=$?
+env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$_S269_T/home/ws2" config core.hooksPath "$_S269_T/svd$_S269_T/home/ws2/.githooks" >/dev/null 2>&1 || _S269_RC=$?
+_S269_R="$(_s269 'export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; echo "M=$(_sandy_extra_hooks_dir "$T/home/ws2")"; echo "W=$(_sandy_configured_hooks_rel "$T/home/ws2")"; OS=Linux; echo "L=$(_sandy_extra_hooks_dir "$T/home/ws2")"' 2>&1 | tr '\n' ' ')"
+check "§269(4) core.hooksPath naming /System/Volumes/Data<workspace>/.githooks is mounted :ro and watched as .githooks; off macOS (no fold) it is not (git setup rc $_S269_RC; got: $_S269_R)" \
+    test "$_S269_RC $_S269_R" = "0 M=.githooks W=.githooks L= "
 
 # (b) macOS only, nothing overridden: the real firmlink.
 if [ "$(uname -s)" = Darwin ] && [ -d /System/Volumes/Data ]; then

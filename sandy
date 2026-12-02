@@ -5571,6 +5571,9 @@ _sandy_configured_hooks_rel() {
     [ -n "$hp" ] || return 0
     wd_real="$(cd "$wd" 2>/dev/null && pwd -P || echo "$wd")"
     _sandy_firmlink_fold wd_real
+    # An absolute value spelled through /System/Volumes/Data (macOS) is the
+    # same path as its system-volume spelling (_sandy_firmlink_fold).
+    case "$hp" in /*) _sandy_firmlink_fold hp ;; esac
     case "$hp" in
         /*) case "$hp/" in "$wd_real"/*) rel="${hp#"$wd_real"/}" ;; *) return 0 ;; esac ;;
         *)  rel="${hp#./}"; rel="${rel%/}" ;;
@@ -20691,6 +20694,7 @@ _sandy_symlink_byname_rels() {
     # value with a newline, a tab, a leading # or a `..` component is left out
     # here (that helper refuses it too).
     _r="${_SANDY_BYNAME_HOOKSPATH:-}"
+    case "$_r" in /*) _sandy_firmlink_fold _r ;; esac
     case "$_r" in
         "$WORK_DIR"/*) _r="${_r#"$WORK_DIR"/}" ;;
         "${REAL_WORK_DIR:-$WORK_DIR}"/*) _r="${_r#"${REAL_WORK_DIR:-$WORK_DIR}"/}" ;;
