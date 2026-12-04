@@ -3334,6 +3334,177 @@ _sandy_phys_dir() {   # $1 = directory  $2 = variable to set
     [ -n "$_pd_o" ] || return 1
     printf -v "$2" '%s' "$_pd_o"
 }
+# How physical path $1 stands to the home directory and to sandy's state, both
+# physical too ($2 = $HOME, $3 = $SANDY_HOME; an empty one is not judged):
+# _SANDY_GR_HOME=1 when $1 is $2 or a directory holding it; _SANDY_GR_SANDY=1
+# when $1 is $3, inside it, or a directory holding it. Path boundaries are
+# kept (/Users/x does not hold /Users/xy), and / holds everything. Pure
+# string work, so the --rsync probes can judge another host's answers too.
+_sandy_guarded_rel() {   # $1 = path  $2 = home  $3 = sandy home
+    local _gr_p="${1%/}/"
+    _SANDY_GR_HOME=0; _SANDY_GR_SANDY=0
+    if [ -n "$2" ]; then
+        case "${2%/}/" in "$_gr_p"*) _SANDY_GR_HOME=1 ;; esac
+    fi
+    if [ -n "$3" ]; then
+        case "${3%/}/" in "$_gr_p"*) _SANDY_GR_SANDY=1 ;; esac
+        case "$_gr_p" in "${3%/}/"*) _SANDY_GR_SANDY=1 ;; esac
+    fi
+    return 0
+}
+# Whether directories $1 and $2 are the same directory (device and inode, so
+# whatever spells them: a case-folded name on a case-insensitive volume, a
+# macOS firmlink such as /System/Volumes/Data/Users/x, a bind mount). A
+# function so that a test can stand in for the filesystem.
+_sandy_same_dir() {   # $1 $2 = directories
+    [ "$1" -ef "$2" ]
+}
+# 0 when directory $1 (a physical path) or one of its ancestors, walked up to
+# / by its spelling, is the same directory as $2. Builtins only: no process.
+_sandy_ancestor_is() {   # $1 = physical path  $2 = directory
+    local _ai_a="$1"
+    [ -n "$_ai_a" ] && [ -n "$2" ] || return 1
+    while :; do
+        _sandy_same_dir "$_ai_a" "$2" && return 0
+        [ "$_ai_a" != / ] || return 1
+        _ai_a="${_ai_a%/*}"; [ -n "$_ai_a" ] || _ai_a=/
+    done
+}
+# The home directory the account database gives this user, into variable $1
+# ("" when there is none), so a HOME that is empty, unset or wrong does not
+# hide the real one. One process: a bash started with no HOME in its
+# environment sets HOME from getpwuid. Unsetting HOME in this shell is not
+# enough: bash 5.3 on macOS expands `~` from the environment this shell
+# started with, so an empty or wrong HOME there came back as the answer.
+_sandy_account_home() {   # $1 = variable to set
+    local _ah_d
+    _ah_d="$(env -u HOME "${BASH:-bash}" -c 'printf "%s" ~' 2>/dev/null)" || _ah_d=""
+    # "/" is what bash reports for an account with no entry (a container run
+    # as a bare uid); taken as a home, it would refuse every workspace.
+    case "$_ah_d" in /) _ah_d="" ;; /*) ;; *) _ah_d="" ;; esac
+    printf -v "$1" '%s' "$_ah_d"
+}
+# _sandy_guarded_judge P: how physical path P stands to the home directory
+# and to $SANDY_HOME (#636), for the workspace (_sandy_workspace_judge) and the
+# gitdir a .git file names (_sandy_gitdir_judge). The home directory is both
+# $HOME and the account's own (_sandy_account_home), so an empty, unset or
+# wrong HOME does not hide it. Two judgments, and either one counts: the
+# physical spellings, with a path boundary (_sandy_guarded_rel), and the
+# identity of the directories along each path (_sandy_ancestor_is), which also
+# sees a spelling `pwd -P` does not fold (letter case on a case-insensitive
+# volume, a macOS firmlink, a bind mount). A $HOME, account home or
+# $SANDY_HOME that is not a directory is not judged. Sets:
+#   _SANDY_GJ_HOME   the physical home directory P is or holds, or ""
+#   _SANDY_GJ_HSAME  1 when P is that home directory itself
+#   _SANDY_GJ_SANDY  is | inside | holds ($SANDY_HOME), or ""
+#   _SANDY_GJ_SH     the physical $SANDY_HOME ("" when not judged)
+# Builtins only, apart from one `cd` per directory spelled (_sandy_phys_dir)
+# and the account-home lookup (_sandy_account_home).
+_sandy_guarded_judge() {   # $1 = physical path
+    local _gq_h _gq_c _gq_a=""
+    _SANDY_GJ_HOME=""; _SANDY_GJ_HSAME=0; _SANDY_GJ_SANDY=""; _SANDY_GJ_SH=""
+    _sandy_account_home _gq_a
+    [ "$_gq_a" != "${HOME:-}" ] || _gq_a=""   # one judgment (and one cd) when they agree
+    for _gq_c in "${HOME:-}" "$_gq_a"; do
+        [ -n "$_gq_c" ] && [ -d "$_gq_c" ] || continue
+        _sandy_phys_dir "$_gq_c" _gq_h || continue
+        _sandy_guarded_rel "$1" "$_gq_h" ""
+        if [ "$_SANDY_GR_HOME" = 1 ] || _sandy_ancestor_is "$_gq_h" "$1"; then
+            _SANDY_GJ_HOME="$_gq_h"
+            if [ "$1" = "$_gq_h" ] || _sandy_same_dir "$1" "$_gq_h"; then _SANDY_GJ_HSAME=1; fi
+            break
+        fi
+    done
+    if [ -d "${SANDY_HOME:-}" ]; then _sandy_phys_dir "$SANDY_HOME" _SANDY_GJ_SH || _SANDY_GJ_SH=""; fi
+    [ -n "$_SANDY_GJ_SH" ] || return 0
+    _sandy_guarded_rel "$1" "" "$_SANDY_GJ_SH"
+    if [ "$1" = "$_SANDY_GJ_SH" ] || _sandy_same_dir "$1" "$_SANDY_GJ_SH"; then
+        _SANDY_GJ_SANDY=is
+    elif case "$1/" in "${_SANDY_GJ_SH%/}/"*) true ;; *) false ;; esac \
+         || _sandy_ancestor_is "$1" "$_SANDY_GJ_SH"; then
+        _SANDY_GJ_SANDY=inside
+    elif [ "$_SANDY_GR_SANDY" = 1 ] || _sandy_ancestor_is "$_SANDY_GJ_SH" "$1"; then
+        _SANDY_GJ_SANDY=holds
+    fi
+    return 0
+}
+# _sandy_workspace_judge DIR: whether DIR may be a workspace (#636). A
+# workspace is mounted read-write, so it must never be the home directory or
+# a directory holding it (that hands the agent ~/.ssh, cloud credentials and
+# browser profiles), nor $SANDY_HOME, a directory in it or one holding it
+# (every sandbox's credentials and history, the approval records, the host
+# config and .secrets), as _sandy_guarded_judge judges them; home first.
+# Sets _SANDY_WSJ_VERDICT to home, sandy, or "" (allowed), _SANDY_WSJ_WHY to
+# the reason, and _SANDY_WSJ_PHYS to DIR's physical path (DIR as given when it
+# cannot be entered: --rsync-from judges the canonical path of a workspace it
+# has yet to create).
+_sandy_workspace_judge() {   # $1 = directory
+    _SANDY_WSJ_VERDICT=""; _SANDY_WSJ_WHY=""; _SANDY_WSJ_PHYS=""
+    _sandy_phys_dir "$1" _SANDY_WSJ_PHYS || _SANDY_WSJ_PHYS="$1"
+    _sandy_guarded_judge "$_SANDY_WSJ_PHYS"
+    if [ -n "$_SANDY_GJ_HOME" ]; then
+        _SANDY_WSJ_VERDICT=home
+        if [ "$_SANDY_GJ_HSAME" = 1 ]; then
+            _SANDY_WSJ_WHY="it is your home directory"
+        else
+            _SANDY_WSJ_WHY="it holds your home directory ($_SANDY_GJ_HOME)"
+        fi
+        return 0
+    fi
+    case "$_SANDY_GJ_SANDY" in
+        is)     _SANDY_WSJ_WHY="it is sandy's own state directory (\$SANDY_HOME)" ;;
+        inside) _SANDY_WSJ_WHY="it is inside sandy's own state directory (\$SANDY_HOME: $_SANDY_GJ_SH)" ;;
+        holds)  _SANDY_WSJ_WHY="it holds sandy's own state directory (\$SANDY_HOME: $_SANDY_GJ_SH)" ;;
+        *)      return 0 ;;
+    esac
+    _SANDY_WSJ_VERDICT=sandy
+    return 0
+}
+# _sandy_workspace_refusal VERDICT DIR WHO OUTCOME: the refusal for a verdict
+# of _sandy_workspace_judge (its _SANDY_WSJ_WHY), on stderr. WHO prefixes the
+# first line (e.g. "--rsync: "); OUTCOME ends the second ("Nothing was
+# started."). When this host has a sandbox for DIR (made by an older sandy),
+# it says how to remove it.
+_sandy_workspace_refusal() {   # $1 = verdict  $2 = physical dir  $3 = who  $4 = outcome
+    local _wr_what _wr_sb=""
+    case "$1" in
+        home) _wr_what="your whole home directory: ~/.ssh, cloud and git credentials, browser profiles, and sandy's own state" ;;
+        *)    _wr_what="every sandbox's credentials and history, the approval records, and the host config and .secrets" ;;
+    esac
+    error "${3}Refusing to use $2 as the workspace: ${_SANDY_WSJ_WHY:-it is or holds your home directory or the sandy state directory}."
+    error "  The workspace is mounted read-write, so the agent would get $_wr_what. No approval or setting can make that safe. $4"
+    error "  Run sandy from a project directory, or name one with --workspace PATH."
+    if declare -F _sandy_slug_for >/dev/null 2>&1 && [ -n "${SANDY_HOME:-}" ]; then
+        _wr_sb="$SANDY_HOME/sandboxes/$(_sandy_slug_for "$2")"
+        if [ -d "$_wr_sb" ] && [ ! -L "$_wr_sb" ]; then
+            error "  An earlier sandy made a sandbox for it ($_wr_sb). Remove it with: sandy --remove-sandbox --workspace $(printf '%q' "$2")"
+        fi
+    fi
+    return 0
+}
+# The same judgment for a workspace on ANOTHER host (--rsync's destination,
+# --rsync-from's source), from that host's probe: its physical workspace,
+# $HOME and SANDY_HOME (physical: _rsy_canon, which also spells one that does
+# not exist yet from its nearest existing parent; as configured if that
+# fails), judged by spelling here, and the identity verdict the probe printed
+# as its last line (_SANDY_RSY_GUARD_SH). Either refuses; a last line that is
+# no verdict refuses too. Prints the refusal and returns 1 when that host's
+# sandy would refuse the workspace: the copy would hand over (or pull) that
+# host's home.
+_sandy_rsy_remote_ws_ok() {   # $1 = --rsync|--rsync-from  $2 = host  $3 = workspace  $4 = home  $5 = sandy home  $6 = the probe's last line
+    _sandy_guarded_rel "$3" "$4" "$5"
+    if [ "$_SANDY_GR_HOME" = 1 ] || [ "$6" = guard=home ]; then
+        error "$1: refusing the workspace $3 on $2: it is or holds that host's home directory ($4)."
+    elif [ "$_SANDY_GR_SANDY" = 1 ] || [ "$6" = guard=sandy ]; then
+        error "$1: refusing the workspace $3 on $2: it is, is inside, or holds that host's sandy state directory ($5)."
+    elif [ "$6" != guard=none ]; then
+        error "$1: the probe of $2 did not end with its workspace judgment (last line: $(_sandy_term_text "${6:-nothing}")), so whether $3 is that host's home or sandy state directory is unknown."
+    else
+        return 0
+    fi
+    error "  sandy never uses such a directory as a workspace (it is mounted read-write), so nothing was copied."
+    return 1
+}
 # The submodules .gitmodules file $1 declares, as the parallel arrays
 # _SANDY_GM_NAMES and _SANDY_GM_PATHS (each submodule.<name>.path). Read by git
 # (`git config -z -f`, run from / so that no repository's own config is read)
@@ -3591,7 +3762,7 @@ _sandy_worktree_is_ours() {   # $1 = admin dir
 # and _SANDY_GD_PHYS (the physical gitdir, when outside), _SANDY_GD_PREV (the
 # directory an approval names, for `changed`), _SANDY_GD_AT (its date).
 _sandy_gitdir_judge() {   # $1 = GITDIR_REL  $2 = GITDIR_HOST
-    local _gj_w _gj_f _gj_a _gj_b _gj_ws _gj_tg _gj_sh _gj_hm _gj_g="$2"
+    local _gj_w _gj_f _gj_a _gj_b _gj_ws _gj_tg _gj_g="$2"
     _SANDY_GD_VERDICT=none; _SANDY_GD_PHYS=""; _SANDY_GD_PREV=""; _SANDY_GD_AT=""
     _SANDY_GD_COMMON=""; _SANDY_GD_WTADMIN=""
     [ -n "$1" ] || return 0
@@ -3610,15 +3781,14 @@ _sandy_gitdir_judge() {   # $1 = GITDIR_REL  $2 = GITDIR_HOST
     fi
     # Never sandy's state or the home directory, nor a directory above
     # either (`gitdir: ../..` onto a directory holding HEAD, objects/, refs/):
-    # no approval is offered, since none could make that mount safe. Compared
-    # physically, with a path boundary, `/` holding everything.
-    if [ -d "${SANDY_HOME:-}" ] && _sandy_phys_dir "$SANDY_HOME" _gj_sh; then
-        case "$_SANDY_GD_PHYS/" in "${_gj_sh%/}"/*) _SANDY_GD_VERDICT=sandy; return 0 ;; esac
-        case "${_gj_sh%/}/" in "${_SANDY_GD_PHYS%/}"/*) _SANDY_GD_VERDICT=sandy; return 0 ;; esac
-    fi
-    if [ -d "${HOME:-}" ] && _sandy_phys_dir "$HOME" _gj_hm; then
-        case "${_gj_hm%/}/" in "${_SANDY_GD_PHYS%/}"/*) _SANDY_GD_VERDICT=home; return 0 ;; esac
-    fi
+    # no approval is offered, since none could make that mount safe. Judged
+    # as the workspace is (_sandy_guarded_judge, #636): by physical spelling,
+    # with a path boundary, `/` holding everything, and by the identity of
+    # the directories (a case-variant or firmlink spelling of $HOME is still
+    # $HOME), $HOME and the account's own home both. sandy first.
+    _sandy_guarded_judge "$_SANDY_GD_PHYS"
+    if [ -n "$_SANDY_GJ_SANDY" ]; then _SANDY_GD_VERDICT=sandy; return 0; fi
+    if [ -n "$_SANDY_GJ_HOME" ]; then _SANDY_GD_VERDICT=home; return 0; fi
     if [ -n "$_SANDY_GD_WTADMIN" ]; then
         # #582: the second recognized relationship. The admin dir names this
         # workspace's .git as its worktree, so this workspace IS that linked
@@ -6498,7 +6668,7 @@ _sandy_emit_schema() {
     printf ','
     printf '{'; _json_kv name '"--provision"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"Non-interactively materialize one workspace sandbox by running the REAL launch path once (start a detached daemon session, confirm it is up, then stop it) — never a flag that fabricates sandbox state directly. Safe no-op (exit 0) against a workspace that already has a live session (foreground lock holder or running daemon container). --all provisions every sandbox sandy already KNOWS about that is missing the per-sandbox state a launch creates -- pip/ since 2.6.0 (#382; relay-state/ was the target from 2.2.0 through 2.5.x, but a launch no longer creates it), which is what --reset-sandbox leaves behind, and what any launch that failed part-way leaves behind; it enumerates $SANDY_HOME/sandboxes, so a workspace that has never been launched has no directory and cannot be reached by it -- enrolling a new workspace stays a deliberate single --workspace call. A sandbox whose recorded workspace no longer exists cannot be provisioned: it is named, counted as unprepared, and makes the run exit non-zero rather than being skipped silently. Exit 0 iff every known sandbox ends with that state in place. Sub-options: --workspace PATH, --all, --dry-run, --yes."'; printf '}'
     printf ','
-    printf '{'; _json_kv name '"--workspace"'; printf ','; _json_kv type '"string"'; printf ','; _json_kv arg_name '"PATH"'; printf ','; _json_kv description '"Target workspace directory (defaults to the current directory). Honored by the bare launch path (including -p/--rebuild/--build-only), --start, --attach, --stop, --exec, --login, --update-sessions, --reset-sandbox, --remove-sandbox, --unlock, --ack-report, --provision, --approvals, and --accounts. NOT accepted by --gc, --stop-all, --prune-orphans, --doctor, or the other introspection flags (--print-schema/--print-state/--validate-config)."'; printf '}'
+    printf '{'; _json_kv name '"--workspace"'; printf ','; _json_kv type '"string"'; printf ','; _json_kv arg_name '"PATH"'; printf ','; _json_kv description '"Target workspace directory (defaults to the current directory). Honored by the bare launch path (including -p/--rebuild/--build-only), --start, --attach, --stop, --exec, --login, --update-sessions, --reset-sandbox, --remove-sandbox, --unlock, --ack-report, --provision, --approvals, and --accounts. A launch refuses $HOME or a directory holding it, and $SANDY_HOME or a directory in or holding it (they would be mounted read-write). NOT accepted by --gc, --stop-all, --prune-orphans, --doctor, or the other introspection flags (--print-schema/--print-state/--validate-config)."'; printf '}'
     printf ']'
 
     # agents — each with image, features, credential probe order
@@ -8617,6 +8787,14 @@ _sandy_emit_approvals() {
         [ -n "$wd" ] || err="workspace does not exist or is not a directory: $ws"
     fi
     if [ -z "$err" ]; then
+        # The launch refuses such a workspace outright, before any gate.
+        _sandy_workspace_judge "$wd"
+        case "$_SANDY_WSJ_VERDICT" in
+            home)  err="sandy refuses this workspace: it is or holds the home directory, and no approval can make that mount safe; run sandy in it to see why" ;;
+            sandy) err="sandy refuses this workspace: it is, is inside, or holds sandy's state directory (\$SANDY_HOME), and no approval can make that mount safe; run sandy in it to see why" ;;
+        esac
+    fi
+    if [ -z "$err" ]; then
         rep="$(mktemp "${TMPDIR:-/tmp}/sandy-approvals.XXXXXX" 2>/dev/null)" || rep=""
         [ -n "$rep" ] || err="could not create a temporary file for the report"
     fi
@@ -9895,6 +10073,32 @@ _SANDY_RSY_WS_CRED_SH='_rsy_ws_creds() {
     [ -f "$1/.sandy/.secrets" ] && printf "%s\n" "$1/.sandy/.secrets"
     return 0
 }'
+# _rsy_guard W H S, in the other host's probe (#636): the identity half of
+# _sandy_workspace_judge there, for workspace W, home H and SANDY_HOME S
+# (physical spellings; S may not exist yet). Prints home, sandy or none:
+# home when H or an ancestor of it is W; sandy when W or an ancestor of it is
+# S, or S or an ancestor of it is W. `[ a -ef b ]` compares device and inode
+# (dash, and the macOS /bin/sh, have it), so a spelling pwd -P does not fold
+# (letter case, a firmlink, a bind mount) is still seen. The probe prints the
+# verdict as its LAST line and the caller reads only the last line, so a path
+# holding a newline earlier in the output cannot forge it. A shell whose test
+# has no -ef (it would call every pair different) prints unknown, which the
+# caller refuses like a missing verdict.
+_SANDY_RSY_GUARD_SH='_rsy_anc() {
+    _ra_a="$1"
+    [ -n "$_ra_a" ] && [ -n "$2" ] || return 1
+    while :; do
+        [ "$_ra_a" -ef "$2" ] && return 0
+        [ "$_ra_a" != / ] || return 1
+        _ra_a="${_ra_a%/*}"; [ -n "$_ra_a" ] || _ra_a=/
+    done
+}
+_rsy_guard() {
+    if ! [ / -ef / ] 2>/dev/null; then echo unknown; return 0; fi
+    if _rsy_anc "$2" "$1"; then echo home
+    elif _rsy_anc "$1" "$3" || _rsy_anc "$3" "$1"; then echo sandy
+    else echo none; fi
+}'
 _sandy_rsy_canon() { sh -c "$_SANDY_RSY_CANON_SH"'
 _rsy_canon "$1"' _ "$1"; }
 _sandy_rsy_ws_creds() { sh -c "$_SANDY_RSY_WS_CRED_SH"'
@@ -10066,6 +10270,11 @@ if [[ "${1:-}" == "--rsync" ]]; then
     _rsy_wd="${_rsy_ws:-$PWD}"
     [ -d "$_rsy_wd" ] || { error "--rsync: workspace not found: $_rsy_wd"; exit 1; }
     _rsy_wd="$(cd "$_rsy_wd" 2>/dev/null && pwd -P)" || { error "--rsync: cannot resolve workspace"; exit 1; }
+    _sandy_workspace_judge "$_rsy_wd"
+    if [ -n "$_SANDY_WSJ_VERDICT" ]; then
+        _sandy_workspace_refusal "$_SANDY_WSJ_VERDICT" "$_SANDY_WSJ_PHYS" "--rsync: " "Nothing was copied."
+        exit 1
+    fi
     _rsy_name="$(_sandy_slug_for "$_rsy_wd")"
     _rsy_src="$SANDY_HOME/sandboxes/$_rsy_name"
     [ -d "$_rsy_src" ] || { error "--rsync: no sandbox for $_rsy_wd (expected $_rsy_src)."; exit 1; }
@@ -10109,6 +10318,7 @@ if [[ "${1:-}" == "--rsync" ]]; then
     {
         printf 'DWS=%s; REL=%s; DSH=%s; NOWS=%s\n' "$(_sandy_sq "$_rsy_dws")" "$(_sandy_sq "$_rsy_rel")" "$(_sandy_sq "$_rsy_dsh")" "$( [ "$_rsy_nows" = true ] && echo 1 || echo 0)"
         printf '%s\n' "$_SANDY_RSY_CANON_SH"
+        printf '%s\n' "$_SANDY_RSY_GUARD_SH"
         cat <<'PROBE'
 [ -n "$DWS" ] || DWS="$HOME/$REL"
 case "$DWS" in "~") DWS="$HOME" ;; "~/"*) DWS="$HOME/${DWS#\~/}" ;; esac
@@ -10116,21 +10326,25 @@ case "$DWS" in /*) ;; *) DWS="$HOME/$DWS" ;; esac
 [ -n "$DSH" ] || DSH="${SANDY_HOME:-$HOME/.sandy}"
 case "$DSH" in "~") DSH="$HOME" ;; "~/"*) DSH="$HOME/${DSH#\~/}" ;; esac
 echo "home=$HOME"
-if [ -d "$DWS" ]; then echo "ws=$(cd "$DWS" && pwd -P)"
+echo "home_p=$(cd "$HOME" 2>/dev/null && pwd -P)"
+GW=""
+if [ -d "$DWS" ]; then GW="$(cd "$DWS" && pwd -P)"; echo "ws=$GW"
 else
     echo "ws_missing=$DWS"
     # #509: a missing workspace is copied, under the canonical path it will
     # have once created -- the name the sandbox copy must use.
     if [ "$NOWS" != 1 ]; then
-        if C="$(_rsy_canon "$DWS")"; then echo "ws_new=$C"; else echo "ws_bad=$?"; fi
+        if C="$(_rsy_canon "$DWS")"; then GW="$C"; echo "ws_new=$C"; else echo "ws_bad=$?"; fi
     fi
 fi
 echo "sandy_home=$DSH"
+GS=""; if GS="$(_rsy_canon "$DSH")"; then echo "sandy_home_p=$GS"; else GS=""; fi
 echo "arch=$(uname -m)"
 if command -v rsync >/dev/null 2>&1; then echo "rsync=yes"; else echo "rsync=no"; fi
 S="$(command -v sandy 2>/dev/null || true)"
 [ -z "$S" ] && [ -x "$HOME/.local/bin/sandy" ] && S="$HOME/.local/bin/sandy"
 [ -n "$S" ] && echo "sandy_version=$("$S" --print-version 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
+printf '\nguard=%s\n' "$(_rsy_guard "$GW" "$(cd "$HOME" 2>/dev/null && pwd -P)" "$GS")"
 exit 0
 PROBE
     } > "$_rsy_tmp/probe.sh"
@@ -10141,8 +10355,9 @@ PROBE
         exit 1
     fi
     _rsy_dhome=""; _rsy_dwd=""; _rsy_dmiss=""; _rsy_dsandy_home=""; _rsy_darch=""; _rsy_drsync=""; _rsy_dver=""
-    _rsy_dnew=""; _rsy_dbad=""
+    _rsy_dnew=""; _rsy_dbad=""; _rsy_dhome_p=""; _rsy_dsandy_home_p=""; _rsy_last=""
     while IFS= read -r _rsy_l; do
+        _rsy_last="$_rsy_l"
         case "$_rsy_l" in
             home=*)          _rsy_dhome="${_rsy_l#home=}" ;;
             ws=*)            _rsy_dwd="${_rsy_l#ws=}" ;;
@@ -10150,6 +10365,8 @@ PROBE
             ws_new=*)        _rsy_dnew="${_rsy_l#ws_new=}" ;;
             ws_bad=*)        _rsy_dbad="${_rsy_l#ws_bad=}" ;;
             sandy_home=*)    _rsy_dsandy_home="${_rsy_l#sandy_home=}" ;;
+            home_p=*)        _rsy_dhome_p="${_rsy_l#home_p=}" ;;
+            sandy_home_p=*)  _rsy_dsandy_home_p="${_rsy_l#sandy_home_p=}" ;;
             arch=*)          _rsy_darch="${_rsy_l#arch=}" ;;
             rsync=*)         _rsy_drsync="${_rsy_l#rsync=}" ;;
             sandy_version=*) _rsy_dver="${_rsy_l#sandy_version=}" ;;
@@ -10185,6 +10402,7 @@ PROBE
     fi
     [ "$_rsy_drsync" = yes ] || { error "--rsync: rsync is not installed on $_rsy_host."; exit 1; }
     [ -n "$_rsy_dhome" ] && [ -n "$_rsy_dsandy_home" ] || { error "--rsync: the probe of $_rsy_host returned no \$HOME / SANDY_HOME."; exit 1; }
+    _sandy_rsy_remote_ws_ok --rsync "$_rsy_host" "$_rsy_dwd" "${_rsy_dhome_p:-$_rsy_dhome}" "${_rsy_dsandy_home_p:-$_rsy_dsandy_home}" "$_rsy_last" || exit 1
     # The destination sandbox path reaches rsync as host:path, which the REMOTE
     # shell word-splits. The name is [A-Za-z0-9._-] by construction; the
     # SANDY_HOME part is checked here rather than escaped, because rsync
@@ -10469,6 +10687,11 @@ if [[ "${1:-}" == "--rsync-from" ]]; then
         fi
         _rsf_wd="$_rsf_wnew"; _rsf_wsmode=copy
     fi
+    _sandy_workspace_judge "$_rsf_wd"
+    if [ -n "$_SANDY_WSJ_VERDICT" ]; then
+        _sandy_workspace_refusal "$_SANDY_WSJ_VERDICT" "$_SANDY_WSJ_PHYS" "--rsync-from: " "Nothing was copied."
+        exit 1
+    fi
     _rsf_dname="$(_sandy_slug_for "$_rsf_wd")"
     _rsf_ddir="$SANDY_HOME/sandboxes/$_rsf_dname"
     # Never overwrite a sandbox that already exists here: it may be the one in
@@ -10499,23 +10722,32 @@ if [[ "${1:-}" == "--rsync-from" ]]; then
     {
         printf 'SWS=%s; REL=%s; SSH_HOME=%s; WANTWS=%s\n' "$(_sandy_sq "$_rsf_sws")" "$(_sandy_sq "$_rsf_rel")" "$(_sandy_sq "$_rsf_ssh")" "$( [ "$_rsf_wsmode" = copy ] && echo 1 || echo 0)"
         printf '%s\n' "$_SANDY_RSY_WS_CRED_SH"
+        printf '%s\n' "$_SANDY_RSY_CANON_SH"
+        printf '%s\n' "$_SANDY_RSY_GUARD_SH"
         cat <<'PROBE'
 [ -n "$SWS" ] || SWS="$HOME/$REL"
 case "$SWS" in "~") SWS="$HOME" ;; "~/"*) SWS="$HOME/${SWS#\~/}" ;; esac
 [ -n "$SSH_HOME" ] || SSH_HOME="${SANDY_HOME:-$HOME/.sandy}"
 case "$SSH_HOME" in "~") SSH_HOME="$HOME" ;; "~/"*) SSH_HOME="$HOME/${SSH_HOME#\~/}" ;; esac
 echo "home=$HOME"
+GH="$(cd "$HOME" 2>/dev/null && pwd -P)"; echo "home_p=$GH"
+GS=""; if GS="$(_rsy_canon "$SSH_HOME")"; then :; else GS=""; fi
+C=""; G=none
 if [ -d "$SWS" ]; then
     C="$(cd "$SWS" && pwd -P)"; echo "ws=$C"
-    # #509: what a workspace pull would bring -- size and credential files.
-    if [ "$WANTWS" = 1 ]; then
+    G="$(_rsy_guard "$C" "$GH" "$GS")"
+    # #509: what a workspace pull would bring -- size and credential files
+    # (not for a workspace the caller will refuse, #636).
+    if [ "$WANTWS" = 1 ] && [ "$G" = none ]; then
         echo "wsize=$(du -sh "$C" 2>/dev/null | cut -f1)"
         _rsy_ws_creds "$C" | while IFS= read -r c; do echo "wcred=${c#"$C"/}"; done
     fi
 else echo "ws_missing=$SWS"; fi
 echo "sandy_home=$SSH_HOME"
+[ -z "$GS" ] || echo "sandy_home_p=$GS"
 echo "arch=$(uname -m)"
 if command -v rsync >/dev/null 2>&1; then echo "rsync=yes"; else echo "rsync=no"; fi
+printf '\nguard=%s\n' "$G"
 exit 0
 PROBE
     } > "$_rsf_tmp/probe.sh"
@@ -10526,13 +10758,16 @@ PROBE
         exit 1
     fi
     _rsf_shome=""; _rsf_swd=""; _rsf_smiss=""; _rsf_ssandy_home=""; _rsf_sarch=""; _rsf_srsync=""
-    _rsf_wsize=""; _rsf_wcreds=()
+    _rsf_wsize=""; _rsf_wcreds=(); _rsf_shome_p=""; _rsf_ssandy_home_p=""; _rsf_last=""
     while IFS= read -r _rsf_l; do
+        _rsf_last="$_rsf_l"
         case "$_rsf_l" in
             home=*)       _rsf_shome="${_rsf_l#home=}" ;;
             ws=*)         _rsf_swd="${_rsf_l#ws=}" ;;
             ws_missing=*) _rsf_smiss="${_rsf_l#ws_missing=}" ;;
             sandy_home=*) _rsf_ssandy_home="${_rsf_l#sandy_home=}" ;;
+            home_p=*)     _rsf_shome_p="${_rsf_l#home_p=}" ;;
+            sandy_home_p=*) _rsf_ssandy_home_p="${_rsf_l#sandy_home_p=}" ;;
             arch=*)       _rsf_sarch="${_rsf_l#arch=}" ;;
             rsync=*)      _rsf_srsync="${_rsf_l#rsync=}" ;;
             wsize=*)      _rsf_wsize="${_rsf_l#wsize=}" ;;
@@ -10546,6 +10781,7 @@ PROBE
     fi
     [ "$_rsf_srsync" = yes ] || { error "--rsync-from: rsync is not installed on $_rsf_host."; exit 1; }
     [ -n "$_rsf_shome" ] && [ -n "$_rsf_ssandy_home" ] || { error "--rsync-from: the probe of $_rsf_host returned no \$HOME / SANDY_HOME."; exit 1; }
+    _sandy_rsy_remote_ws_ok --rsync-from "$_rsf_host" "$_rsf_swd" "${_rsf_shome_p:-$_rsf_shome}" "${_rsf_ssandy_home_p:-$_rsf_ssandy_home}" "$_rsf_last" || exit 1
     if [ "$_rsf_wsmode" = copy ] && ! _sandy_rsy_path_ok "$_rsf_swd"; then
         error "--rsync-from: the source workspace '$_rsf_swd' contains characters this command will not pass to a remote shell."
         error "Copy the workspace here yourself, then re-run (it is then left as it is)."
@@ -12728,6 +12964,13 @@ if [[ "${1:-}" == "--provision" ]]; then
     _pv_wd="${_pv_workspace:-$PWD}"
     [ -d "$_pv_wd" ] || { error "--provision: workspace not found: $_pv_wd"; exit 1; }
     _pv_wd="$(cd "$_pv_wd" 2>/dev/null && pwd -P)" || { error "--provision: cannot resolve workspace"; exit 1; }
+    # The launch would refuse it (the home directory or sandy's state); say
+    # so before the plan, not as a failed --start.
+    _sandy_workspace_judge "$_pv_wd"
+    if [ -n "$_SANDY_WSJ_VERDICT" ]; then
+        _sandy_workspace_refusal "$_SANDY_WSJ_VERDICT" "$_SANDY_WSJ_PHYS" "--provision: " "Nothing was started."
+        exit 1
+    fi
     _pv_hash="$(printf '%s' "$_pv_wd" | sha256)"; _pv_hash="${_pv_hash%% *}"; _pv_hash="${_pv_hash:0:8}"
     _pv_base="$(basename "$_pv_wd" | tr -cd 'a-zA-Z0-9._-')"; _pv_base="${_pv_base:-project}"
     _pv_name="${_pv_base}-${_pv_hash}"
@@ -12920,7 +13163,9 @@ Flags:
                      -p/--rebuild/--build-only), --start, --attach, --stop,
                      --exec, --login, --update-sessions, --reset-sandbox,
                      --remove-sandbox, --unlock, --ack-report, --provision,
-                     --approvals, and --accounts.
+                     --approvals, and --accounts. A launch refuses \$HOME or
+                     a directory holding it, and \$SANDY_HOME or a directory
+                     in or holding it (they would be mounted read-write).
   -v                 Alone (sandy -v): print the version. With other options:
                      verbose, show startup sections, pause on exit
   -vv                Debug: add bash trace to user-setup.sh
@@ -17165,6 +17410,31 @@ else
     WORK_DIR="$(pwd -P)"
 fi
 
+# --- Never the home directory or sandy's state as the workspace (#636) ---
+# Mounted read-write, $HOME (or a directory holding it, such as /Users or /)
+# hands the agent ~/.ssh, cloud credentials and browser profiles, and
+# $SANDY_HOME (or a directory in or above it) every sandbox's credentials and
+# history and the approval records. A hard refusal, before anything is made
+# for the workspace (no sandbox directory, lock, approval or build): no
+# approval or setting can make that mount safe. Every pass refuses: the
+# --start client (exit 6, the "refused before launch" code, before it forks
+# a supervisor), its approval pre-pass, the supervisor, headless and
+# foreground launches, and --build-only. --attach and --stop are left to
+# reach a session an older sandy started, and --update-sessions launches
+# through --start, which refuses.
+if [ "$SANDY_START" = "true" ] \
+   || { [ "$SANDY_ATTACH" != "true" ] && [ "$SANDY_STOP" != "true" ] && [ "$SANDY_UPDATE_SESSIONS" != "true" ]; }; then
+    _sandy_workspace_judge "$WORK_DIR"
+    if [ -n "$_SANDY_WSJ_VERDICT" ]; then
+        _sandy_workspace_refusal "$_SANDY_WSJ_VERDICT" "$_SANDY_WSJ_PHYS" "" "Nothing was started."
+        _sandy_daemon_fatal
+        if [ "$SANDY_START" = "true" ] && [ "${SANDY_DAEMON_SUPERVISOR:-0}" != "1" ] && [ -z "${_SANDY_APPROVE_PASS:-}" ]; then
+            exit 6
+        fi
+        exit 1
+    fi
+fi
+
 # --- Daemon-mode dispatcher (--start only; milestone 1.1.0, #17 Batch 1) ---
 # Gated entirely on SANDY_START — when it's false (the default, i.e. every
 # bare `sandy` / `sandy -p ...` / `sandy --agent ...` invocation) this whole
@@ -18141,13 +18411,21 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
         _sandy_clear_build_cache
         info "Build cache cleared. Each image is rebuilt once, by the first session that uses it."
     fi
-    _upd_build_failed=()
+    _upd_build_failed=(); _upd_refused=()
     for ((_upd_i = 0; _upd_i < _upd_n; _upd_i++)); do
         _upd_ws="${_upd_wspaths[$_upd_i]}"
         _upd_sess="${_upd_sessions[$_upd_i]:-${_upd_cids[$_upd_i]:0:12}}"
         if [ -z "$_upd_ws" ] || [ ! -d "$_upd_ws" ]; then
             warn "  $_upd_sess: workspace path missing/unreadable (${_upd_ws:-<empty>}) — skipping image refresh."
             _upd_build_failed[$_upd_i]=1
+            continue
+        fi
+        # #636: a session an older sandy started in a workspace a launch now
+        # refuses can never be restarted; say why, and how to end it.
+        _sandy_workspace_judge "$_upd_ws"
+        if [ -n "$_SANDY_WSJ_VERDICT" ]; then
+            warn "  $_upd_sess: sandy now refuses its workspace $_SANDY_WSJ_PHYS ($_SANDY_WSJ_WHY) — skipping it. End it with: sandy --stop --workspace $(printf '%q' "$_SANDY_WSJ_PHYS"); then sandy --remove-sandbox --workspace $(printf '%q' "$_SANDY_WSJ_PHYS")"
+            _upd_build_failed[$_upd_i]=1; _upd_refused[$_upd_i]=1
             continue
         fi
         info "Refreshing images for $_upd_sess ($_upd_ws)..."
@@ -18253,6 +18531,7 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
         if [ "${_upd_build_failed[$_upd_i]:-0}" = "1" ]; then
             _upd_action[$_upd_i]="skip"
             _upd_reason[$_upd_i]="build failed"
+            [ -z "${_upd_refused[$_upd_i]:-}" ] || _upd_reason[$_upd_i]="workspace refused (#636)"
             continue
         fi
         _upd_stale[$_upd_i]="$(_sandy_image_stale "${_upd_cids[$_upd_i]}")"
