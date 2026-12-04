@@ -36604,7 +36604,7 @@ check "§268(16e) the workspace is, by identity, a directory holding \$SANDY_HOM
     test "$(_s268_judge "$_U/h" "$_U/q/s" "$_U/q" "$_U/al" "$_U/al")" = "sandy|it holds sandy's own state directory (\$SANDY_HOME: $_U/q/s)"
 check "§268(16f) control: with no alias the same workspace is allowed (the stand-in, not the layout, refuses above)" \
     test "$(_s268_judge "$_U/h" "$_U/s" "" "" "$_U/al")" = "|"
-# The account's own home (getpwuid, through `~` with HOME unset) is judged
+# The account's own home (getpwuid, read by a bash started without HOME) is judged
 # too, so an empty or wrong HOME does not hide it. Judged only (never
 # launched): the account home here is the real one.
 _S268_AH="$(env -u HOME bash -c 'printf "%s" ~')"

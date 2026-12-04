@@ -3371,13 +3371,18 @@ _sandy_ancestor_is() {   # $1 = physical path  $2 = directory
     done
 }
 # The home directory the account database gives this user, into variable $1
-# ("" when there is none): `~` with HOME unset is getpwuid's home, so a HOME
-# that is empty, unset or wrong does not hide the real one. No process.
+# ("" when there is none), so a HOME that is empty, unset or wrong does not
+# hide the real one. One process: a bash started with no HOME in its
+# environment sets HOME from getpwuid. Unsetting HOME in this shell is not
+# enough: bash 5.3 on macOS expands `~` from the environment this shell
+# started with, so an empty or wrong HOME there came back as the answer.
 _sandy_account_home() {   # $1 = variable to set
-    local HOME
-    unset HOME
-    printf -v "$1" '%s' ~
-    case "${!1}" in /*) ;; *) printf -v "$1" '%s' "" ;; esac
+    local _ah_d
+    _ah_d="$(env -u HOME "${BASH:-bash}" -c 'printf "%s" ~' 2>/dev/null)" || _ah_d=""
+    # "/" is what bash reports for an account with no entry (a container run
+    # as a bare uid); taken as a home, it would refuse every workspace.
+    case "$_ah_d" in /) _ah_d="" ;; /*) ;; *) _ah_d="" ;; esac
+    printf -v "$1" '%s' "$_ah_d"
 }
 # _sandy_guarded_judge P: how physical path P stands to the home directory
 # and to $SANDY_HOME (#636), for the workspace (_sandy_workspace_judge) and the
@@ -3393,7 +3398,8 @@ _sandy_account_home() {   # $1 = variable to set
 #   _SANDY_GJ_HSAME  1 when P is that home directory itself
 #   _SANDY_GJ_SANDY  is | inside | holds ($SANDY_HOME), or ""
 #   _SANDY_GJ_SH     the physical $SANDY_HOME ("" when not judged)
-# Builtins only, apart from one `cd` per directory spelled (_sandy_phys_dir).
+# Builtins only, apart from one `cd` per directory spelled (_sandy_phys_dir)
+# and the account-home lookup (_sandy_account_home).
 _sandy_guarded_judge() {   # $1 = physical path
     local _gq_h _gq_c _gq_a=""
     _SANDY_GJ_HOME=""; _SANDY_GJ_HSAME=0; _SANDY_GJ_SANDY=""; _SANDY_GJ_SH=""
