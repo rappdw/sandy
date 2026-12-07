@@ -134,6 +134,16 @@ Other macOS traps: `mktemp -d` returns a symlinked path, so canonicalize it (`D=
 - 512-pid limit: one `test/run-tests.sh` at a time, no `xargs -P` fan-out (seven at once killed a session). `--jobs auto` sizes itself to the limit; do not pass a larger `--jobs` here.
 - Protected workspace paths (shell rc files, `.git/hooks`, `.github/workflows/`, `.vscode/`, `.sandy/`, `.claude/settings*.json`, …) are read-only in-container when they exist on the host. The full list is in SPECIFICATION.md.
 
+## The `/step` build loop
+
+`PLAN.md` lists issues as steps. `/step` (or `/step NN --one`) takes each through a planner, an implementer and a read-only verifier (`.claude/agents/step-*.md`), then merges it into the `build` branch through a pull request once CI is green. Each step's plan is in `steps/`, and `COUNT.jsonl` records the rounds.
+
+- The gate is `bash test/run-tests.sh --host-only`. It must pass before and after every step.
+- The Decisions table in `PLAN.md` is the operator's, as are the security invariants and compatibility rules above and the records under `decisions/`. No agent changes them. No step starts while a row says `ASSUMED`.
+- A step never touches `.claude/`, `.github/` or `.gitmodules` (a workflow change is a patch file beside the step's plan, applied by the operator), never touches `main`, and publishes nothing outward.
+- Only the operator promotes `build` to `main`, with a merge commit, after a macOS run of the host suite. The loop runs on Linux, so macOS behaviour is always carried as unverified.
+- The loop stops and asks on: a change to an operator decision, four failed verify rounds, a red or missing CI run, a host action, or a model's refusal.
+
 ## Subsystem pointers
 
 Read the referenced section before editing these areas. Each carries non-obvious constraints.
