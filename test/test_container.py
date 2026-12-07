@@ -447,7 +447,12 @@ else:
             if (cache / name).is_file():
                 shutil.copyfile(cache / name, generated / name)
         self.command('docker-info', ['docker', 'info'], self.home, 30)
-        self.command('build-current-source', ['bash', str(ROOT / 'sandy'), '--build-only'], self.home, 1200)
+        # From a project directory: sandy refuses $HOME as the workspace (#636),
+        # --build-only included. Its own directory keeps the build's sandbox
+        # apart from the launches below.
+        build_ws = self.home / 'build-workspace'
+        build_ws.mkdir()
+        self.command('build-current-source', ['bash', str(ROOT / 'sandy'), '--build-only'], build_ws, 1200)
         identity = self.command('image-identity', ['docker', 'image', 'inspect', '--format', '{{.Id}}', 'sandy-claude-code'], self.home)
         print('Validated production image: ' + identity.strip(), flush=True)
         project, protected = self.project('primary')

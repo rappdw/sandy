@@ -124,3 +124,27 @@ again automatically once the 30 minutes are up, or sooner once the base image
 is rebuilt (for example after a sandy upgrade that changes it).
 A successful rebuild clears the hold. To retry at once (say, after
 fixing the network), run `sandy --rebuild`.
+
+## "Refusing to use … as the workspace"
+
+**Symptom.** A launch stops at once with
+`Refusing to use /Users/you as the workspace: it is your home directory.`
+(or `it holds your home directory`, or names sandy's own state directory,
+`$SANDY_HOME`), followed by `Nothing was started.` `sandy --start` exits `6`;
+other launches exit `1`.
+
+**Cause.** sandy mounts the workspace read-write. Run from your home directory
+(or from `/`, `/Users`, or `~/.sandy` and anything under it), that would hand
+the agent `~/.ssh`, your cloud and git credentials, browser profiles, and every
+sandbox's credentials and approvals. No approval or setting can make that
+safe, so sandy refuses it outright. It compares the directories themselves,
+so a link to your home directory, a different letter case on macOS
+(`/users/you`) or the `/System/Volumes/Data` spelling count too, and a
+sibling such as `/Users/you-work` does not. Your account's home counts even
+when `HOME` is empty or points elsewhere. `--rsync` and `--rsync-from` refuse such a workspace on either host.
+
+**Fix.** `cd` into a project directory and run `sandy` there, or name one with
+`sandy --workspace PATH`. If an older sandy already made a sandbox for your
+home directory, the refusal names it. Remove it with
+`sandy --remove-sandbox --workspace ~`. `--print-state`, `--reset-sandbox`,
+`--unlock`, `--ack-report`, `--stop` and `--attach` still work for it.

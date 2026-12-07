@@ -13416,7 +13416,7 @@ _S130_DIR="$(cd "$(mktemp -d)" && pwd -P)"
 # The block, after the two helpers it resolves the gitdir with (shared with
 # the by-name symlink sweep).
 : > "$_S130_DIR/gitblk.sh"
-for _f in _sandy_gitdir_rel _sandy_gitfile_read _sandy_gitdir_host _sandy_ws_physical _sandy_is_gitdir _sandy_phys_dir _sandy_gitmodules_read _sandy_gitmodules_pairs \
+for _f in _sandy_gitdir_rel _sandy_gitfile_read _sandy_gitdir_host _sandy_ws_physical _sandy_is_gitdir _sandy_phys_dir _sandy_guarded_rel _sandy_same_dir _sandy_ancestor_is _sandy_account_home _sandy_guarded_judge _sandy_gitmodules_read _sandy_gitmodules_pairs \
           _sandy_gitmodules_parse _sandy_submodule_name_ok _sandy_gitdir_submodule_of _sandy_gitdir_judge _sandy_gitdir_gate; do
     sed -n "/^$_f() {/,/^}\$/p" "$SANDY_SCRIPT" >> "$_S130_DIR/gitblk.sh"
 done
@@ -36403,6 +36403,456 @@ rm -rf "$_S266_D"
 _a6_done
 unset -f _s266_pids _s266_ws
 unset _S266_V _S266_BAD _S266_C _S266_T _S266_D _S266_BODY
+echo ""
+
+# ============================================================
+section "§268: a launch refuses a workspace that is \$HOME or holds it, or that is, is in or holds \$SANDY_HOME (compared physically, with a path boundary), before anything is made for it, on every launch path; --rsync and --rsync-from refuse it on either host; the maintenance commands still clean up a sandbox an older sandy made for one (#636)"
+# ============================================================
+_fx_a6
+# Mounted read-write, the home directory hands the agent ~/.ssh, cloud
+# credentials and $SANDY_HOME (every sandbox's credentials, the approvals).
+# These run the real launcher through the §215 stubs, with the fixture's HOME
+# and SANDY_HOME moved where each case needs them, and assert the outcome: the
+# refusal names the directory, the exit code, no agent container, and NOTHING
+# under SANDY_HOME/sandboxes (no sandbox dir, no lock, no approval file, no
+# daemon log). Each allowed control proves the probe can tell the two apart.
+# $1 = CASE -> 0 when a docker run named sandy-* was made (the agent's).
+_s268_ran() {
+    local f
+    for f in "$_A6_DIR/$1"/runs/*.args; do
+        [ -f "$f" ] || continue
+        awk 'p=="--name" && index($0,"sandy-")==1 {ok=1} {p=$0} END {exit ok?0:1}' "$f" && return 0
+    done
+    return 1
+}
+# $1 = CASE  $2 = SANDY_HOME  $3 = expected rc  $4 = text the refusal must carry
+_s268_refused() {
+    local n
+    [ "$_A6_RC" = "$3" ] || { echo "rc $_A6_RC, wanted $3"; return 1; }
+    grep -qF -- "$4" "$_A6_DIR/$1/out" || { echo "no refusal text: $4"; cat "$_A6_DIR/$1/out"; return 1; }
+    ! _s268_ran "$1" || { echo "an agent container was run"; return 1; }
+    ! grep -qE '^docker (build|run|network create)' "$_A6_DIR/$1/events.log" || { echo "docker build/run/network create happened"; return 1; }
+    n="$(find "$2/sandboxes" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')"
+    [ "$n" = 0 ] || { echo "SANDY_HOME/sandboxes holds $n entries:"; find "$2/sandboxes" -mindepth 1; return 1; }
+}
+_s268_allowed() {   # $1 = CASE
+    [ "$_A6_RC" = 0 ] && _s268_ran "$1" && ! grep -qF "as the workspace:" "$_A6_DIR/$1/out"
+}
+_S268_K=(SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6)
+# _s268_bounded SECS CASE [VAR=value ...] [-- args]: _a6_launch, bounded. The
+# daemon cases wait on a session when the refusal regresses (a --start client
+# polls for 600s), so a broken guard would hold the whole section until the
+# runner's timeout; bounded, it fails here, by name (_A6_RC=hung). A poll
+# loop, not GNU timeout. On the bound the launch's process tree is killed,
+# and with it any supervisor it detached (found by its workspace path).
+_s268_kill_tree() {
+    local k
+    for k in $(pgrep -P "$1" 2>/dev/null || true); do _s268_kill_tree "$k"; done
+    kill -9 "$1" 2>/dev/null || true
+}
+_s268_bounded() {
+    local secs="$1" c="$2" p n=0
+    shift 2
+    rm -f "$_A6_DIR/$c.rc"
+    ( _a6_launch "$c" "$@"; printf '%s\n' "$_A6_RC" > "$_A6_DIR/$c.rc" ) &
+    p=$!
+    while kill -0 "$p" 2>/dev/null && [ ! -f "$_A6_DIR/$c.rc" ] && [ "$n" -lt $((secs * 10)) ]; do
+        sleep 0.1; n=$((n + 1))
+    done
+    if [ -f "$_A6_DIR/$c.rc" ]; then
+        wait "$p" 2>/dev/null || true
+        _A6_RC="$(cat "$_A6_DIR/$c.rc")"
+    else
+        _s268_kill_tree "$p"
+        pkill -9 -f -- "$_A6_DIR/$c/" 2>/dev/null || true
+        wait "$p" 2>/dev/null || true
+        _A6_RC="hung-${secs}s"
+    fi
+}
+
+# (1) `cd ~ && sandy -p`: the workspace is HOME (the fixture runs from CASE/ws,
+# so HOME is moved there); SANDY_HOME lies outside it.
+_C=home-eq; _a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/ws"
+check "§268(1) workspace == \$HOME (headless -p): refused, exit 1, naming it as the home directory; no sandbox, lock or container (rc ${_A6_RC:-none})" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "Refusing to use $_A6_DIR/$_C/ws as the workspace: it is your home directory."
+# (2) the same with no -p: a foreground interactive launch (stdin is not a tty).
+_C=home-fg; _a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/ws" --
+check "§268(2) workspace == \$HOME, foreground launch with no arguments: refused the same way (rc ${_A6_RC:-none})" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "Refusing to use $_A6_DIR/$_C/ws as the workspace: it is your home directory."
+# (3) a directory holding HOME (/Users, /): HOME is CASE/ws/u.
+_C=home-anc; mkdir -p "$_A6_DIR/$_C/ws/u"; _a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/ws/u"
+check "§268(3) a workspace holding \$HOME: refused, naming the home directory it holds (rc ${_A6_RC:-none})" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "Refusing to use $_A6_DIR/$_C/ws as the workspace: it holds your home directory ($_A6_DIR/$_C/ws/u)."
+_C=root; _a6_launch "$_C" "${_S268_K[@]}" -- -p fixture --workspace /
+check "§268(3b) --workspace /: refused, as it holds the home directory (rc ${_A6_RC:-none})" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "Refusing to use / as the workspace: it holds your home directory ($_A6_DIR/$_C)."
+# (4) a sibling that shares HOME's prefix (HOME=CASE/w, workspace CASE/ws) is
+# an ordinary project: the path boundary.
+_C=home-sib; mkdir -p "$_A6_DIR/$_C/w"; _a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/w"
+check "§268(4) control: a workspace sharing \$HOME's prefix (\$HOME=.../w, workspace .../ws) launches (rc ${_A6_RC:-none})" \
+    _s268_allowed "$_C"
+_C=home-sib2; mkdir -p "$_A6_DIR/$_C/ws-x"; _a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/ws-x"
+check "§268(4b) control: a workspace whose name is a prefix of \$HOME's (workspace .../ws, \$HOME=.../ws-x) launches (rc ${_A6_RC:-none})" \
+    _s268_allowed "$_C"
+# (5) an ordinary project under HOME, the fixture's own layout.
+_C=home-proj; _a6_launch "$_C" "${_S268_K[@]}"
+check "§268(5) control: a project under \$HOME launches (rc ${_A6_RC:-none})" \
+    _s268_allowed "$_C"
+# (6) HOME spelled through a link: HOME=CASE/hl -> CASE/ws.
+_C=home-link; mkdir -p "$_A6_DIR/$_C/ws"; ln -s ws "$_A6_DIR/$_C/hl"
+_a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/hl"
+check "§268(6) \$HOME reached through a link (\$HOME=.../hl -> ws, workspace ws): refused, compared physically (rc ${_A6_RC:-none})" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "Refusing to use $_A6_DIR/$_C/ws as the workspace: it is your home directory."
+# (7) the workspace named through a link to HOME (--workspace CASE/wl -> CASE).
+_C=home-wslink; mkdir -p "$_A6_DIR/$_C/real"; ln -s real "$_A6_DIR/$_C/wl"
+_a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/real" -- -p fixture --workspace "$_A6_DIR/$_C/wl"
+check "§268(7) --workspace naming \$HOME through a link: refused, naming the physical directory (rc ${_A6_RC:-none})" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "Refusing to use $_A6_DIR/$_C/real as the workspace: it is your home directory."
+# (8)-(10) $SANDY_HOME outside HOME: the workspace is it, in it, or holds it.
+_C=sh-eq; mkdir -p "$_A6_DIR/$_C/h"
+_a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/h" SANDY_HOME="$_A6_DIR/$_C/ws"
+check "§268(8) workspace == \$SANDY_HOME (outside \$HOME): refused as sandy's state directory (rc ${_A6_RC:-none})" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/ws" 1 "Refusing to use $_A6_DIR/$_C/ws as the workspace: it is sandy's own state directory"
+_C=sh-in; mkdir -p "$_A6_DIR/$_C/h" "$_A6_DIR/$_C/sh/sandboxes/x-12345678"
+_a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/h" -- -p fixture --workspace "$_A6_DIR/$_C/sh/sandboxes/x-12345678"
+check "§268(9) a workspace inside \$SANDY_HOME (a sandbox dir): refused, and nothing is added beside it (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF "Refusing to use $2/sh/sandboxes/x-12345678 as the workspace: it is inside sandy" "$2/out" \
+             && test "$(ls -A "$2/sh/sandboxes")" = x-12345678 && test -z "$(ls -A "$2/sh/sandboxes/x-12345678")" \
+             && ! grep -qE "^docker (build|run)" "$2/events.log"' _ "$_A6_RC" "$_A6_DIR/$_C"
+_C=sh-anc; mkdir -p "$_A6_DIR/$_C/h"
+_a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/h" SANDY_HOME="$_A6_DIR/$_C/ws/state"
+check "§268(10) a workspace holding \$SANDY_HOME (outside \$HOME): refused (rc ${_A6_RC:-none})" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/ws/state" 1 "Refusing to use $_A6_DIR/$_C/ws as the workspace: it holds sandy's own state directory"
+_C=sh-sib; mkdir -p "$_A6_DIR/$_C/h"
+_a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/h" SANDY_HOME="$_A6_DIR/$_C/w"
+check "§268(11) control: a workspace sharing \$SANDY_HOME's prefix (\$SANDY_HOME=.../w, workspace .../ws) launches (rc ${_A6_RC:-none})" \
+    _s268_allowed "$_C"
+_C=sh-sib2; mkdir -p "$_A6_DIR/$_C/h"
+_a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/h" SANDY_HOME="$_A6_DIR/$_C/ws-x"
+check "§268(11b) control: a workspace whose name is a prefix of \$SANDY_HOME's (workspace .../ws, \$SANDY_HOME=.../ws-x) launches (rc ${_A6_RC:-none})" \
+    _s268_allowed "$_C"
+
+# (12)-(15) the daemon paths and --build-only, workspace == HOME.
+_C=start-client; _s268_bounded 60 "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/ws" -- --start
+check "§268(12) --start client: exit 6 (refused before launch) with the refusal, before it forks a supervisor (no daemon log, no sandboxes entry) (rc ${_A6_RC:-none})" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/sh" 6 "Refusing to use $_A6_DIR/$_C/ws as the workspace: it is your home directory."
+_C=start-pass; _s268_bounded 60 "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/ws" SANDY_APPROVE_ONLY=1 SANDY_APPROVE_ONLY_RESULT="$_A6_DIR/$_C/result" --
+check "§268(13) the --start approval pre-pass (SANDY_APPROVE_ONLY=1, run from the workspace): exit 1 with the refusal, no approval file or result (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && test ! -e "$2/result"' _ "$_A6_RC" "$_A6_DIR/$_C"
+check "§268(13b) ...and it made nothing under SANDY_HOME/sandboxes" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "Refusing to use $_A6_DIR/$_C/ws as the workspace: it is your home directory."
+_C=start-sup; _s268_bounded 60 "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/ws" SANDY_DAEMON_SUPERVISOR=1 SANDY_DAEMON_LOG="$_A6_DIR/$_C/d.log" -- --start
+check "§268(14) the --start supervisor: exit 1 and the .fatal marker its client waits on (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && test -f "$2/d.log.fatal"' _ "$_A6_RC" "$_A6_DIR/$_C"
+check "§268(14b) ...and it made nothing under SANDY_HOME/sandboxes" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "Refusing to use $_A6_DIR/$_C/ws as the workspace: it is your home directory."
+_C=build-only; _a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/ws" -- --build-only
+check "§268(15) --build-only: refused, no image build (rc ${_A6_RC:-none})" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "Refusing to use $_A6_DIR/$_C/ws as the workspace: it is your home directory."
+_C=provision; _s268_bounded 60 "$_C" HOME="$_A6_DIR/$_C/ws" -- --provision --yes
+check "§268(15b) --provision: refused before its plan, so no --start is run (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF -- "--provision: Refusing to use $2/ws as the workspace: it is your home directory." "$2/out" && ! grep -qF "Starting a real launch" "$2/out"' _ "$_A6_RC" "$_A6_DIR/$_C"
+check "§268(15c) ...and it made nothing under SANDY_HOME/sandboxes" \
+    _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "--provision: Refusing to use"
+_C=approvals; _a6_launch "$_C" HOME="$_A6_DIR/$_C/ws" -- --approvals
+check "§268(16) --approvals: exit 1, an incomplete report whose error says the workspace is refused (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF "\"complete\":false" "$2/out" && grep -qF "sandy refuses this workspace: it is or holds the home directory" "$2/out"' _ "$_A6_RC" "$_A6_DIR/$_C"
+
+# (16a)-(16i) identity, not only spelling. `pwd -P` folds links but not
+# letter case on a case-insensitive volume, a macOS firmlink
+# (/System/Volumes/Data/Users/x) or a bind mount, so the judgment also asks
+# whether the directories along each path ARE the home directory or
+# $SANDY_HOME (-ef). Linux offers an unprivileged process no such alias, so
+# sandy's own functions run here with _sandy_same_dir standing in for the
+# filesystem: it also calls S268_A and S268_B the same directory, an alias
+# no spelling reveals. The macOS checks below use the real thing.
+_S268_U="$_A6_DIR/unit"; mkdir -p "$_S268_U"
+for _f in _sandy_phys_dir _sandy_guarded_rel _sandy_same_dir _sandy_ancestor_is _sandy_account_home _sandy_guarded_judge _sandy_workspace_judge _sandy_gitdir_judge; do
+    sed -n "/^$_f() {/,/^}\$/p" "$SANDY_SCRIPT"
+done > "$_S268_U/judge.sh"
+unset _f
+cat >> "$_S268_U/judge.sh" <<'STUB'
+_sandy_real_same_dir() { [ "$1" -ef "$2" ]; }
+_sandy_same_dir() {
+    _sandy_real_same_dir "$1" "$2" && return 0
+    [ -n "${S268_A:-}" ] || return 1
+    case "$1|$2" in "$S268_A|$S268_B"|"$S268_B|$S268_A") return 0 ;; esac
+    return 1
+}
+STUB
+check "§268(16pre) the judgment's functions were extracted, the real comparator before the stand-in (mutation: a rename empties one and the checks below go vacuous)" \
+    bash -c 'test "$(grep -c "^_sandy_[a-z_]*() {" "$1")" = 10 && grep -q "^_sandy_ancestor_is() {" "$1" && grep -q "^_sandy_account_home() {" "$1" && grep -q "^_sandy_guarded_judge() {" "$1" && grep -q "^_sandy_gitdir_judge() {" "$1" && bash -n "$1"' _ "$_S268_U/judge.sh"
+# $1 = HOME  $2 = SANDY_HOME  $3 $4 = the alias pair (or "")  $5 = workspace
+# -> "verdict|why"
+_s268_judge() {
+    env -u SANDY_HOME HOME="$1" SANDY_HOME="$2" S268_A="$3" S268_B="$4" bash -c '
+        set -u
+        . "$1"
+        _sandy_workspace_judge "$2"
+        printf "%s|%s\n" "$_SANDY_WSJ_VERDICT" "$_SANDY_WSJ_WHY"' _ "$_S268_U/judge.sh" "$5"
+}
+_U="$_S268_U"; mkdir -p "$_U/h" "$_U/p/h" "$_U/al/x" "$_U/s" "$_U/q/s" "$_U/plain"
+check "§268(16a) the workspace IS \$HOME by identity, though spelled otherwise: refused, 'it is your home directory'" \
+    test "$(_s268_judge "$_U/h" "$_U/s" "$_U/h" "$_U/al" "$_U/al")" = "home|it is your home directory"
+check "§268(16b) the workspace is, by identity, a directory holding \$HOME: refused, 'it holds your home directory'" \
+    test "$(_s268_judge "$_U/p/h" "$_U/s" "$_U/p" "$_U/al" "$_U/al")" = "home|it holds your home directory ($_U/p/h)"
+check "§268(16c) the workspace IS \$SANDY_HOME by identity: refused" \
+    test "$(_s268_judge "$_U/h" "$_U/s" "$_U/s" "$_U/al" "$_U/al")" = "sandy|it is sandy's own state directory (\$SANDY_HOME)"
+check "§268(16d) the workspace lies, by identity, inside \$SANDY_HOME (an ancestor of it is \$SANDY_HOME): refused" \
+    test "$(_s268_judge "$_U/h" "$_U/s" "$_U/s" "$_U/al" "$_U/al/x")" = "sandy|it is inside sandy's own state directory (\$SANDY_HOME: $_U/s)"
+check "§268(16e) the workspace is, by identity, a directory holding \$SANDY_HOME (an ancestor of \$SANDY_HOME is it): refused" \
+    test "$(_s268_judge "$_U/h" "$_U/q/s" "$_U/q" "$_U/al" "$_U/al")" = "sandy|it holds sandy's own state directory (\$SANDY_HOME: $_U/q/s)"
+check "§268(16f) control: with no alias the same workspace is allowed (the stand-in, not the layout, refuses above)" \
+    test "$(_s268_judge "$_U/h" "$_U/s" "" "" "$_U/al")" = "|"
+# The account's own home (getpwuid, read by a bash started without HOME) is judged
+# too, so an empty or wrong HOME does not hide it. Judged only (never
+# launched): the account home here is the real one.
+_S268_AH="$(env -u HOME bash -c 'printf "%s" ~')"
+check "§268(16g) HOME empty: the account's own home ($_S268_AH) is still refused as the workspace" \
+    bash -c 'test -d "$2" || exit 77; case "$1" in home\|*) exit 0 ;; esac; echo "got: $1"; exit 1' _ "$(_s268_judge "" "$_U/s" "" "" "$_S268_AH")" "$_S268_AH"
+check "§268(16h) HOME naming another directory: the account's own home is still refused" \
+    bash -c 'test -d "$2" || exit 77; case "$1" in home\|*) exit 0 ;; esac; echo "got: $1"; exit 1' _ "$(_s268_judge "$_U/h" "$_U/s" "" "" "$_S268_AH")" "$_S268_AH"
+check "§268(16i) control: an ordinary directory is allowed with HOME empty" \
+    test "$(_s268_judge "" "$_U/s" "" "" "$_U/plain")" = "|"
+# The gitdir a .git file names (#598) gets the same judgment: a gitdir that
+# is, by identity, the home directory, a directory holding it, or $SANDY_HOME
+# (or in or above it) is the hard home/sandy verdict, never the approval
+# prompt. Here a real git directory (HEAD, objects/, refs/) that the stand-in
+# calls the same as HOME, HOME's parent, SANDY_HOME, or a directory in or
+# above it. Outside the workspace, so the verdict is reached; no submodule
+# relationship (a stub), so the control is `pending`, the prompt.
+# $1 = HOME  $2 = SANDY_HOME  $3 $4 = alias pair  $5 = gitdir -> verdict
+_s268_gdjudge() {
+    env -u SANDY_HOME HOME="$1" SANDY_HOME="$2" S268_A="$3" S268_B="$4" bash -c '
+        set -u
+        . "$1"
+        _sandy_gitdir_submodule_of() { return 1; }
+        WORK_DIR="$3"; SANDBOX_DIR=""
+        _sandy_gitdir_judge "gitdir: x" "$2"
+        printf "%s\n" "$_SANDY_GD_VERDICT"' _ "$_S268_U/judge.sh" "$5" "$_U/wsg"
+}
+_s268_mkgit() { mkdir -p "$1/objects" "$1/refs"; printf 'ref: refs/heads/main\n' > "$1/HEAD"; }
+mkdir -p "$_U/wsg" "$_U/p/h/st"; _s268_mkgit "$_U/g1"; _s268_mkgit "$_U/al/g5"
+check "§268(16l) gitdir: by identity \$HOME itself -> the hard 'home' verdict, not the prompt" \
+    test "$(_s268_gdjudge "$_U/h" "$_U/s" "$_U/h" "$_U/g1" "$_U/g1")" = home
+check "§268(16m) gitdir: by identity a directory holding \$HOME -> 'home'" \
+    test "$(_s268_gdjudge "$_U/p/h" "$_U/s" "$_U/p" "$_U/g1" "$_U/g1")" = home
+check "§268(16n) gitdir: by identity \$SANDY_HOME itself -> 'sandy'" \
+    test "$(_s268_gdjudge "$_U/h" "$_U/s" "$_U/s" "$_U/g1" "$_U/g1")" = sandy
+check "§268(16o) gitdir: in a directory that is, by identity, \$SANDY_HOME -> 'sandy'" \
+    test "$(_s268_gdjudge "$_U/h" "$_U/s" "$_U/s" "$_U/al" "$_U/al/g5")" = sandy
+check "§268(16p) gitdir: by identity a directory holding \$SANDY_HOME -> 'sandy'" \
+    test "$(_s268_gdjudge "$_U/h" "$_U/q/s" "$_U/q" "$_U/g1" "$_U/g1")" = sandy
+check "§268(16q) gitdir: sandy before home, when it is both (by identity \$HOME, with \$SANDY_HOME inside)" \
+    test "$(_s268_gdjudge "$_U/p/h" "$_U/p/h/st" "$_U/p/h" "$_U/g1" "$_U/g1")" = sandy
+check "§268(16r) gitdir control: with no alias the same git directory is 'pending' (the approval prompt), so the stand-in decides above" \
+    test "$(_s268_gdjudge "$_U/h" "$_U/s" "" "" "$_U/g1")" = pending
+_S268_AHP="$(cd -P "$_S268_AH" 2>/dev/null && pwd -P || true)"
+check "§268(16s) gitdir: with HOME empty, a git directory that is by identity the account's own home -> 'home' (judged only)" \
+    bash -c 'test -d "$2" || exit 77; test "$1" = home || { echo "got: $1"; exit 1; }' _ "$(_s268_gdjudge "" "$_U/s" "$_S268_AHP" "$_U/g1" "$_U/g1")" "$_S268_AHP"
+# The REAL comparator (the checks above stand one in): a directory and a
+# link to it, left unresolved, are the same directory; two directories are
+# not. A comparator that compares spellings fails the first.
+_S268_SD="$(sed -n '/^_sandy_same_dir() {/,/^}$/p' "$SANDY_SCRIPT")"
+mkdir -p "$_U/sd/d" "$_U/sd/e"; ln -s d "$_U/sd/l"
+check "§268(16t) the real _sandy_same_dir: a directory and an unresolved link to it are the same; two directories are not" \
+    bash -c 'case "$1" in *"_sandy_same_dir() {"*) ;; *) echo "not extracted"; exit 1 ;; esac
+             eval "$1"
+             _sandy_same_dir "$2/d" "$2/l" && _sandy_same_dir "$2/l" "$2/d" && ! _sandy_same_dir "$2/d" "$2/e"' _ "$_S268_SD" "$_U/sd"
+# --update-sessions: its refresh loop's #636 step, run as written (extracted
+# from the comment to its fi) inside a one-pass loop: a refused workspace is
+# named with the --stop and --remove-sandbox commands and skipped; a project
+# reaches the refresh.
+_S268_UPD="$(awk 'index($0,"# #636: a session an older sandy started")>0 {on=1} on {print} on && $0=="        fi" {exit}' "$SANDY_SCRIPT")"
+_s268_upd() {   # $1 = HOME  $2 = workspace -> output
+    env -u SANDY_HOME HOME="$1" SANDY_HOME="$_U/s" S268_A="" S268_B="" bash -c '
+        set -u
+        . "$1"
+        warn() { printf "WARN %s\n" "$*"; }; info() { :; }
+        _upd_build_failed=(); _upd_refused=(); _upd_sess=sess-a; _upd_ws="$3"
+        for _upd_i in 0; do
+            eval "$2"
+            echo REFRESH
+        done
+        echo "failed=${_upd_build_failed[0]:-} refused=${_upd_refused[0]:-}"' _ "$_S268_U/judge.sh" "$_S268_UPD" "$2" 2>&1
+}
+check "§268(16u) --update-sessions: a session whose workspace is \$HOME is skipped, named, with the --stop and --remove-sandbox commands, and marked refused" \
+    bash -c 'case "$1" in *"_sandy_workspace_judge"*) ;; *) echo "step not extracted"; exit 1 ;; esac
+             o="$2"; printf "%s\n" "$o"
+             printf "%s\n" "$o" | grep -qF "WARN   sess-a: sandy now refuses its workspace $3 (it is your home directory)" &&
+             printf "%s\n" "$o" | grep -qF "End it with: sandy --stop --workspace $3; then sandy --remove-sandbox --workspace $3" &&
+             ! printf "%s\n" "$o" | grep -q REFRESH && printf "%s\n" "$o" | grep -qx "failed=1 refused=1"' \
+    _ "$_S268_UPD" "$(_s268_upd "$_U/h" "$_U/h")" "$_U/h"
+check "§268(16v) control: --update-sessions refreshes a session in an ordinary project" \
+    bash -c 'o="$1"; printf "%s\n" "$o"; printf "%s\n" "$o" | grep -qx REFRESH && ! printf "%s\n" "$o" | grep -q WARN' _ "$(_s268_upd "$_U/h" "$_U/plain")"
+# macOS: the real aliases, through the launcher. A case-folded spelling of
+# HOME (APFS is case-insensitive by default) and the firmlinked
+# /System/Volumes/Data spelling. Skipped elsewhere, and on a case-sensitive
+# volume (the spelling does not exist there).
+if [ "$(uname -s)" = Darwin ]; then
+    _C=mac-case; mkdir -p "$_A6_DIR/$_C/ws"
+    if [ -d "$_A6_DIR/$_C/WS" ]; then
+        _a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/ws" -- -p fixture --workspace "$_A6_DIR/$_C/WS"
+        check "§268(16j) macOS: --workspace spelling \$HOME in other letter case (.../WS for .../ws): refused (rc ${_A6_RC:-none})" \
+            _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "as the workspace: it is your home directory."
+    else
+        skip "§268(16j) macOS: this volume is case-sensitive, so no case-folded spelling exists"
+    fi
+    _C=mac-firm; mkdir -p "$_A6_DIR/$_C/ws"
+    if [ -d "/System/Volumes/Data$_A6_DIR/$_C/ws" ]; then
+        _a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/ws" -- -p fixture --workspace "/System/Volumes/Data$_A6_DIR/$_C/ws"
+        check "§268(16k) macOS: --workspace spelling \$HOME through the /System/Volumes/Data firmlink: refused (rc ${_A6_RC:-none})" \
+            _s268_refused "$_C" "$_A6_DIR/$_C/sh" 1 "as the workspace: it is your home directory."
+    else
+        skip "§268(16k) macOS: $_A6_DIR is not reachable under /System/Volumes/Data"
+    fi
+else
+    skip "§268(16j-k) macOS only: the case-folded and /System/Volumes/Data spellings of \$HOME through the launcher (here: $(uname -s))"
+fi
+unset _U _S268_AH _S268_AHP _S268_U _S268_SD _S268_UPD
+# (17)-(23) a sandbox an older sandy made for the home directory: made by a
+# COPY of this sandy whose judgment allows everything (what sandy did before).
+# The launch's refusal then says how to remove it, and the maintenance
+# commands, which never launch, still work on it.
+_C=older; _S268_OLD="$_A6_DIR/older-sandy"
+awk '/^_sandy_workspace_judge\(\) \{/ { print "_sandy_workspace_judge() { _SANDY_WSJ_VERDICT=\"\"; _SANDY_WSJ_PHYS=\"$1\"; return 0; }"; print "_s268_was_judge() {"; next } { print }' "$SANDY_SCRIPT" > "$_S268_OLD"
+_S268_KEEP="$_A6_SCRIPT"; _A6_SCRIPT="$_S268_OLD"
+_a6_launch "$_C" "${_S268_K[@]}" HOME="$_A6_DIR/$_C/ws"
+_A6_SCRIPT="$_S268_KEEP"
+_S268_W="$_A6_DIR/$_C/ws"
+_S268_H8="$(printf '%s' "$_S268_W" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-8)"
+_S268_SB="$_A6_DIR/$_C/sh/sandboxes/ws-$_S268_H8"
+check "§268(17pre) the older-sandy copy launched with the home workspace and made its sandbox (rc ${_A6_RC:-none}; the fixture the rest stand on)" \
+    bash -c 'test "$1" = 0 && test -d "$2"' _ "$_A6_RC" "$_S268_SB"
+_a6_launch "$_C" "${_S268_K[@]}" HOME="$_S268_W"
+check "§268(17) a launch now refuses it and names the command that removes that sandbox (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF "An earlier sandy made a sandbox for it ($3). Remove it with: sandy --remove-sandbox --workspace $2" "$4/out" && ! grep -qE "^docker (build|run)" "$4/events.log"' \
+    _ "$_A6_RC" "$_S268_W" "$_S268_SB" "$_A6_DIR/$_C"
+_a6_launch "$_C" HOME="$_S268_W" -- --print-state
+check "§268(18) --print-state still reports that sandbox (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 0 && grep -qF "\"ws-$2\"" "$3/out"' _ "$_A6_RC" "$_S268_H8" "$_A6_DIR/$_C"
+_a6_launch "$_C" HOME="$_S268_W" -- --unlock --workspace "$_S268_W"
+check "§268(19) --unlock --workspace \$HOME runs (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 0 && ! grep -qF "as the workspace:" "$2/out"' _ "$_A6_RC" "$_A6_DIR/$_C"
+_a6_launch "$_C" HOME="$_S268_W" -- --ack-report --workspace "$_S268_W"
+check "§268(20) --ack-report --workspace \$HOME runs (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 0 && ! grep -qF "as the workspace:" "$2/out"' _ "$_A6_RC" "$_A6_DIR/$_C"
+_a6_launch "$_C" HOME="$_S268_W" -- --stop --workspace "$_S268_W"
+check "§268(21) --stop --workspace \$HOME still looks for a session an older sandy started (exit 4: none here), not the refusal (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 4 && ! grep -qF "as the workspace:" "$2/out"' _ "$_A6_RC" "$_A6_DIR/$_C"
+_a6_launch "$_C" HOME="$_S268_W" -- --reset-sandbox --workspace "$_S268_W" --keep-history --yes
+check "§268(22) --reset-sandbox --workspace \$HOME resets it (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 0 && test -d "$2"' _ "$_A6_RC" "$_S268_SB"
+_a6_launch "$_C" HOME="$_S268_W" -- --remove-sandbox --workspace "$_S268_W" --yes
+check "§268(23) --remove-sandbox --workspace \$HOME removes it, and the home directory itself stays (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 0 && test ! -e "$2" && test -d "$3" && test -d "$3/sh"' _ "$_A6_RC" "$_S268_SB" "$_A6_DIR/$_C"
+
+# (24)-(28) --rsync / --rsync-from: on this host, and judged from the other
+# host's probe. ssh runs the probe here under a separate remote HOME, spelled
+# through a link (rhl -> rhome) so the other host's paths must be compared
+# physically too; rsync must never run.
+_S268_R="$_A6_DIR/rsync"; mkdir -p "$_S268_R/bin" "$_S268_R/rhome"; ln -s rhome "$_S268_R/rhl"
+cat > "$_S268_R/bin/ssh" <<'STUB'
+#!/bin/bash
+[ "${1:-}" = -T ] || exit 97
+shift; shift
+echo "ssh $*" >> "$S268_LOG"
+if [ "$1" = sh ] && [ "$2" = -s ]; then
+    rc=0; env -u SANDY_HOME HOME="$S268_RHOME" sh -s || rc=$?
+    [ -z "${S268_TAIL:-}" ] || printf '%s\n' "$S268_TAIL"
+    exit "$rc"
+fi
+exec env -u SANDY_HOME HOME="$S268_RHOME" sh -c "$*"
+STUB
+printf '#!/bin/sh\necho "rsync $*" >> "$S268_LOG"\nexit 1\n' > "$_S268_R/bin/rsync"
+chmod +x "$_S268_R/bin/ssh" "$_S268_R/bin/rsync"
+_S268_RENV=(PATH="$_S268_R/bin:$_A6_DIR/bin:$PATH" S268_LOG="$_S268_R/log" S268_RHOME="$_S268_R/rhl")
+_C=rs-local; : > "$_S268_R/log"
+_a6_launch "$_C" "${_S268_RENV[@]}" HOME="$_A6_DIR/$_C/ws" -- --rsync desthost --yes
+check "§268(24) --rsync of a home workspace: refused on this host before any ssh, nothing copied (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF -- "--rsync: Refusing to use $2/ws as the workspace: it is your home directory." "$2/out" && grep -qF "Nothing was copied." "$2/out" && test ! -s "$3"' \
+    _ "$_A6_RC" "$_A6_DIR/$_C" "$_S268_R/log"
+_C=rsf-local; : > "$_S268_R/log"
+_a6_launch "$_C" "${_S268_RENV[@]}" HOME="$_A6_DIR/$_C/ws" -- --rsync-from srchost --yes
+check "§268(25) --rsync-from into a home workspace here: refused before any ssh (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF -- "--rsync-from: Refusing to use $2/ws as the workspace: it is your home directory." "$2/out" && test ! -s "$3"' \
+    _ "$_A6_RC" "$_A6_DIR/$_C" "$_S268_R/log"
+# A source sandbox for an ordinary project, then destinations on the other
+# host that are its home directory, or (not yet there) inside its SANDY_HOME.
+_C=rs-remote; mkdir -p "$_A6_DIR/$_C/ws"
+_S268_RW="$(cd "$_A6_DIR/$_C/ws" && pwd -P)"
+mkdir -p "$_A6_DIR/$_C/sh/sandboxes/ws-$(printf '%s' "$_S268_RW" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-8)"
+: > "$_S268_R/log"
+_a6_launch "$_C" "${_S268_RENV[@]}" -- --rsync desthost --dest-workspace '~' --yes
+check "§268(26) --rsync to a destination workspace that is that host's home directory: refused from its probe, rsync never runs (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF -- "--rsync: refusing the workspace $2 on desthost: it is or holds that host'"'"'s home directory" "$3/out" && grep -q "^ssh sh -s" "$4" && ! grep -q "^rsync" "$4"' \
+    _ "$_A6_RC" "$_S268_R/rhome" "$_A6_DIR/$_C" "$_S268_R/log"
+: > "$_S268_R/log"
+_a6_launch "$_C" "${_S268_RENV[@]}" -- --rsync desthost --dest-workspace '~/.sandy/x' --yes
+check "§268(27) --rsync to a destination workspace (not there yet) inside that host's SANDY_HOME: refused, rsync never runs (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF -- "--rsync: refusing the workspace $2/.sandy/x on desthost: it is, is inside, or holds that host'"'"'s sandy state directory" "$3/out" && ! grep -q "^rsync" "$4"' \
+    _ "$_A6_RC" "$_S268_R/rhome" "$_A6_DIR/$_C" "$_S268_R/log"
+_C=rsf-remote; : > "$_S268_R/log"
+_a6_launch "$_C" "${_S268_RENV[@]}" -- --rsync-from srchost --workspace "$_A6_DIR/$_C/new" --src-workspace '~' --yes
+check "§268(28) --rsync-from a source workspace that is that host's home directory: refused from its probe, nothing pulled or created here (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF -- "--rsync-from: refusing the workspace $2 on srchost: it is or holds that host'"'"'s home directory" "$3/out" && ! grep -q "^rsync" "$4" && test ! -e "$3/new"' \
+    _ "$_A6_RC" "$_S268_R/rhome" "$_A6_DIR/$_C" "$_S268_R/log"
+# (29)-(32) the other host's identity verdict (_SANDY_RSY_GUARD_SH). Its own
+# walk, in sh, with real paths: a link spelling of HOME is still HOME, which
+# a comparison of spellings would miss.
+_S268_G="$_A6_DIR/guard"; mkdir -p "$_S268_G/h/w" "$_S268_G/s" "$_S268_G/o"; ln -s h "$_S268_G/hl"
+_S268_GSH="$(sed -n "/^_SANDY_RSY_GUARD_SH='/,/^}'\$/p" "$SANDY_SCRIPT")"
+check "§268(29) the probe's verdict, run by sh: the workspace is HOME spelled through a link -> home; holds it -> home; is, is in, or holds SANDY_HOME -> sandy; a sibling -> none" \
+    bash -c 'case "$1" in *"_rsy_guard() {"*) ;; *) echo "not extracted"; exit 1 ;; esac
+             g() { sh -c "$1"'"'"'
+eval "$_SANDY_RSY_GUARD_SH"; _rsy_guard "$2" "$3" "$4"'"'"' _ "$@"; }
+             test "$(g "$1" "$2/h" "$2/hl" "$2/s")" = home &&
+             test "$(g "$1" "$2" "$2/h" "$2/s")" = home &&
+             test "$(g "$1" "$2/s" "$2/h" "$2/s")" = sandy &&
+             test "$(g "$1" "$2/s/x" "$2/h" "$2/s")" = sandy &&
+             test "$(g "$1" "$2/o" "$2/h" "$2/o/s2")" = sandy &&
+             test "$(g "$1" "$2/o" "$2/hl" "$2/s")" = none' _ "$_S268_GSH" "$_S268_G"
+# A probe shell whose test has no -ef would call every pair different, so
+# the verdict says unknown, which the caller refuses. Run in bash with `[`
+# shimmed to refuse -ef, as such a shell would.
+check "§268(29b) the probe's verdict on a shell without -ef: unknown, not none (a home workspace must not pass as allowed)" \
+    bash -c 'eval "$1"; eval "$_SANDY_RSY_GUARD_SH"
+             command -v _rsy_guard >/dev/null || { echo "not extracted"; exit 1; }
+             test "$(_rsy_guard "$2/h" "$2/h" "$2/s")" = home || { echo "real test: no home verdict"; exit 1; }
+             [() { case "${2:-}" in -ef) return 2 ;; esac; builtin [ "$@"; }
+             test "$(_rsy_guard "$2/h" "$2/h" "$2/s")" = unknown && test "$(_rsy_guard "$2/o" "$2/h" "$2/s")" = unknown' _ "$_S268_GSH" "$_S268_G"
+_C=rs-unknown; : > "$_S268_R/log"
+mkdir -p "$_A6_DIR/$_C/ws" "$_S268_R/rhome/proj"
+mkdir -p "$_A6_DIR/$_C/sh/sandboxes/ws-$(printf '%s' "$(cd "$_A6_DIR/$_C/ws" && pwd -P)" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-8)"
+_a6_launch "$_C" "${_S268_RENV[@]}" S268_TAIL=guard=unknown -- --rsync desthost --dest-workspace '~/proj' --yes
+check "§268(29c) --rsync: a probe ending guard=unknown is refused, naming it (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF "did not end with its workspace judgment (last line: guard=unknown)" "$2/out" && ! grep -q "^rsync" "$3"' _ "$_A6_RC" "$_A6_DIR/$_C" "$_S268_R/log"
+# A remote HOME whose name holds a newline and a forged line: the probe's
+# home_p is overwritten, so the spellings no longer show the workspace is the
+# home directory, and a forged verdict line (guard=none) comes first. Only the
+# verdict read from the LAST line refuses.
+_S268_EVIL="$_S268_R/rh"$'\n''home_p=/nowhere'$'\n''guard=none'
+mkdir -p "$_S268_EVIL" "$_S268_R/elsewhere"
+_C=rs-forge; : > "$_S268_R/log"
+mkdir -p "$_A6_DIR/$_C/ws"
+mkdir -p "$_A6_DIR/$_C/sh/sandboxes/ws-$(printf '%s' "$(cd "$_A6_DIR/$_C/ws" && pwd -P)" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-8)"
+_a6_launch "$_C" "${_S268_RENV[@]}" S268_RHOME="$_S268_EVIL" -- --rsync desthost --dest-workspace '~' --dest-sandy-home "$_S268_R/elsewhere" --yes
+check "§268(30) --rsync: a destination HOME whose name forges home_p is still refused, by the probe's last-line verdict; rsync never runs (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF "it is or holds that host'"'"'s home directory" "$2/out" && ! grep -q "^rsync" "$3"' _ "$_A6_RC" "$_A6_DIR/$_C" "$_S268_R/log"
+_C=rsf-forge; : > "$_S268_R/log"
+_a6_launch "$_C" "${_S268_RENV[@]}" S268_RHOME="$_S268_EVIL" -- --rsync-from srchost --workspace "$_A6_DIR/$_C/new" --src-workspace '~' --src-sandy-home "$_S268_R/elsewhere" --yes
+check "§268(31) --rsync-from: the same forged source HOME is refused by the verdict (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF "it is or holds that host'"'"'s home directory" "$2/out" && ! grep -q "^rsync" "$3" && test ! -e "$2/new"' _ "$_A6_RC" "$_A6_DIR/$_C" "$_S268_R/log"
+# A probe whose output does not END with the verdict is refused.
+_C=rs-tail; : > "$_S268_R/log"
+mkdir -p "$_A6_DIR/$_C/ws" "$_S268_R/rhome/proj"
+mkdir -p "$_A6_DIR/$_C/sh/sandboxes/ws-$(printf '%s' "$(cd "$_A6_DIR/$_C/ws" && pwd -P)" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-8)"
+_a6_launch "$_C" "${_S268_RENV[@]}" S268_TAIL=junk -- --rsync desthost --dest-workspace '~/proj' --yes
+check "§268(32) --rsync: a probe whose last line is not its verdict is refused, naming that (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 1 && grep -qF "did not end with its workspace judgment" "$2/out" && ! grep -q "^rsync" "$3"' _ "$_A6_RC" "$_A6_DIR/$_C" "$_S268_R/log"
+_a6_done
+unset -f _s268_ran _s268_refused _s268_allowed _s268_kill_tree _s268_bounded _s268_judge _s268_gdjudge _s268_mkgit _s268_upd
+unset _C _S268_G _S268_GSH _S268_EVIL _S268_K _S268_OLD _S268_KEEP _S268_W _S268_H8 _S268_SB _S268_R _S268_RENV _S268_RW
 echo ""
 
 # BEGIN SUMMARY
