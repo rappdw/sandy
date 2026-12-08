@@ -37108,7 +37108,12 @@ _S269_REPL="    [ \"\$1\" -ef \"\$2\" ] && return 0
 _S269_OSL='    [ "${OS:-}" = Darwin ] || return 0'
 _S269_EFL='    [ "$1" -ef "$2" ]'
 _s269_mk() {   # $1 = output file  $2 = 1 to drop the OS guard
-    awk -v d="$_A6_DIR" -v repl="$_S269_REPL" -v osl="$_S269_OSL" -v efl="$_S269_EFL" -v dropos="$2" '
+    # Values go through ENVIRON, not awk -v: the replacement spans lines, and
+    # BSD awk rejects a newline in a -v value ("newline in string"); -v also
+    # applies escape processing to the value, which ENVIRON does not.
+    S269_D="$_A6_DIR" S269_REPL="$_S269_REPL" S269_OSL="$_S269_OSL" S269_EFL="$_S269_EFL" S269_DROPOS="$2" awk '
+        BEGIN { d = ENVIRON["S269_D"]; repl = ENVIRON["S269_REPL"]; osl = ENVIRON["S269_OSL"]
+                efl = ENVIRON["S269_EFL"]; dropos = ENVIRON["S269_DROPOS"] }
         /^_SANDY_FIRMLINK_DATA=/ { print "_SANDY_FIRMLINK_DATA=" d "/svd"; next }
         $0 == osl && dropos == 1 { next }
         $0 == efl { print repl; next }
