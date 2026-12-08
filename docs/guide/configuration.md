@@ -18,7 +18,7 @@ SANDY_SSH=agent                          # use SSH agent instead of gh token
 SANDY_MODEL=claude-sonnet-4-5-20250929   # override default model
 ```
 
-Only allowlisted `KEY=VALUE` lines are parsed (not sourced as a shell script). Use `.secrets` files for credentials — they should not be committed. See the environment variables table below for supported keys.
+Only allowlisted `KEY=VALUE` lines are parsed (not sourced as a shell script). Use `.secrets` files for credentials — they should not be committed. See the environment variables table below for supported keys. A key sandy does not know is ignored, and a launch warns about it once, naming each file and line (never the value) and, when a real key is within two edits, "Did you mean ...?". It warns for any `SANDY_*` name and for a near miss of a key such as `ANTHROPIC_API_KY`; it stays silent for a far-off name such as `HA_TOKEN` (which may be a value forwarded with `SANDY_EXTRA_ENV`). `sandy --validate-config FILE` lists every unknown key.
 
 ## Environment variables
 

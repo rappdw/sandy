@@ -1107,6 +1107,8 @@ Four sources, in order: `$HOME/.sandy/config`, `$HOME/.sandy/.secrets`, `$WORK_D
 
 `SANDY_ALLOW_LAN_HOSTS` is additionally validated at use-site — world-open entries (`0.0.0.0/0`, `::/0`) are a hard error even from a privileged source.
 
+**Unknown keys (#618).** A misspelt key (`SANDY_AGNET`) was dropped without a word. The launch now warns, but only for a subset of what `--validate-config` calls unknown: `SANDY_EXTRA_ENV` values come from any of the four files, so `HA_TOKEN=...` in `.secrets` is documented usage and an unconditional warning would fire on it. The filter is a `SANDY_` prefix, or a sandy key within two edits (which catches credential typos such as `ANTHROPIC_API_KY`, where a silent drop costs most). A name some `SANDY_EXTRA_ENV` list names never warns. The warning is printed once after all four files are read, because those lists are not all known sooner, and not in the `SANDY_APPROVE_ONLY` pass, because the `--start` supervisor that follows would print it a second time into the log the client streams. The removed `SANDY_RELAY` and `SANDY_HANDOFF_RELAY` are never suggested: following the hint would lead to a hard error.
+
 ### Agent Selection
 
 ```sh

@@ -37943,6 +37943,244 @@ unset -f _s273_pty _s273_run _s273_kill_tree _s273_bounded _s273_refused _s273_s
 unset _S273_PTY
 echo ""
 
+section "§274: a config key on no tier list (a SANDY_* name, or one within two edits of a sandy key) warns once per launch, naming every file and line and the key it is probably meant to be, never its value, and the launch carries on; known and removed keys behave as before, the --start approval pass and the introspection flags print nothing new, and --validate-config reports the same keys unknown (#618)"
+# ============================================================
+_fx_a6
+# Real loader, real launcher, the §215 docker/curl/gh/sudo stubs. Fixture files
+# are written into the case's $SANDY_HOME and workspace before each launch.
+# $1 = CASE  $2 = file (sh/config, sh/.secrets, ws/.sandy/config, ws/.sandy/.secrets)
+# then the file's lines on stdin.
+_s274_put() {
+    local f="$_A6_DIR/$1/$2"
+    mkdir -p "$(dirname "$f")"
+    cat > "$f"
+}
+_s274_go() {   # $1 = CASE [extra launch args]: a plain launch of the case
+    local c="$1"; shift
+    _a6_launch "$c" SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 "$@"
+}
+# The launch ran, ended 0, started the agent container, and printed exactly one
+# line equal to "[sandy] $2". $1 = CASE.
+_s274_one() {
+    local out="$_A6_DIR/$1/out"
+    [[ "${_A6_RC:-}" =~ ^[0-9]+$ ]] && [ "$_A6_RC" = 0 ] && [ -s "$out" ] \
+        && [ -n "$(_a6_agent_args "$1")" ] \
+        && [ "$(grep -cxF -- "[sandy] $2" "$out")" = 1 ]
+}
+
+# (1) host config, line 2, did-you-mean
+_s274_put c1 sh/config <<'EOF'
+# a comment
+SANDY_AGNET=codex
+EOF
+_s274_go c1
+check "§274(1) SANDY_AGNET in host config line 2: one warn naming file, line and SANDY_AGENT; the launch ran (mutation: delete the privileged else arm; rc ${_A6_RC:-none})" \
+    _s274_one c1 "Unknown config key SANDY_AGNET at $_A6_DIR/c1/sh/config:2 is ignored. Did you mean SANDY_AGENT?"
+_a6_diag "§274(1)" c1
+
+# (2) workspace config
+_s274_put c2 ws/.sandy/config <<'EOF'
+SANDY_EGRES=strict
+EOF
+_s274_go c2
+check "§274(2) SANDY_EGRES in workspace config: warns with SANDY_EGRESS (mutation: delete the passive else arm; rc ${_A6_RC:-none})" \
+    _s274_one c2 "Unknown config key SANDY_EGRES at $_A6_DIR/c2/ws/.sandy/config:1 is ignored. Did you mean SANDY_EGRESS?"
+_a6_diag "§274(2)" c2
+
+# (3) workspace .secrets, nothing close
+_s274_put c3 ws/.sandy/.secrets <<'EOF'
+SANDY_FOO_BAR_BAZ=1
+EOF
+_s274_go c3
+check "§274(3) SANDY_FOO_BAR_BAZ in workspace .secrets: warns, sandy has no such setting (mutation: drop the SANDY_ arm; rc ${_A6_RC:-none})" \
+    _s274_one c3 "Unknown config key SANDY_FOO_BAR_BAZ at $_A6_DIR/c3/ws/.sandy/.secrets:1 is ignored: sandy has no such setting."
+check "§274(3b) ... and no Did you mean anywhere in the output" \
+    bash -c '[ -s "$1" ] && ! grep -qF "Did you mean" "$1"' _ "$_A6_DIR/c3/out"
+_a6_diag "§274(3)" c3
+
+# (4) once per key, every location
+_s274_put c4 sh/config <<'EOF'
+# one
+SANDY_AGNET=codex
+# three
+SANDY_AGNET=gemini
+EOF
+_s274_put c4 ws/.sandy/config <<'EOF'
+SANDY_AGNET=claude
+EOF
+_s274_go c4
+check "§274(4) SANDY_AGNET set on three lines of two files: one warn listing all three locations in order (mutation: warn per occurrence / record the first file only; rc ${_A6_RC:-none})" \
+    _s274_one c4 "Unknown config key SANDY_AGNET at $_A6_DIR/c4/sh/config:2, $_A6_DIR/c4/sh/config:4, $_A6_DIR/c4/ws/.sandy/config:1 is ignored. Did you mean SANDY_AGENT?"
+_a6_diag "§274(4)" c4
+
+# (5) a credential typo warns, its value never printed
+_s274_put c5 ws/.sandy/.secrets <<'EOF'
+ANTHROPIC_API_KY=sk-s274-NEVER-PRINTED
+EOF
+_s274_go c5
+check "§274(5) ANTHROPIC_API_KY in workspace .secrets warns with ANTHROPIC_API_KEY (mutation: drop the distance arm; rc ${_A6_RC:-none})" \
+    _s274_one c5 "Unknown config key ANTHROPIC_API_KY at $_A6_DIR/c5/ws/.sandy/.secrets:1 is ignored. Did you mean ANTHROPIC_API_KEY?"
+check "§274(5b) the value is never printed (mutation: append the value to the message)" \
+    bash -c '[ -s "$1" ] && [ "$(grep -c sk-s274-NEVER-PRINTED "$1" || true)" = 0 ]' _ "$_A6_DIR/c5/out"
+_a6_diag "§274(5)" c5
+
+# (6) far non-SANDY_ name silent; extra-env exemption with a control
+_s274_put c6a sh/.secrets <<'EOF'
+HA_TOKEN=x
+EOF
+_s274_go c6a
+check "§274(6a) HA_TOKEN in host .secrets (far from every key): no mention (rc ${_A6_RC:-none})" \
+    bash -c '[[ "$2" =~ ^[0-9]+$ ]] && [ "$2" = 0 ] && [ -s "$1" ] && ! grep -qF HA_TOKEN "$1"' _ "$_A6_DIR/c6a/out" "${_A6_RC:-none}"
+_s274_put c6b sh/config <<'EOF'
+SANDY_EXTRA_ENV=SANDY_MY_TOOL_TOKEN
+SANDY_MY_TOOL_TOKEN=v
+EOF
+_s274_go c6b
+_S274_RC6B="${_A6_RC:-none}"
+_s274_put c6c sh/config <<'EOF'
+SANDY_MY_TOOL_TOKEN=v
+EOF
+_s274_go c6c
+check "§274(6b) a name a SANDY_EXTRA_ENV list names is not warned about (mutation: drop the exemption; rc $_S274_RC6B)" \
+    bash -c '[[ "$2" =~ ^[0-9]+$ ]] && [ -s "$1" ] && ! grep -qF "Unknown config key SANDY_MY_TOOL_TOKEN" "$1"' _ "$_A6_DIR/c6b/out" "$_S274_RC6B"
+check "§274(6c) control: the same name with no list warns (rc ${_A6_RC:-none})" \
+    _s274_one c6c "Unknown config key SANDY_MY_TOOL_TOKEN at $_A6_DIR/c6c/sh/config:1 is ignored: sandy has no such setting."
+
+# (7a) known keys print nothing new
+_s274_put c7 sh/config <<'EOF'
+SANDY_MODEL=claude-x
+SANDY_ALLOW_HOSTS=example.com
+SANDY_CPUS=2
+SANDY_HOST_ID=h274
+EOF
+_s274_put c7 sh/.secrets <<'EOF'
+OPENAI_API_KEY=sk-x
+EOF
+_s274_put c7 ws/.sandy/config <<'EOF'
+SANDY_EFFORT=high
+SANDY_MEM=4g
+SANDY_SSH=agent
+EOF
+_s274_go c7
+check "§274(7a) known keys (privileged, passive, env-only): no Unknown config key, no Did you mean; the workspace file was read (its privileged-key drop notice appears) (rc ${_A6_RC:-none})" \
+    bash -c '[[ "$2" =~ ^[0-9]+$ ]] && [ "$2" = 0 ] && [ -s "$1" ] && grep -qF "wants to set privileged keys" "$1" && ! grep -qF "Unknown config key" "$1" && ! grep -qF "Did you mean" "$1"' _ "$_A6_DIR/c7/out" "${_A6_RC:-none}"
+_a6_diag "§274(7a)" c7
+
+# (7b) every listed key is known, over the whole lists
+_S274_SRC="$(sed -n '/^SANDY_PRIVILEGED_KEYS=(/,/^)/p;/^SANDY_PASSIVE_KEYS=(/,/^)/p;/^SANDY_ENV_ONLY_KEYS=(/,/^)/p;/^_key_in_list() {/,/^}$/p;/^_sandy_key_unknown() {/,/^}$/p' "$SANDY_SCRIPT")"
+_S274_7B="$(bash -c "$_S274_SRC"$'\n''n=0; bad=0; for k in "${SANDY_PRIVILEGED_KEYS[@]}" "${SANDY_PASSIVE_KEYS[@]}" "${SANDY_ENV_ONLY_KEYS[@]}"; do n=$((n+1)); if _sandy_key_unknown "$k"; then bad=$((bad+1)); fi; done; if _sandy_key_unknown SANDY_AGNET; then ctl=ok; else ctl=bad; fi; echo "$n $bad $ctl"' 2>&1 || true)"
+check "§274(7b) every key on the three lists is known (_sandy_key_unknown returns 1), the control name is unknown, and at least 70 keys were checked (mutation: drop SANDY_ENV_ONLY_KEYS from the helper; got: $_S274_7B)" \
+    bash -c 'set -- $1; [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 70 ] && [ "$2" = 0 ] && [ "$3" = ok ]' _ "$_S274_7B"
+
+# (8) removed keys still hard-error and are not reported as unknown
+_s274_put c8a sh/config <<'EOF'
+SANDY_RELAY=0
+EOF
+_s274_go c8a
+check "§274(8a) SANDY_RELAY in host config: still the removal error, no Unknown config key (rc ${_A6_RC:-none})" \
+    bash -c '[ "$2" = 1 ] && [ -s "$1" ] && grep -qF "SANDY_RELAY was removed in 2.6.0 (set in host config" "$1" && ! grep -qF "Unknown config key" "$1"' _ "$_A6_DIR/c8a/out" "${_A6_RC:-none}"
+_s274_put c8b ws/.sandy/config <<'EOF'
+SANDY_RELAY=1
+EOF
+_s274_go c8b
+check "§274(8b) SANDY_RELAY in workspace config: still the removal error, no Unknown config key (rc ${_A6_RC:-none})" \
+    bash -c '[ "$2" = 1 ] && [ -s "$1" ] && grep -qF "(set in workspace config" "$1" && ! grep -qF "Unknown config key" "$1"' _ "$_A6_DIR/c8b/out" "${_A6_RC:-none}"
+_s274_put c8c sh/config <<'EOF'
+SANDY_HANDOFF_RELAY=/x
+EOF
+_s274_go c8c
+check "§274(8c) SANDY_HANDOFF_RELAY in host config: still the removal error, no Unknown config key (rc ${_A6_RC:-none})" \
+    bash -c '[ "$2" = 1 ] && [ -s "$1" ] && grep -qF "SANDY_HANDOFF_RELAY was removed as a configuration key in 2.2.0" "$1" && ! grep -qF "Unknown config key" "$1"' _ "$_A6_DIR/c8c/out" "${_A6_RC:-none}"
+
+# (9) introspection flags print nothing new
+_S274_I="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$_S274_I/bin" "$_S274_I/home" "$_S274_I/ws/.sandy"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$_S274_I/bin/docker"; chmod +x "$_S274_I/bin/docker"
+printf 'SANDY_AGNET=codex\nHA_TOKEN=x\nANTHROPIC_API_KY=k\n' > "$_S274_I/home/config"
+printf 'SANDY_EGRES=strict\n' > "$_S274_I/ws/.sandy/config"
+cat > "$_S274_I/pure.py" <<'PY'
+import sys, json
+data = open(sys.argv[1], "rb").read()
+if data[:1] != b"{":
+    sys.exit("first byte is not {")
+if b"Unknown config key" in data:
+    sys.exit("stdout names an unknown key warning")
+json.loads(data)
+PY
+_s274_intro() {   # $1 = tag, rest = sandy args
+    local t="$1"; shift
+    local rc=0
+    (cd "$_S274_I/ws" && env -i PATH="$_S274_I/bin:$PATH" HOME="$_S274_I" SANDY_HOME="$_S274_I/home" \
+        bash "$SANDY_SCRIPT" "$@" >"$_S274_I/$t.out" 2>"$_S274_I/$t.err") || rc=$?
+    printf '%s\n' "$rc" > "$_S274_I/$t.rc"
+}
+_S274_N=0
+for _S274_ARGS in "--print-schema" "--print-state" "--print-state light" "--print-version" "--validate-config $_S274_I/home/config" "--validate-config $_S274_I/ws/.sandy/config"; do
+    _S274_N=$((_S274_N + 1))
+    # shellcheck disable=SC2086
+    _s274_intro "i$_S274_N" $_S274_ARGS
+    check "§274(9) $_S274_ARGS: rc 0, stderr empty, stdout one JSON document without an unknown-key warning (mutation: add a warn to the validator; rc $(cat "$_S274_I/i$_S274_N.rc" 2>/dev/null || echo none); stderr: $(head -c 150 "$_S274_I/i$_S274_N.err" 2>/dev/null | tr '\n' ' '))" \
+        bash -c '[ "$(cat "$1.rc")" = 0 ] && [ -s "$1.out" ] && [ ! -s "$1.err" ] && python3 "$2" "$1.out"' _ "$_S274_I/i$_S274_N" "$_S274_I/pure.py"
+done
+
+# (10) the validator and the launch agree on which keys are unknown
+_s274_put c10 sh/config <<'EOF'
+SANDY_AGNET=codex
+SANDY_FOO_BAR_BAZ=1
+SANDY_HOST_ID=h
+SANDY_MODEL=m
+HA_TOKEN=x
+EOF
+_s274_put c10 ws/.sandy/config <<'EOF'
+SANDY_EGRES=strict
+SANDY_CPUS=2
+EOF
+_s274_put c10 ws/.sandy/.secrets <<'EOF'
+ANTHROPIC_API_KY=k
+EOF
+_s274_go c10
+_S274_RC10="${_A6_RC:-none}"
+_S274_U=""
+for _S274_F in sh/config ws/.sandy/config ws/.sandy/.secrets; do
+    (cd "$_A6_DIR/c10/ws" && env -i PATH="$_S274_I/bin:$PATH" HOME="$_S274_I" SANDY_HOME="$_S274_I/home" \
+        bash "$SANDY_SCRIPT" --validate-config "$_A6_DIR/c10/$_S274_F" >"$_A6_DIR/c10/v.$(printf '%s' "$_S274_F" | tr '/.' '__').json" 2>/dev/null) || true
+done
+cat > "$_A6_DIR/c10/agree.py" <<'PY'
+import json, re, sys
+d = sys.argv[1]
+U = set()
+import glob
+files = glob.glob(d + "/v.*.json")
+if len(files) != 3:
+    sys.exit("expected 3 validator outputs, got %d" % len(files))
+for f in files:
+    U |= set(json.load(open(f)).get("unknown_keys", []))
+W = set(re.findall(r"Unknown config key (\S+)", open(d + "/out").read()))
+want = {"SANDY_AGNET", "SANDY_FOO_BAR_BAZ", "HA_TOKEN", "SANDY_EGRES", "ANTHROPIC_API_KY"}
+ok = U == want and W <= U and (U - W) == {"HA_TOKEN"} and "SANDY_HOST_ID" not in U | W
+if not ok:
+    sys.exit("U=%s W=%s" % (sorted(U), sorted(W)))
+PY
+check "§274(10) --validate-config and the launch agree: the launch warns for every unknown key except the far HA_TOKEN, and neither names the env-only SANDY_HOST_ID (mutation: drop the SANDY_ arm; rc $_S274_RC10; $(python3 "$_A6_DIR/c10/agree.py" "$_A6_DIR/c10" 2>&1 | tail -1))" \
+    python3 "$_A6_DIR/c10/agree.py" "$_A6_DIR/c10"
+
+# (11) the --start approval pass prints nothing; the supervisor prints once
+_s274_put c11 sh/config <<'EOF'
+SANDY_AGNET=codex
+EOF
+_a6_launch c11 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 SANDY_APPROVE_ONLY=1 SANDY_APPROVE_ONLY_RESULT="$_A6_DIR/c11/result" --
+check "§274(11a) the SANDY_APPROVE_ONLY pass ends 0 and prints no unknown-key warning; (11b) on the same fixture shows the warning exists (mutation: drop the guard; rc ${_A6_RC:-none})" \
+    bash -c '[[ "$2" =~ ^[0-9]+$ ]] && [ "$2" = 0 ] && ! grep -qF "Unknown config key" "$1"' _ "$_A6_DIR/c11/out" "${_A6_RC:-none}"
+_a6_diag "§274(11a)" c11
+_a6_launch c11 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 SANDY_DAEMON_SUPERVISOR=1 A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/c11/ws"
+check "§274(11b) the --start supervisor prints it exactly once (rc ${_A6_RC:-none})" \
+    bash -c '[ -s "$1" ] && [ "$(grep -cF "Unknown config key SANDY_AGNET" "$1")" = 1 ]' _ "$_A6_DIR/c11/out"
+_a6_diag "§274(11b)" c11
+_a6_done
+unset -f _s274_put _s274_go _s274_one _s274_intro
+unset _S274_SRC _S274_7B _S274_I _S274_N _S274_ARGS _S274_RC6B _S274_RC10 _S274_U _S274_F
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary
