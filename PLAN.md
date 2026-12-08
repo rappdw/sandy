@@ -340,7 +340,7 @@ SPECIFICATION.md (`SANDY_AGENT`, `--agent`) and `--help`. The removal itself is
 **Research.** How the Gemini announcement in 2.10.0 was built and what §138 checks
 (the warning's first `SANDY_*` token, the *since* cell's form, the rule in
 `decisions/2026-11-20-deprecation-in-a-minor.md`). Whether §138 compares the row's
-version with `SANDY_VERSION`, which is `2.12.1-dev` and is not this step's to
+version with `SANDY_VERSION`, which is `2.13.0-dev` and is not this step's to
 change: if it does, stop and ask.
 
 **Acceptance.**
