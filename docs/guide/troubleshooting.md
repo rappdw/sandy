@@ -157,6 +157,14 @@ home directory, the refusal names it. Remove it with
 
 **Fix.** Check that the filesystem holding `~/.sandy` supports chmod and that you own `~/.sandy/sandboxes/<name>`. Then launch again.
 
+## "Cannot mount a file at …"
+
+**Symptom.** A launch stops at once with `Cannot mount a file at /home/sandy/.claude/.credentials.json: …` (or `.codex/auth.json`, `.gemini/oauth_creds.json`, `.local/share/opencode/auth.json`) and `Nothing was started.`; under `--start` the client exits 6. Before the fix Docker reported a raw "not a directory" mount error here.
+
+**Cause.** Sandy mounts each agent credential as a single file into your per-project sandbox (`~/.sandy/sandboxes/<name>/`). Docker cannot mount a file onto a directory. A launch whose temporary file was missing can leave an empty directory at that path. Sandy removes an empty one itself and says so (`Removed an empty directory at …`). The launch stops when the path is a non-empty directory, a link, or a special file, or when the temporary file sandy prepared is missing.
+
+**Fix.** Inspect the path the message names with the `ls -la` command it prints, move it aside or remove it, then launch again. A link there is never followed or removed by sandy. A root-owned directory may need `sudo` to clear. A file that exists but is not shared with Docker Desktop (macOS file sharing) cannot be detected by sandy; check Docker Desktop's file sharing settings.
+
 ## user-setup.sh: Permission denied (daemon crash-loops, exit 7)
 
 **Symptom.** A container exits at once with `user-setup.sh: Permission denied`, and a `--start` session reports it is crash-looping (exit 7).

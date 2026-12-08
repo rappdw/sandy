@@ -15,7 +15,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 04 | A daemon or headless launch with no agent credential refuses instead of starting inert | #616 | — | done |
 | 04a | macOS: a path spelled through `/System/Volumes/Data` is judged as the directory it is | #637 | — | done |
 | 04b | A config key on no tier list warns instead of being dropped silently | #618 | — | done |
-| 04c | A directory left at a credential mount target is repaired or refused before `docker run` | #646 | — | todo |
+| 04c | A directory left at a credential mount target is repaired or refused before `docker run` | #646 | — | done |
 | — | **Stop:** the operator releases 2.12.1 and bumps `build` to `2.13.0-dev` (D8); the agy spike (D13) is run before step 06 | | | |
 | 05 | Announce the `all` agent alias as deprecated | #635 | — | todo |
 | 06 | Antigravity: the agent name and a pinned, verified image layer | #611 | — | todo |
