@@ -95,7 +95,7 @@ See
 **Exit codes** — `--start`: `0` = ready, `1` = a usage error (`-p` with
 `--start`) or a failure not covered below, `6` = the launch was refused before
 the container was ready, and the error names the cause: most often an approval
-to answer, a missing or expired credential the agent would prompt for, or a
+to answer, a missing or expired credential the agent would prompt for (a Codex or Grok workspace, or a combo including one, with no credential that reaches the container is refused with an error naming the agent and its login command, such as `sandy --login codex`, and no container is left running; `--provision` goes through `--start` and fails too, with exit `1`), or a
 sandbox below the compatibility floor, but also a config, feature,
 named-session or network-isolation error, or (2.9.0; `7` before) a feature
 entry that started and then exited inside its startup window, `7` = the

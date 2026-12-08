@@ -460,3 +460,7 @@ Also confirm that each refused check ran its probe: `CASE/out` is non-empty and
 ## Orchestrator additions
 
 Approved by the orchestrator (2026-12-08): the edit to §116(6) in test/run-tests.sh (stub `_sandy_refuse_no_credential(){ :; }` in `_s116_run` and relabel to the attended case). It is unavoidable — the extracted `load_codex_credentials` now calls the helper — and the assertion is unchanged. Flagged to the operator in the step report.
+
+## Operator answers (2026-12-08)
+
+The operator approved the §116(6) edit (stub of `_sandy_refuse_no_credential`, relabelled to the attended case). The operator asked that the `--provision` and `--start` docs describe the new refusal: a `--start` (and therefore `--provision`, which goes through `--start`) of a Codex or Grok workspace — or a combo including one — with no credential that reaches the container is refused with an error naming the agent and its login command, the client exits 6, and no container is left running; how to fix it (`sandy --login codex`, set XAI_API_KEY / grok login, etc.).
