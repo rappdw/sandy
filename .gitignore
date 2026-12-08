@@ -38,3 +38,13 @@ connector-reference
 
 # Test logs shared between the host and the mounted workspace (three runs).
 /.test_output/
+
+# The /step build loop: choices the orchestrator logged while the operator was
+# away, for review. Never committed.
+/.step-decisions/
+
+# Local working directories (not for the repo)
+/.claude/worktrees/
+/plans/
+/handoff-*/
+/optimization_measure*/
