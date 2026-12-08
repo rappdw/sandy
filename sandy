@@ -29177,6 +29177,89 @@ _sandy_symlink_check_mounts
 # And every -v source under the gitdir a .git file names outside the
 # workspace has no link on it (2.12.0, #598 review).
 _sandy_gitdir_check_mounts
+# A file bind inside a sandbox home (#646). The credential temp files are
+# bound as single files into the per-project agent homes (claude/, codex/,
+# gemini/, opencode/share/). If a directory sits at that path in the sandbox
+# (Docker creates a missing -v source as a directory, and runc then makes the
+# target a directory to match; a launch whose file was missing leaves one
+# behind) Docker cannot mount a file onto it and fails with a raw error. So,
+# just before docker run, from the assembled argv: for every -v whose
+# destination lies inside another -v mount whose source is under $SANDBOX_DIR
+# (the anchor; the longest one), check the host path the bind lands on (the
+# target) and the bind's own source.
+#   source: must be a regular file, not a link; else refuse. A source that
+#           resolves to a directory, through a link too (a stow-managed
+#           ~/.claude/hooks), is a directory bind and is not judged here.
+#   target: a link on the way from the anchor, or at the target: refuse
+#           (never followed, never removed). Absent or a regular file: fine,
+#           silently. An empty directory: removed with rmdir (which is also
+#           the emptiness test, atomic, and never acts on a final link), with
+#           one warning. A non-empty directory or anything else: refuse.
+# Every problem is printed, then one exit. Reads RUN_FLAGS; never changes it.
+_sandy_check_file_mount_targets() {
+    local _i=0 _n=${#RUN_FLAGS[@]} _spec _src _rest _dst _c
+    local -a _ssrc=() _sdst=()
+    local _k _m _a _best _bdst _adst _rel _T _asrc _comp _par _kind _bad="" _nl=$'\n'
+    while [ "$_i" -lt "$_n" ]; do
+        if [ "${RUN_FLAGS[$_i]}" = -v ] && [ $((_i + 1)) -lt "$_n" ]; then
+            _spec="${RUN_FLAGS[$((_i + 1))]}"
+            _i=$((_i + 2))
+            case "$_spec" in *:*) ;; *) continue ;; esac
+            _src="${_spec%%:*}"; _rest="${_spec#*:}"; _dst="${_rest%%:*}"
+            if _sandy_pin_clean_rel "${_dst#/}" _c; then
+                _ssrc+=("$_src"); _sdst+=("/$_c")
+            fi
+            continue
+        fi
+        _i=$((_i + 1))
+    done
+    for _k in "${!_ssrc[@]}"; do
+        _bdst="${_sdst[$_k]}"; _best=""; _adst=""
+        for _m in "${!_ssrc[@]}"; do
+            case "${_ssrc[$_m]}" in "$SANDBOX_DIR"/?*) ;; *) continue ;; esac
+            case "$_bdst" in "${_sdst[$_m]}"/?*) ;; *) continue ;; esac
+            if [ -z "$_best" ] || [ "${#_sdst[$_m]}" -gt "${#_adst}" ]; then
+                _best="$_m"; _adst="${_sdst[$_m]}"
+            fi
+        done
+        [ -n "$_best" ] || continue
+        _src="${_ssrc[$_k]}"; _asrc="${_ssrc[$_best]}"
+        _rel="${_bdst#"$_adst"/}"; _T="$_asrc/$_rel"
+        if [ -d "$_src" ]; then continue; fi
+        if ! { [ -f "$_src" ] && [ ! -L "$_src" ]; }; then
+            _bad="$_bad""Cannot mount a file at $_bdst: its source $_src, which sandy prepared for this launch, is missing or not a regular file (Docker would create an empty directory in its place)."$_nl
+            continue
+        fi
+        if _sandy_path_symlink_component "$_asrc" "$_T" _comp; then
+            _bad="$_bad""Cannot mount a file at $_bdst: $_asrc/$_comp is a symbolic link; sandy does not mount or remove anything through one."$_nl"  Inspect it with: ls -la $(_sandy_sq "$_asrc/$_comp")"$_nl"  Move it aside or remove it, then launch again."$_nl
+        elif [ ! -e "$_T" ]; then
+            _par="${_T%/*}"
+            if [ "$_par" != "$_asrc" ] && [ -e "$_par" ] && [ ! -d "$_par" ]; then
+                _bad="$_bad""Cannot mount a file at $_bdst: $_par is not a directory."$_nl"  Inspect it with: ls -la $(_sandy_sq "$_par")"$_nl"  Move it aside or remove it, then launch again."$_nl
+            fi
+        elif [ -f "$_T" ]; then
+            :
+        elif [ -d "$_T" ]; then
+            if rmdir -- "$_T" 2>/dev/null; then
+                warn "Removed an empty directory at $_T: this launch mounts a file at $_bdst and Docker cannot mount a file onto a directory (an earlier launch whose file was missing can leave one behind)."
+            else
+                _bad="$_bad""Cannot mount a file at $_bdst: this sandbox has a non-empty directory at $_T."$_nl"  Inspect it with: ls -la $(_sandy_sq "$_T")"$_nl"  Move it aside or remove it, then launch again."$_nl
+            fi
+        else
+            if [ -p "$_T" ]; then _kind="named pipe"
+            elif [ -S "$_T" ]; then _kind="socket"
+            elif [ -b "$_T" ] || [ -c "$_T" ]; then _kind="device file"
+            else _kind="special file"; fi
+            _bad="$_bad""Cannot mount a file at $_bdst: $_T is a $_kind, not a regular file."$_nl"  Inspect it with: ls -la $(_sandy_sq "$_T")"$_nl"  Move it aside or remove it, then launch again."$_nl
+        fi
+    done
+    [ -n "$_bad" ] || return 0
+    while IFS= read -r _c; do [ -z "$_c" ] || error "$_c"; done <<< "$_bad"
+    error "Nothing was started."
+    _sandy_daemon_fatal
+    exit 1
+}
+_sandy_check_file_mount_targets
 
 # The contents of every protected FILE as it ships, and a copy of each, for the
 # session-end report (_sandy_protected_hash_snapshot); then, on macOS, the lock

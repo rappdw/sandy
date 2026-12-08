@@ -38181,6 +38181,228 @@ unset -f _s274_put _s274_go _s274_one _s274_intro
 unset _S274_SRC _S274_7B _S274_I _S274_N _S274_ARGS _S274_RC6B _S274_RC10 _S274_U _S274_F
 echo ""
 
+section "§275: a directory, link or other non-file at a file mount target inside a sandbox home is repaired before docker run (an empty directory: removed with one warning, never through a link) or refused (the .fatal marker under --start, the client exits 6), naming the sandbox path and how to inspect it; a missing bind source is refused naming it; a regular file or nothing there, and directory mounts, are unchanged (#646)"
+_fx_a6
+
+# Section-local fakes: a docker wrapper that, on the unconditional
+# `docker rm -f sandy-ws-...` (after every credential temp file exists), removes
+# the files $S275_UNLINK globs, then hands over to the _fx_a6 stub; and the
+# bounded runner for the real --start client (as in §273).
+mkdir -p "$_A6_DIR/s275-bin"
+cat > "$_A6_DIR/s275-bin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+    "rm -f sandy-ws-"*)
+        if [ -n "${S275_UNLINK:-}" ]; then
+            for _f in $S275_UNLINK; do
+                if [ -f "$_f" ]; then rm -f "$_f"; printf 's275-unlinked %s\n' "$_f" >> "$A6_LOG/events.log"; fi
+            done
+        fi ;;
+esac
+exec "$S275_A6_BIN/docker" "$@"
+EOF
+chmod +x "$_A6_DIR/s275-bin/docker"
+_s275_kill_tree() {
+    local k
+    for k in $(pgrep -P "$1" 2>/dev/null || true); do _s275_kill_tree "$k"; done
+    kill -9 "$1" 2>/dev/null || true
+}
+_s275_bounded() {
+    local secs="$1" c="$2" p n=0
+    shift 2
+    rm -f "$_A6_DIR/$c.rc"
+    ( _a6_launch "$c" "$@"; printf '%s\n' "$_A6_RC" > "$_A6_DIR/$c.rc" ) &
+    p=$!
+    while kill -0 "$p" 2>/dev/null && [ ! -f "$_A6_DIR/$c.rc" ] && [ "$n" -lt $((secs * 10)) ]; do
+        sleep 0.1; n=$((n + 1))
+    done
+    if [ -f "$_A6_DIR/$c.rc" ]; then
+        wait "$p" 2>/dev/null || true
+        _A6_RC="$(cat "$_A6_DIR/$c.rc")"
+    else
+        _s275_kill_tree "$p"
+        pkill -9 -f -- "$_A6_DIR/$c/" 2>/dev/null || true
+        wait "$p" 2>/dev/null || true
+        _A6_RC="hung-${secs}s"
+    fi
+}
+_S275_CRED='{"claudeAiOauth":{"accessToken":"fixture-at","refreshToken":"fixture-rt","expiresAt":4102444800000,"scopes":["user:inference"]}}'
+# _s275_setup CASE AGENT: the host-side fixture, and sets _S275_ENV (launch
+# variables), _S275_REL (the target under the sandbox) and _S275_DST (the
+# container path of the bind).
+_s275_setup() {
+    local c="$_A6_DIR/$1"
+    mkdir -p "$c/tmp"
+    case "$2" in
+        claude)   mkdir -p "$c/.claude"; printf '%s\n' "$_S275_CRED" > "$c/.claude/.credentials.json"
+                  _S275_ENV=(SANDY_AGENT=claude); _S275_REL=claude/.credentials.json; _S275_DST=/home/sandy/.claude/.credentials.json ;;
+        codex)    _S275_ENV=(SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-s275); _S275_REL=codex/auth.json; _S275_DST=/home/sandy/.codex/auth.json ;;
+        opencode) mkdir -p "$c/.local/share/opencode"; printf '{}' > "$c/.local/share/opencode/auth.json"
+                  _S275_ENV=(SANDY_AGENT=opencode); _S275_REL=opencode/share/auth.json; _S275_DST=/home/sandy/.local/share/opencode/auth.json ;;
+        gemini)   mkdir -p "$c/.gemini"; printf '{}' > "$c/.gemini/oauth_creds.json"
+                  _S275_ENV=(SANDY_AGENT=gemini); _S275_REL=gemini/oauth_creds.json; _S275_DST=/home/sandy/.gemini/oauth_creds.json ;;
+    esac
+    _S275_T="$(_a6_sandbox "$1")/$_S275_REL"
+    mkdir -p "${_S275_T%/*}"
+}
+# _s275_launch CASE [args after the case...]: one background launch.
+# _s275_mounted CASE DST: the agent run has a -v ending in :DST, :DST:ro or :DST:rw.
+_s275_mounted() {
+    local a
+    a="$(_a6_agent_args "$1")"
+    [ -n "$a" ] && awk -v d="$2" 'p=="-v" && ($0 ~ (":" d "$") || $0 ~ (":" d ":(ro|rw)$")) {ok=1} {p=$0} END {exit ok?0:1}' "$a"
+}
+_s275_hasv() {   # $1 = CASE  $2 = a -v value, exactly
+    local a
+    a="$(_a6_agent_args "$1")"
+    [ -n "$a" ] && awk -v w="$2" 'p=="-v" && $0==w {ok=1} {p=$0} END {exit ok?0:1}' "$a"
+}
+# _s275_refused CASE TARGET DST: prints what is wrong with a refusal (nothing when right).
+_s275_refused() {
+    local o="$_A6_DIR/$1/out"
+    [ "${_A6_RC:-}" = 1 ] || echo "rc is ${_A6_RC:-none}, not 1"
+    [ -s "$o" ] || echo "no output: the probe did not run"
+    grep -qF -- "Cannot mount a file at $3" "$o" 2>/dev/null || echo "no 'Cannot mount a file at $3'"
+    grep -qF -- "$2" "$o" 2>/dev/null || echo "target not named"
+    grep -qF -- "Nothing was started." "$o" 2>/dev/null || echo "no 'Nothing was started.'"
+    [ -z "$(_a6_agent_args "$1")" ] || echo "an agent container was run"
+    return 0
+}
+
+# --- (1) an empty directory, and (2) a non-empty one, for each agent ---
+_S275_AGENTS="claude codex opencode gemini"
+for _a in $_S275_AGENTS; do
+    _s275_setup "e-$_a" "$_a"; mkdir -p "$_S275_T"
+    eval "_S275_T_e_$_a=\$_S275_T; _S275_D_e_$_a=\$_S275_DST"
+    _a6_bg "e-$_a" _a6_launch "e-$_a" "${_S275_ENV[@]}" TMPDIR="$_A6_DIR/e-$_a/tmp"
+    _s275_setup "n-$_a" "$_a"; mkdir -p "$_S275_T"; printf 'k' > "$_S275_T/keep"
+    eval "_S275_T_n_$_a=\$_S275_T; _S275_D_n_$_a=\$_S275_DST"
+    _a6_bg "n-$_a" _a6_launch "n-$_a" "${_S275_ENV[@]}" TMPDIR="$_A6_DIR/n-$_a/tmp"
+done
+for _a in $_S275_AGENTS; do
+    eval "_t=\$_S275_T_e_$_a; _d=\$_S275_D_e_$_a"
+    _a6_join "e-$_a"
+    check "§275(1-$_a) an empty directory at the $_a credential bind target is removed with exactly one warning naming it, and the launch starts with the bind (mutations: call removed -> dir stays; rmdir -> false -> refused; rc ${_A6_RC:-none})" \
+        bash -c '[ "$1" = 0 ] && [ ! -e "$2" ] && [ ! -L "$2" ] && [ "$(grep -cF -- "Removed an empty directory at $2" "$4/out")" = 1 ] && ! grep -qF "Cannot mount a file" "$4/out"' _ "${_A6_RC:-none}" "$_t" "" "$_A6_DIR/e-$_a"
+    check "§275(1-$_a) ...and the agent docker run carries the bind at $_d" _s275_mounted "e-$_a" "$_d"
+    eval "_t=\$_S275_T_n_$_a; _d=\$_S275_D_n_$_a"
+    _a6_join "n-$_a"
+    check "§275(2-$_a) a non-empty directory at the $_a credential bind target is refused before docker run, naming the container path, the sandbox path and ls -la; its content is untouched (mutations: call removed; rm -rf for rmdir -> keep gone, rc 0; rc ${_A6_RC:-none})" \
+        bash -c '[ -z "$1" ] && [ -f "$2/keep" ] && grep -qF -- "ls -la" "$3/out"' _ "$(_s275_refused "n-$_a" "$_t" "$_d")" "$_t" "$_A6_DIR/n-$_a"
+done
+
+# --- (3) links, (4) a FIFO ---
+_s275_setup l-1 claude; mkdir -p "$_A6_DIR/s275-linkdst"; ln -s "$_A6_DIR/s275-linkdst" "$_S275_T"
+_S275_T3A="$_S275_T"; _S275_D3A="$_S275_DST"
+_a6_bg l-1 _a6_launch l-1 "${_S275_ENV[@]}" TMPDIR="$_A6_DIR/l-1/tmp"
+_s275_setup l-2 opencode; printf 'secret' > "$_A6_DIR/s275-linkfile"; ln -s "$_A6_DIR/s275-linkfile" "$_S275_T"
+_S275_T3B="$_S275_T"; _S275_D3B="$_S275_DST"
+_a6_bg l-2 _a6_launch l-2 "${_S275_ENV[@]}" TMPDIR="$_A6_DIR/l-2/tmp"
+_s275_setup f-1 claude; mkfifo "$_S275_T"
+_S275_T4="$_S275_T"; _S275_D4="$_S275_DST"
+_a6_bg f-1 _a6_launch f-1 "${_S275_ENV[@]}" TMPDIR="$_A6_DIR/f-1/tmp"
+_a6_join l-1
+check "§275(3a) a link to an empty directory at the claude target is refused naming the target and symbolic link; the link and its destination are left (mutation: the link walk removed; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && grep -qF "symbolic link" "$2/out" && [ -L "$3" ] && [ -d "$4" ]' _ "$(_s275_refused l-1 "$_S275_T3A" "$_S275_D3A")" "$_A6_DIR/l-1" "$_S275_T3A" "$_A6_DIR/s275-linkdst"
+_a6_join l-2
+check "§275(3b) a link to a regular file at the opencode target is refused naming symbolic link; the link and the file (still secret) are left (mutation: the link walk removed; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && grep -qF "symbolic link" "$2/out" && [ -L "$3" ] && [ "$(cat "$4")" = secret ]' _ "$(_s275_refused l-2 "$_S275_T3B" "$_S275_D3B")" "$_A6_DIR/l-2" "$_S275_T3B" "$_A6_DIR/s275-linkfile"
+_a6_join f-1
+check "§275(4) a FIFO at the claude target is refused as not a regular file and left in place (mutation: the final kind branch removed; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && grep -qF "not a regular file" "$2/out" && [ -p "$3" ]' _ "$(_s275_refused f-1 "$_S275_T4" "$_S275_D4")" "$_A6_DIR/f-1" "$_S275_T4"
+
+# --- (5) unchanged: a regular file, nothing, a directory mount ---
+_s275_setup r-1 claude; printf 'keep' > "$_S275_T"
+_S275_T5A="$_S275_T"; _S275_D5A="$_S275_DST"
+_a6_bg r-1 _a6_launch r-1 "${_S275_ENV[@]}" TMPDIR="$_A6_DIR/r-1/tmp"
+_s275_setup r-2 codex
+_S275_T5B="$_S275_T"; _S275_D5B="$_S275_DST"
+_a6_bg r-2 _a6_launch r-2 "${_S275_ENV[@]}" TMPDIR="$_A6_DIR/r-2/tmp"
+_s275_setup r-3 claude
+mkdir -p "$_A6_DIR/r-3/.claude/hooks" "$(_a6_sandbox r-3)/claude/hooks/x"; printf '#!/bin/sh\n' > "$_A6_DIR/r-3/.claude/hooks/h.sh"; printf 'k' > "$(_a6_sandbox r-3)/claude/hooks/x/f"
+_S275_T5C="$(_a6_sandbox r-3)/claude/hooks/x/f"
+_a6_bg r-3 _a6_launch r-3 "${_S275_ENV[@]}" TMPDIR="$_A6_DIR/r-3/tmp"
+_a6_join r-1
+check "§275(5a) a regular file at the target: launch starts, content kept, no new output about the target (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ "$(cat "$2")" = keep ] && ! grep -qF -- "$2" "$3/out" && ! grep -qF "Removed an empty directory" "$3/out" && ! grep -qF "Cannot mount a file" "$3/out"' _ "${_A6_RC:-none}" "$_S275_T5A" "$_A6_DIR/r-1"
+check "§275(5a) ...with the bind on the agent run" _s275_mounted r-1 "$_S275_D5A"
+_a6_join r-2
+check "§275(5b) nothing at the codex target: launch starts, no new output (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && ! grep -qF -- "$2" "$3/out" && ! grep -qF "Removed an empty directory" "$3/out" && ! grep -qF "Cannot mount a file" "$3/out"' _ "${_A6_RC:-none}" "$_S275_T5B" "$_A6_DIR/r-2"
+check "§275(5b) ...with the bind on the agent run" _s275_mounted r-2 "$_S275_D5B"
+_a6_join r-3
+check "§275(5c) a directory bind into a sandbox home (host ~/.claude/hooks) is left alone: its sandbox dir keeps its content, no warning and no refusal (mutation: the directory-source skip removed; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -f "$2" ] && ! grep -qF "Cannot mount a file" "$3/out" && ! grep -qF "Removed an empty directory" "$3/out"' _ "${_A6_RC:-none}" "$_S275_T5C" "$_A6_DIR/r-3"
+check "§275(5c) ...and the hooks bind is on the agent run" _s275_hasv r-3 "$_A6_DIR/r-3/.claude/hooks:/home/sandy/.claude/hooks:ro"
+
+_s275_setup r-4 claude
+mkdir -p "$_A6_DIR/r-4/real-hooks" "$_A6_DIR/r-4/.claude"; printf '#!/bin/sh\n' > "$_A6_DIR/r-4/real-hooks/h.sh"; ln -s "$_A6_DIR/r-4/real-hooks" "$_A6_DIR/r-4/.claude/hooks"
+_a6_bg r-4 _a6_launch r-4 "${_S275_ENV[@]}" TMPDIR="$_A6_DIR/r-4/tmp"
+_a6_join r-4
+check "§275(5d) a host ~/.claude/hooks that is a symlink to a directory is still a directory bind: launch starts, no refusal, no warning (mutation: the directory-source skip not following links; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && ! grep -qF "Cannot mount a file" "$2/out" && ! grep -qF "Removed an empty directory" "$2/out"' _ "${_A6_RC:-none}" "$_A6_DIR/r-4"
+check "§275(5d) ...and the hooks bind is on the agent run" _s275_hasv r-4 "$_A6_DIR/r-4/.claude/hooks:/home/sandy/.claude/hooks:ro"
+
+# --- (6) the --start supervisor, (7) the real --start client ---
+_s275_setup s-1 codex; mkdir -p "$_S275_T"; printf 'k' > "$_S275_T/keep"
+_S275_T6="$_S275_T"; _S275_D6="$_S275_DST"
+_a6_bg s-1 _a6_launch s-1 "${_S275_ENV[@]}" TMPDIR="$_A6_DIR/s-1/tmp" SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_A6_DIR/s-1/dlog" A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/s-1/ws"
+_s275_setup s-2 codex; mkdir -p "$_S275_T"; printf 'k' > "$_S275_T/keep"
+_S275_T7="$_S275_T"; _S275_D7="$_S275_DST"
+_a6_join s-1
+check "§275(6) under the --start supervisor a non-empty directory at the target refuses and writes the .fatal marker (mutation: _sandy_daemon_fatal removed; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && [ -e "$2/dlog.fatal" ]' _ "$(_s275_refused s-1 "$_S275_T6" "$_S275_D6")" "$_A6_DIR/s-1"
+_s275_bounded 60 s-2 "${_S275_ENV[@]}" TMPDIR="$_A6_DIR/s-2/tmp" -- --start --workspace "$_A6_DIR/s-2/ws"
+check "§275(7) the real --start client exits 6 with the refusal and that startup was refused, no agent run (mutation: _sandy_daemon_fatal removed -> hung-60s; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 6 ] && grep -qF "Cannot mount a file at" "$2/out" && grep -qF "refused before it could become ready" "$2/out" && [ -z "$3" ]' _ "${_A6_RC:-none}" "$_A6_DIR/s-2" "$(_a6_agent_args s-2)"
+
+# --- (8) a missing bind source (the docker wrapper removes it; the launcher and the check are real) ---
+_s275_setup m-1 codex
+_a6_bg m-1 _a6_launch m-1 "${_S275_ENV[@]}" "PATH=$_A6_DIR/s275-bin:$_A6_DIR/bin:$PATH" "S275_A6_BIN=$_A6_DIR/bin" "TMPDIR=$_A6_DIR/m-1/tmp" "S275_UNLINK=$_A6_DIR/m-1/tmp/sandy-codex-cred.*/auth.json"
+_S275_D8A="$_S275_DST"
+_s275_setup m-2 claude
+_a6_bg m-2 _a6_launch m-2 "${_S275_ENV[@]}" "PATH=$_A6_DIR/s275-bin:$_A6_DIR/bin:$PATH" "S275_A6_BIN=$_A6_DIR/bin" "TMPDIR=$_A6_DIR/m-2/tmp" "S275_UNLINK=$_A6_DIR/m-2/tmp/sandy-cred.*/.credentials.json"
+_S275_D8B="$_S275_DST"
+_a6_join m-1
+check "§275(8a) a codex bind source removed after it was made is refused, naming the source and the container path (the removal is faked; mutation: the source test removed; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 1 ] && grep -q "^s275-unlinked " "$2/events.log" && grep -qF "missing or not a regular file" "$2/out" && grep -qF "sandy-codex-cred." "$2/out" && grep -qF "$3" "$2/out" && [ -z "$4" ]' _ "${_A6_RC:-none}" "$_A6_DIR/m-1" "$_S275_D8A" "$(_a6_agent_args m-1)"
+_a6_join m-2
+check "§275(8b) the claude rw credential bind source removed is refused likewise (the removal is faked; mutation: the source test removed; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 1 ] && grep -q "^s275-unlinked " "$2/events.log" && grep -qF "missing or not a regular file" "$2/out" && grep -qF "sandy-cred." "$2/out" && grep -qF "$3" "$2/out" && [ -z "$4" ]' _ "${_A6_RC:-none}" "$_A6_DIR/m-2" "$_S275_D8B" "$(_a6_agent_args m-2)"
+
+# --- (9) a combo: every bind is checked ---
+_s275_setup k-1 claude; _S275_TA="$_S275_T"; _S275_DA="$_S275_DST"; mkdir -p "$_S275_TA"
+_s275_setup k-1 codex;  _S275_TB="$_S275_T"; _S275_DB="$_S275_DST"; mkdir -p "$_S275_TB"
+_a6_bg k-1 _a6_launch k-1 SANDY_AGENT=claude,codex OPENAI_API_KEY=sk-fixture-s275 TMPDIR="$_A6_DIR/k-1/tmp"
+_a6_join k-1
+check "§275(9) claude,codex with an empty directory at both targets: both removed, one warning per path, both binds on the agent run (mutation: only the first checked; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ ! -e "$2" ] && [ ! -e "$3" ] && [ "$(grep -cF -- "Removed an empty directory at $2" "$4/out")" = 1 ] && [ "$(grep -cF -- "Removed an empty directory at $3" "$4/out")" = 1 ]' _ "${_A6_RC:-none}" "$_S275_TA" "$_S275_TB" "$_A6_DIR/k-1"
+check "§275(9) ...and the agent run carries both binds" bash -c '[ -n "$1" ]' _ "$(_s275_mounted k-1 "$_S275_DA" && _s275_mounted k-1 "$_S275_DB" && echo yes)"
+_a6_done
+
+# --- (10) the real helper on a synthetic argv: the walk checks every component from the anchor ---
+_S275_D="$(cd "$(mktemp -d)" && pwd -P)"
+{ sed -n '/^_sandy_check_file_mount_targets() {/,/^}$/p; /^_sandy_path_symlink_component() {/,/^}$/p; /^_sandy_pin_clean_rel() {/,/^}$/p; /^_sandy_sq() /p' "$SANDY_SCRIPT"; } > "$_S275_D/fns.sh"
+_s275_probe() {   # $1 = dir; prints "rc=<n>" then the output
+    bash -c 'trap - ERR; set +e
+             error() { printf "%s\n" "$*"; }; warn() { printf "%s\n" "$*"; }; _sandy_daemon_fatal() { :; }
+             . "$1/fns.sh"; SANDBOX_DIR="$1/sb"
+             RUN_FLAGS=(-v "$1/sb/a:/home/sandy/.a" -v "$1/src:/home/sandy/.a/sub/f:ro")
+             o="$(_sandy_check_file_mount_targets 2>&1)"; rc=$?; printf "rc=%s\n%s\n" "$rc" "$o"' _ "$1"
+}
+mkdir -p "$_S275_D/sb/a" "$_S275_D/elsewhere/f"; printf 'x' > "$_S275_D/src"; ln -s "$_S275_D/elsewhere" "$_S275_D/sb/a/sub"
+_S275_O="$(_s275_probe "$_S275_D")"
+mkdir -p "$_S275_D/c/sb/a/sub/f"; printf 'x' > "$_S275_D/c/src"
+cp "$_S275_D/fns.sh" "$_S275_D/c/fns.sh"
+_S275_C="$(_s275_probe "$_S275_D/c")"
+check "§275(10) the helper refuses a link in the middle of the path below the anchor, naming it, and removes nothing through it; the control with a real directory removes the empty one (mutation: only the last component judged)" \
+    bash -c '[ "$(printf "%s\n" "$1" | head -n 1)" != rc=0 ] && [ "$(printf "%s\n" "$1" | head -n 1)" != rc= ] && printf "%s\n" "$1" | grep -qF "$3/sb/a/sub is a symbolic link" && [ -d "$3/elsewhere/f" ] && [ "$(printf "%s\n" "$2" | head -n 1)" = rc=0 ] && [ ! -e "$3/c/sb/a/sub/f" ]' _ "$_S275_O" "$_S275_C" "$_S275_D"
+rm -rf "$_S275_D"
+unset -f _s275_setup _s275_mounted _s275_hasv _s275_refused _s275_kill_tree _s275_bounded _s275_probe
+unset _S275_CRED _S275_ENV _S275_REL _S275_DST _S275_T _S275_AGENTS _S275_D _S275_O _S275_C _a _t _d
+unset _S275_T3A _S275_D3A _S275_T3B _S275_D3B _S275_T4 _S275_D4 _S275_T5A _S275_D5A _S275_T5B _S275_D5B _S275_T5C _S275_T6 _S275_D6 _S275_T7 _S275_D7 _S275_D8A _S275_D8B _S275_TA _S275_DA _S275_TB _S275_DB
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary

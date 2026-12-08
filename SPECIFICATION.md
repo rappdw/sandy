@@ -1185,6 +1185,8 @@ Fallback: If `gh auth token` fails, warn that git push/pull may not work.
 
 Credentials are loaded into a temporary file, mounted into the container at `~/.claude/.credentials.json`, and discarded on exit. They are never persisted in the sandbox.
 
+The temporary file is bound as a single file into the per-project agent home (Claude, Gemini, Codex and OpenCode alike). Docker cannot mount a file onto a directory, and a directory is what it leaves at the target when a launch's file was missing, so just before `docker run` sandy checks every such bind and repairs or refuses it (E.11g, #646).
+
 ### OAuth Token Isolation
 
 `CLAUDE_CODE_OAUTH_TOKEN` is explicitly set to empty string in the container's environment when not configured, preventing accidental leakage from the host environment.
@@ -3008,6 +3010,7 @@ If credentials were loaded (OAuth token or credentials file):
 ```bash
 -v "<CRED_TMPDIR>/.credentials.json:/home/sandy/.claude/.credentials.json"
 ```
+A file bind into a sandbox home is checked before `docker run` (E.11g).
 
 If `SANDY_CLAUDE_AUTH=profile` resolved a profile (1.11.0) — and then the block above is **not** emitted, because the OAuth file is withheld:
 ```bash
@@ -3363,9 +3366,20 @@ The same walk runs a second time for the gitdir a `.git` file names when that gi
 
 **Other entry points.** `--attach` and `--exec` use `docker exec` and inherit the container's mounts, and named Claude sessions run inside the same container; a daemon's restart policy restarts the same container with the same mounts; `--update-sessions` recreates each container through this same assembly, so it gets the pins too.
 
-**After the pins.** Once `_sandy_symlink_check_mounts` has passed, `_sandy_protected_hash_snapshot` records every `:ro` file mount (§9 "Protected file contents") and, on macOS, `_sandy_uchg_lock` sets the session's file locks and prints their notice (§9 "macOS lock"); both run on every launch path, `--start` supervisors included.
+**After the pins.** Once `_sandy_symlink_check_mounts` (then `_sandy_gitdir_check_mounts`, then `_sandy_check_file_mount_targets`, E.11g) has passed, `_sandy_protected_hash_snapshot` records every `:ro` file mount (§9 "Protected file contents") and, on macOS, `_sandy_uchg_lock` sets the session's file locks and prints their notice (§9 "macOS lock"); both run on every launch path, `--start` supervisors included.
 
 **macOS (Docker Desktop, OrbStack).** A pin is a bind of a subdirectory of the already-shared workspace, like every E.10 mount, and needs nothing else from the file-sharing layer. A rename across a pin boundary inside the container returns `EXDEV`, as it does across any bind.
+
+### E.11g File mounts inside a sandbox home (#646)
+
+`_sandy_check_file_mount_targets` reads the assembled `RUN_FLAGS` (never changing it) and judges every `-v` whose destination, cleaned as Docker cleans it (`_sandy_pin_clean_rel`), lies strictly inside another `-v` mount whose source is under `$SANDBOX_DIR` (the *anchor*; the one with the longest destination). Today that is the four credential temp-file binds (`.claude/.credentials.json`, `.gemini/oauth_creds.json` or `tokens.json`, `.codex/auth.json`, `.local/share/opencode/auth.json`). The host path the bind lands on is the *target* (`<anchor source>/<rest of the destination>`).
+
+- A bind whose source resolves to a directory, through a link too (a stow-managed `~/.claude/hooks`), is a directory bind (the host `~/.claude/hooks` mount) and is not judged.
+- Any other bind's source must be a regular file and not a link; a missing source, a directory, a link or a special file is refused naming the source and the container path. (A source that is a regular file but not shared with Docker Desktop's VM looks ordinary to the host and cannot be detected; Docker reports that itself.)
+- The target is walked from the anchor's source (`_sandy_path_symlink_component`, every component including the last); a link at or on the way to it is refused, never followed and never removed. Links above the anchor source are not judged.
+- Absent, or a regular file: nothing happens and nothing is printed. An empty directory is removed with `rmdir` (which is also the emptiness test, and never acts on a link), with one warning, `Removed an empty directory at <target>: ...`, and the launch goes on. A non-empty directory, a named pipe, a socket, a device file, or a file's parent that is not a directory is refused.
+
+Every problem is printed (`Cannot mount a file at <container path>: ...`, with an `ls -la '<path>'` line for the target ones), then `Nothing was started.`, the `.fatal` marker (`_sandy_daemon_fatal`, so the `--start` client exits `6`) and exit `1`. It is not an approval gate. It runs once for every launch path, because they share one `docker run`.
 
 ### E.12 Persistent Package Mounts
 
