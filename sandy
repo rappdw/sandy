@@ -6648,7 +6648,7 @@ _sandy_emit_schema() {
     printf ','
     printf '{'; _json_kv name '"--login"';         printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Log an agent in so its credential persists in this workspace sandbox (#428). Supported: codex, via codex login --device-auth (the plain form waits on a localhost callback a host browser cannot reach). Runs inside the workspace running container when one mounts the sandbox codex home rw, else as a one-shot launch whose only pane runs the login with OPENAI_API_KEY withheld. Other agents get an error naming their own route. Needs a terminal. Sub-options: --workspace PATH, --dry-run (print the route, run nothing)."'; printf '}'
     printf ','
-    printf '{'; _json_kv name '"--prune-orphans"'; printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Reap orphaned sandy_* networks (dead-owner, no attached container) and exit."'; printf '}'
+    printf '{'; _json_kv name '"--prune-orphans"'; printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Reap orphaned sandy_* networks (dead-owner, no attached container) and exit. Sub-options: --dry-run (list what would be reaped, remove nothing)."'; printf '}'
     printf ','
     printf '{'; _json_kv name '"--stop-all"';      printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Fleet emergency stop: enumerate every daemon session on the host and stop each via the hardened per-session teardown. Sub-options: --dry-run, --yes."'; printf '}'
     printf ','
@@ -9310,9 +9310,39 @@ if [[ "${1:-}" == "--prune-orphans" ]]; then
     # action verb, symmetric with --rebuild/--build-only — not introspection
     # JSON). Exit 0 on success (including "found none"); exit 1 only when docker
     # itself is unreachable (nothing to prune without it).
+    #
+    # Parses its OWN trailing arguments (the main flag loop runs after this
+    # fast path, same as --gc/--stop-all), BEFORE any docker call, so an
+    # unknown argument removes nothing by construction. --dry-run lists what
+    # would be reaped. --yes is rejected: there is no prompt for it to answer.
+    _sandy_prune_dry_run=false
+    shift
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run) _sandy_prune_dry_run=true ;;
+            *) error "--prune-orphans: unrecognized argument: $1"; exit 1 ;;
+        esac
+        shift
+    done
     if ! command -v docker >/dev/null 2>&1 || ! docker ps >/dev/null 2>&1; then
         error "--prune-orphans requires a reachable Docker daemon."
         exit 1
+    fi
+    if [ "$_sandy_prune_dry_run" = true ]; then
+        # One lister call: the count and the printed names cannot disagree.
+        _sandy_prune_list="$(_sandy_orphan_networks_list)"
+        _sandy_prune_n="$(printf '%s\n' "$_sandy_prune_list" | grep -c . || true)"
+        _sandy_prune_n="${_sandy_prune_n:-0}"
+        if [ "$_sandy_prune_n" -eq 0 ]; then
+            echo "No orphaned sandy networks found."
+            exit 0
+        fi
+        echo "Would reap $_sandy_prune_n orphaned sandy network(s):"
+        printf '%s\n' "$_sandy_prune_list" | grep . | while IFS= read -r _sandy_prune_name; do
+            printf '  - %s\n' "$_sandy_prune_name"
+        done
+        info "--dry-run: no networks removed."
+        exit 0
     fi
     _sandy_prune_before="$(_sandy_orphan_networks_list | grep -c . || true)"
     _sandy_prune_before="${_sandy_prune_before:-0}"
@@ -13207,7 +13237,8 @@ that started it, so a closed tab/dropped SSH/IDE quit does not end it):
 
 Docker cleanup (no config/mutex/build — needs only a reachable Docker daemon):
   --prune-orphans    Reap orphaned sandy_* networks (dead-owner, no attached
-                     container) and exit
+                     container) and exit. Sub-options: --dry-run (list what
+                     would be reaped, remove nothing)
   --gc               One-shot global reclaim: dead-owner containers, orphaned
                      sandy_* networks, orphaned per-project/skill images, and
                      dangling sandy images. Sub-options: --dry-run, --yes

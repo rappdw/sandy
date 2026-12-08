@@ -1,0 +1,1 @@
+{"step": "01", "title": "`--prune-orphans` honours `--dry-run` and rejects unknown arguments", "rounds": 1, "verdicts": ["PASS"], "stops": [], "human_items": 0, "started": "2026-12-08T00:15:13Z", "finished": "2026-12-08T00:25:25Z", "tokens": {"planner": 116478, "implementer": 76436, "verifier": 92724}}

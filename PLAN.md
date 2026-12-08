@@ -1,0 +1,575 @@
+# sandy: build plan for the `/step` loop
+
+The plan `/step` runs. Each step below is a brief for one open issue: what must be
+true when the step is done. How to build it is the planner's job, written to
+`steps/NN-<slug>.md`. The contract is `SPECIFICATION.md`; the rules are in
+`CLAUDE.md`; the reasons are in `docs/DESIGN-NOTES.md`.
+
+## Status
+
+| Step | Title | Issue | Depends on | Status |
+|---|---|---|---|---|
+| 01 | `--prune-orphans` honours `--dry-run` and rejects unknown arguments | #614 | — | done |
+| 02 | Files sandy generates get explicit modes, whatever the caller's umask | #512, #528 | — | todo |
+| 03 | A launch with neither node nor jq still pins `crossSessionInbound` | #528 | 02 | todo |
+| 04 | A daemon or headless launch with no agent credential refuses instead of starting inert | #616 | — | todo |
+| 04a | macOS: a path spelled through `/System/Volumes/Data` is judged as the directory it is | #637 | — | todo |
+| 04b | A config key on no tier list warns instead of being dropped silently | #618 | — | todo |
+| 04c | A directory left at a credential mount target is repaired or refused before `docker run` | #646 | — | todo |
+| — | **Stop:** the operator releases 2.12.1 and bumps `build` to `2.13.0-dev` (D8); the agy spike (D13) is run before step 06 | | | |
+| 05 | Announce the `all` agent alias as deprecated | #635 | — | todo |
+| 06 | Antigravity: the agent name and a pinned, verified image layer | #611 | — | todo |
+| 07 | Antigravity: its own home in the sandbox, apart from Gemini CLI's | #611 | 06 | todo |
+| 08 | Antigravity: credentials, `--login`, and refusal when there is none | #611 | 04, 07 | todo |
+| 09 | Antigravity: the agent command (interactive, headless, model, effort, permissions) | #611 | 08 | todo |
+| 10 | Antigravity: first-run screens seeded, workspace config protected | #611 | 09 | todo |
+| 11 | Antigravity: combos, pane identity and egress hosts | #611 | 10 | todo |
+| 12 | Antigravity: the agent guide, and a host acceptance harness | #611 | 11 | todo |
+
+Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
+existing numbers never move. Only the operator adds a row.
+
+**Which step closes which issue.** A step's commit carries `Fixes #N` only for the
+issues listed here; every other step says `Part of #N`.
+
+| Step | Closes | Part of |
+|---|---|---|
+| 01 | #614 | |
+| 02 | #512 | #528 |
+| 03 | #528 | |
+| 04 | #616 | |
+| 04a | #637 | |
+| 04b | #618 | |
+| 04c | #646 | |
+| 05 | | #635 (stays open until the 3.0.0 removal), #610 |
+| 06 to 11 | | #611, #610 |
+| 12 | #611 | #610 (stays open: Copilot #612, Freehand #643, Gemini removal #613) |
+
+## Decisions
+
+The operator's decisions for this plan. No agent changes a row. A row marked
+`ASSUMED` was proposed by an agent and is not yet confirmed; no step starts while
+one remains. The security invariants and the compatibility rules in `CLAUDE.md`,
+and the records under `decisions/`, are operator decisions too.
+
+| Id | Decision | Status |
+|---|---|---|
+| D1 | The gate is `bash test/run-tests.sh --host-only`, run inside the sandbox on Linux. | DECIDED 2026-12-07 (default, not challenged) |
+| D2 | Steps merge into `build` by squash. Only the operator promotes `build` to `main`: with a merge commit (not a squash, so each step keeps its commit), after the operator's own macOS run of the host suite at the head of `build`. | DECIDED 2026-12-07 (default, not challenged) |
+| D3 | CI is required: a step merges only when every workflow run for its head commit passed. Before the loop starts, the operator applies `steps/00-loop-setup.ci-on-build.patch`, so CI runs on pull requests to `build`. | DECIDED 2026-12-07 (default, not challenged) |
+| D4 | The planner and the verifier run on Opus, the implementer on Sonnet. | DECIDED 2026-12-07 (default, not challenged) |
+| D5 | A step never changes `SANDY_VERSION` or cuts a release. Only step 05 edits the README `## Deprecated` table, and only to add the `all` row. The operator does the version bumps D8 needs. | DECIDED 2026-12-07 |
+| D6 | A step does not comment on, label or close an issue. The step's commit carries `Fixes #N` or `Part of #N` as the table above says; `Fixes` closes the issue when `build` reaches `main`. | DECIDED 2026-12-07 (default, not challenged) |
+| D7 | New test sections start at §270. §268 merged with #642; §269 is used by the `fix/macos-firmlink-paths` branch, which step 04a builds on. | DECIDED 2026-12-07 (default, not challenged) |
+| D8 | Two releases. Steps 01 to 04c are fixes and ship as **2.12.1**: the loop stops after step 04c, and the operator promotes `build`, releases 2.12.1 and bumps `build` to `2.13.0-dev`. Steps 05 to 12 ship as **2.13.0**: their new config keys and schema entries carry `since` 2.13.0, and the `all` row reads `2.13.0 (removal: 3.0.0)`. | DECIDED 2026-12-07 |
+| D9 | The new agent is named `antigravity` (the binary is `agy`). Its keys are `ANTIGRAVITY_MODEL` and `SANDY_ANTIGRAVITY_AUTH`. It does not join `all`. No `agy` alias for now (one can be added later in a minor release). | DECIDED 2026-12-07 |
+| D10 | Antigravity has its own whole home: `$SANDBOX_DIR/antigravity/`, mounted at `~/.gemini`. It never shares a directory with Gemini CLI. A combo with both `gemini` and `antigravity` is refused, with an error saying they share `~/.gemini` and to run them in separate sessions. Combos with any other agent are unaffected. | DECIDED 2026-12-07 |
+| D11 | Under `auto` the order is: the sandbox's own login (made with `sandy --login antigravity`, kept in its home; a host sign-in sits in the OS keyring and cannot be forwarded), then `GEMINI_API_KEY`, then Google Cloud ADC. Exactly one is used. `SANDY_ANTIGRAVITY_AUTH=auto\|oauth\|api_key\|adc` forces one. `api_key` also writes `"modelProvider": "gemini"` into agy's settings; `adc` mounts the ADC file read-only and sets `AGY_ADC_AUTH=true`. The key is gated by value, as an ordered tier like `SANDY_CODEX_AUTH`: from a workspace `.sandy/config`, `api_key` and the value the environment or host config resolved need no approval, anything else does. With no credential, an interactive launch starts (log in inside); a daemon or headless launch refuses through step 04's helper. | DECIDED 2026-12-07 |
+| D12 | Moot: D10 refuses a combo of Gemini CLI and Antigravity, so the two never share `GEMINI_API_KEY` in one session. | DECIDED 2026-12-07 |
+| D13 | Before step 06, the operator runs a spike on a Docker host with a real Google login (`steps/antigravity-spike.sh`, written by the 2026-12-07 session). It answers: the release manifest and checksum source; where agy stores a login with no keyring; whether `agy -p` prints with stdout not a terminal; whether `modelProvider` or `AGY_ADC_AUTH` win over a login file in the home; what agy does with no credential; whether `--settings` exists and what else agy writes under `~/.gemini`. The findings go into steps 06 to 10's plans. Steps 06 to 12 are still proved here against stubs, and before promoting them the operator runs `test/acceptance-antigravity.sh` (step 12) with a real login. | DECIDED 2026-12-07 |
+
+## Loop settings
+
+| Setting | Value |
+|---|---|
+| Integration branch | `build` |
+| CI | required |
+| Round cap | 4 failed verify rounds, then stop and ask |
+
+`CI: required` means a step's pull request is merged only after every workflow run
+for its head commit has passed. Set it to `none` only if the operator decides to
+merge on the verifier's verdict alone.
+
+## The count
+
+The orchestrator appends one line to `COUNT.jsonl` in each step's commit:
+
+    {"step": "01", "title": "<Title>", "rounds": 1, "verdicts": ["PASS"],
+     "stops": [], "human_items": 0, "started": "<UTC time>", "finished": "<UTC time>",
+     "tokens": {"planner": null, "implementer": null, "verifier": null}}
+
+It is written on one line. `rounds` counts verify rounds. `stops` lists each stop
+with its reason. `human_items` counts what went to the operator. A token count the
+runtime does not report is `null`.
+
+## Conventions for every step
+
+- **The gate is `bash test/run-tests.sh --host-only`** and it must pass with nothing
+  loosened: no skipped, deleted or weakened test, and no existing test edited
+  unless the brief names it. While working, run only the sections touched
+  (`--only host --sections '§NNN,§89'`); run the whole gate once at the end. One
+  suite at a time.
+- **Every acceptance criterion has a check that would fail if the behaviour were
+  removed.** Assert the property, not the presence of a mechanism: run the thing
+  and check the outcome. A check that only exercises a fake, or greps the source
+  for a name, proves nothing.
+- **Mutation-test the guard, on a copy.** Break the behaviour in a copy of the tree
+  in the scratch directory and see the check fail. Never mutate this checkout.
+- **Faked and real are stated.** Each step's plan says, for each criterion, whether
+  its proof is against a fake or the real thing.
+- **macOS is unverified here.** This machine and CI are Linux. Host-side shell must
+  still be right for macOS (bash 5 with BSD userland; the table in `CLAUDE.md`),
+  and whatever could behave differently there is listed as unverified, for the
+  operator's Mac run.
+- **Stay inside the step.** Leave later steps' work alone even when it would be
+  easy to do now.
+- **Documentation moves with the code.** A change to behaviour, a flag, a message,
+  an exit code or a config key updates `SPECIFICATION.md` (and its appendix), and
+  `docs/guide/` when a user sees it. Generated files are regenerated with their
+  script (`test/regen-*.sh`), never edited by hand.
+- **New test sections** survive `set -euo pipefail` and the ERR trap, unset the
+  `SANDY_*` variables they inherit from this sandbox, and take the next free `§`
+  number (Decisions, D7).
+- **No `tmux`, no `docker`, no `sandy --start|--stop|--attach`** in this sandbox.
+  Tests use the suite's stubs.
+- **Nothing under `.claude/` or `.github/`, and not `.gitmodules`.** A workflow
+  change is a patch file beside the step's plan, applied by the operator.
+
+
+---
+
+## Step 01: `--prune-orphans` honours `--dry-run` and rejects unknown arguments (#614)
+
+**Goal.** `sandy --prune-orphans --dry-run` removes nothing and says what it would
+remove; an argument it does not know is an error.
+
+**Build.** Sub-flag parsing for `--prune-orphans`, on the pattern `--gc` and
+`--stop-all` already use; the `--help` text, the `cli_flags` entry and
+SPEC §1 "Maintenance Flags".
+
+**Acceptance.**
+- Under `--dry-run`, with orphaned `sandy_*` networks present, no `docker network
+  rm` runs (a docker stub records calls), the networks that would be reaped are
+  listed, and the exit code is 0.
+- Without `--dry-run`, the same fixture is reaped as before.
+- An unknown argument exits 1, names the argument, and removes nothing.
+- `--help` and `--print-schema` `cli_flags` describe `--dry-run` for
+  `--prune-orphans`.
+
+## Step 02: Files sandy generates get explicit modes, whatever the caller's umask (#512, #528)
+
+**Goal.** A launch behaves the same under umask 002, 022, 027 and 077: the session
+marker is never group- or world-writable, and the image's scripts and config are
+readable by the container user.
+
+**Build.**
+- The session marker (#512): mode 0644 on the composed file before its rename, and
+  on the per-launch copy before it is mounted, with the refusal and fallback the
+  issue describes. The mount stays `:ro`.
+- The image build (#528): absolute modes in every agent Dockerfile for
+  `entrypoint.sh`, `user-setup.sh` and `/etc/tmux.conf`, in a form the classic
+  builder accepts (not `COPY --chmod`).
+- SPEC Appendix C.9 (the marker) and the appendix that lists generated files state
+  the modes.
+
+**Research.** Which other host-written files reach a container or the proxy with a
+mode inherited from the umask. List them in the plan; fix the ones that are the
+same one-line change, and name the rest under Out of scope.
+
+**Acceptance.**
+- Under umask 002 and under umask 077, a stubbed launch leaves both marker copies
+  at exactly 0644.
+- If the mode cannot be set on the host-side marker, the launch is refused with a
+  message that says why.
+- Every generated agent Dockerfile, the combo one included, sets absolute modes
+  that make `user-setup.sh` readable and executable by a non-root user and
+  `tmux.conf` readable; proved on the generated text under umask 077.
+- The Dockerfile text changes, so the build hash changes and each host rebuilds
+  once: the plan says so, and the step does not suppress it.
+- Unverified here: a real image built under umask 077 starting a real container.
+
+## Step 03: A launch with neither node nor jq still pins `crossSessionInbound` (#528)
+
+**Goal.** On a host with no node and no jq, a launch pins `crossSessionInbound` in
+Claude's user settings instead of printing "NOT written … cannot be merged".
+
+**Build.** The no-tool branch, by one of the two routes #528 names under
+"Related": the no-tool settings seed writes the key itself, or the awk
+top-level-key writer from #505 is generalised to a string value.
+
+**Research.** Read `docs/security/CROSS_SESSION_INBOUND.md` first: sandy's explicit
+write is load-bearing and goes to both settings files. Choose the route that keeps
+that true and say why.
+
+**Acceptance.**
+- With node and jq both absent from `PATH`, a stubbed launch leaves the key at the
+  configured value in every settings file the node and jq branches write it to,
+  and prints no "NOT written" line.
+- Other keys already in the file survive, in all three branches.
+- A planted symlink at the settings file is still refused or removed, never
+  written through (§129, §169).
+
+## Step 04: A daemon or headless launch with no agent credential refuses instead of starting inert (#616)
+
+**Goal.** `sandy --start --agent codex` with no Codex credential fails fast and says
+how to log in, instead of reporting ready for a session parked on a sign-in screen.
+
+**Build.** In `load_codex_credentials`: when nothing is found and the launch is
+supervised, headless or has non-TTY stdin, an error naming `sandy --login codex`,
+the `.fatal` marker, exit 1 (the `--start` client exits 6). The same gap closed for
+OpenCode and Grok where the research finds it. One shared helper, so a new agent
+(steps 06 to 12) gets the refusal by calling it.
+
+**Research.** How Gemini and Mirror do this today, and which of Codex, OpenCode and
+Grok lack it. An interactive launch on a terminal must still start, so the user can
+log in inside the container.
+
+**Acceptance.**
+- For each agent that had the gap: `--start`, a headless `-p` launch and a launch
+  with non-TTY stdin, each with no credential, exit non-zero, name the login
+  command, and (`--start`) leave the `.fatal` marker with the client exiting 6.
+- No container is started in those cases (the docker stub records no agent `run`).
+- With a credential, each of those launches proceeds as before.
+- An interactive launch on a terminal with no credential still starts.
+- In a combo, a missing credential for one agent refuses the daemon launch and
+  names that agent.
+- Unverified here: what Codex's own no-credential screen looks like (host pty rig).
+
+## Step 04a: macOS: a path spelled through `/System/Volumes/Data` is judged as the directory it is (#637)
+
+**Goal.** On macOS, `/System/Volumes/Data/Users/me` and `/Users/me` name the same
+directory through a firmlink. Every gate that compares a path with `$HOME`,
+`$SANDY_HOME` or the workspace reaches the same verdict whichever spelling it is
+given. Today a firmlink spelling slips past the gitdir gate's hard refusal (to the
+approval prompt) and counts as "outside `$HOME`" in the symlink gate.
+
+**Start from the existing work.** Branch `fix/macos-firmlink-paths` (2 commits, head
+`8a2d448`, no pull request) already implements most of this. It was branched from
+`a1545e9`, before #642 (`e656497`) merged. Build on it, rebased onto `main`, rather
+than starting again; its own tests may already use §269 (D7).
+
+**Reconcile with #642.** #642's workspace refusal already catches the firmlink by
+identity (`-ef` walks over ancestors), not by spelling. The step settles one approach
+for the shared physical-path helper so the two don't disagree, and does not add a
+second normalization next to #642's.
+
+**Research.** The audit #637 asks for: every comparison against `$HOME`,
+`$SANDY_HOME` and the workspace, each classed security-relevant or consistency-only,
+recorded in the PR. Which of them the branch already covers.
+
+**Acceptance.**
+- The gitdir gate refuses outright a gitdir that is or holds `$HOME`, or that is, lies
+  under or holds `$SANDY_HOME`, when spelled through `/System/Volumes/Data`.
+- The symlink gate classes a link whose target is spelled through the firmlink the same
+  as the plain spelling.
+- Entering a workspace through the firmlink gives the same sandbox (slug) as the plain
+  path.
+- A `/System/Volumes/Data/` path whose remainder is not the same directory (same
+  device and inode) is left alone.
+- On Linux nothing changes: the rewrite runs only on Darwin.
+- Linux-runnable checks through stubs, plus one Darwin-only check against the real
+  firmlink. Unverified here (the loop runs on Linux): the Darwin-only check, which the
+  operator's macOS run covers.
+
+## Step 04b: A config key on no tier list warns instead of being dropped silently (#618)
+
+**Goal.** A misspelled key (`SANDY_AGNET=codex`, `SANDY_EGRES=strict`) in any config
+file gets a warning at launch naming the file, the line and the key, with a "did you
+mean" hint when a real key is close. Today `_load_sandy_config` exports only listed
+keys and has no else branch, so the launch silently uses defaults.
+
+**Research.** What `.secrets` files hold in practice: whether a name that is neither
+`SANDY_*` nor a known credential is legitimate there (the issue leaves the rule for
+those files open). If the answer needs a policy choice, stop and ask the operator
+rather than picking one. How `--validate-config` already finds `unknown_keys`, so the
+launch and the validator share one definition of "unknown".
+
+**Acceptance.**
+- An unknown `SANDY_*` key in host or workspace `config` warns once per key per launch,
+  with the file and line, and the launch proceeds as before.
+- A close misspelling gets a "did you mean" naming the real key.
+- Removed keys still hard-error naming the replacement, unchanged.
+- Known keys, privileged and passive, produce no new output.
+- The warning uses sandy's existing launch warning (`warn`), and the introspection
+  flags (`--print-state`, `--print-schema`, `--validate-config`, `--print-version`)
+  print nothing new: exactly one JSON document on stdout and nothing on stderr, as
+  their stream contract requires (§92).
+- `--validate-config` and the launch agree on which keys are unknown.
+
+## Step 04c: A directory left at a credential mount target is repaired or refused before `docker run` (#646)
+
+**Goal.** Sandy binds per-launch credential files onto paths inside the persistent
+agent homes in the sandbox. If a directory sits at one of those targets, every launch
+of the workspace fails at `docker run` with Docker's raw "not a directory" error,
+naming a temp path rather than the sandbox path. The operator hit this on macOS, and
+`rmdir` fixed it. The binds are:
+- Claude: `$CRED_TMPDIR/.credentials.json` → `~/.claude/.credentials.json`, inside
+  `$SANDBOX_DIR/claude` (`sandy:26207`).
+- Gemini: `oauth_creds.json` / `tokens.json` → `~/.gemini/`, inside `$SANDBOX_DIR/gemini`.
+- Codex: `auth.json` → `~/.codex/auth.json`, inside `$SANDBOX_DIR/codex`.
+- OpenCode: `auth.json` → `~/.local/share/opencode/auth.json`, inside
+  `$SANDBOX_DIR/opencode/share`.
+
+**Research.**
+- Find every `-v <file>:<path>` whose `<path>` lies inside a sandbox-owned rw mount,
+  from the argv rather than from this list: Claude's profile mount and any other
+  file bind may belong on it too.
+- Whether one helper, run once over the assembled argv just before `docker run`, can
+  cover them all, both in foreground mode and under the `--start` supervisor.
+- The existing symlink-safe helpers (§129, §169) this must reuse.
+
+**Acceptance.**
+- **Empty directory at a target:** it is removed with one `warn` naming the sandbox
+  path, and the launch proceeds. The removal walks from the sandbox anchor and never
+  follows a link.
+- **Non-empty directory, a symlink, or anything else that is not a regular file:** the
+  launch refuses before `docker run`, with an error naming the sandbox path and the
+  command to inspect it. Under `--start` it drops the `.fatal` marker (client exit
+  `6`).
+- **Missing bind source:** a bind source that is not a regular file when the argv is
+  assembled is an error naming it, so a missing or unshared temp file is reported by
+  sandy, not discovered by Docker.
+- **Unchanged cases:** a target that is a regular file or absent produces no new
+  output.
+- **Tests:** host tests plant each case in a fixture sandbox for Claude, Codex and
+  OpenCode (and Gemini if its bind is reachable without the real agent). They assert
+  on the stub-recorded argv and the fixture's state (`_fx_a6`, `_a6_launch`), not by
+  grepping `sandy`. Removing the guard in a scratch copy makes them fail.
+- **Docs:** SPECIFICATION's launch sequence and appendix E note the check.
+
+## Step 05: Announce the `all` agent alias as deprecated (#635)
+
+**Goal.** Every launch that uses `all` warns that it goes away in 3.0.0 and names
+the replacement; the README records the deprecation. `all` still works.
+
+**Build.** The launch warning; the README `## Deprecated` row
+(`2.13.0 (removal: 3.0.0)`, Decisions D8); `docs/guide/configuration.md`,
+SPECIFICATION.md (`SANDY_AGENT`, `--agent`) and `--help`. The removal itself is
+3.0.0 work and stays out.
+
+**Research.** How the Gemini announcement in 2.10.0 was built and what §138 checks
+(the warning's first `SANDY_*` token, the *since* cell's form, the rule in
+`decisions/2026-11-20-deprecation-in-a-minor.md`). Whether §138 compares the row's
+version with `SANDY_VERSION`, which is `2.12.1-dev` and is not this step's to
+change: if it does, stop and ask.
+
+**Acceptance.**
+- `SANDY_AGENT=all` and `--agent all` each warn once per launch, naming
+  `SANDY_AGENT=claude,codex`-style explicit lists as the replacement, and the
+  launch proceeds with the same four agents in the same pane order as before.
+- An explicit agent list gives no warning.
+- The warning never appears in `--print-schema`, `--print-state` or
+  `--validate-config` output.
+- The README row exists in the form §138 accepts, and §138 passes.
+
+---
+
+Steps 06 to 12 add Antigravity CLI (`agy`) as an agent (#611). Read the issue first:
+it records what a research run of the 1.5.13 binary found. Read
+`decisions/2026-10-20-mirror-agent.md` and how Mirror is wired in (the most recent
+agent added) for the integration surface. Nothing in these steps removes or
+changes Gemini CLI. Each step ships the SPECIFICATION text for what it adds; step
+12 writes the user guide.
+
+Every step from 06 on carries the same two unverified items, by design: a real
+image build, and a real `agy` run with a login. Step 12's harness is how the
+operator checks them (Decisions D13).
+
+## Step 06: Antigravity: the agent name and a pinned, verified image layer (#611)
+
+**Goal.** `SANDY_AGENT=antigravity` is a known agent, and sandy can build an image
+that contains a pinned, checksum-verified `agy`.
+
+**Build.** The agent name in `SANDY_AGENT` / `--agent` validation and the
+`--print-schema` agent list (additive, `since` 2.13.0, no `schema_version`
+change); `generate_dockerfile_antigravity` and the combo image's install step; an
+update check; the version file.
+
+**Research.** Start from the spike's findings (D13). Known on 2026-12-07: Google's installer
+(`https://antigravity.google/cli/install.sh`) reads
+`https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<platform>.json`
+(`linux_amd64`, `linux_arm64`), a JSON object with `version`, `url` and `sha512`; the
+`url` is a `.tar.gz` on `storage.googleapis.com` holding one member, `antigravity`
+(1.5.25 checked: sha512 matched). The installer itself has no version pin and edits
+shell rc files, so sandy reads the manifest and extracts the binary itself. Still to
+settle: how a pinned (not latest) version is fetched, since the manifest names only
+the current release (whether older `url`s stay downloadable, and where their sha512
+is recorded once the manifest moves on); the arm64 tarball's name and member. Check
+from this machine what can be fetched; say what could not.
+
+**Acceptance.**
+- The generated Dockerfile downloads a named version for the build architecture
+  (`dpkg --print-architecture`, not a fixed `amd64`), verifies its sha512 and
+  fails the build on a mismatch.
+- `AGY_CLI_DISABLE_AUTO_UPDATE=true` is set in the image.
+- The version probe is `agy --version`, and an empty result fails the build
+  (SPEC §5).
+- Every build path goes through `_sandy_build_allowed`.
+- `--print-schema` lists the agent; §91 and the schema checks pass; the generated
+  docs are regenerated.
+- `antigravity` is not a member of `all`.
+- Until step 08 lands, a launch with `SANDY_AGENT=antigravity` refuses with a
+  message that the agent is not complete yet, rather than starting something
+  half-built.
+
+## Step 07: Antigravity: its own home in the sandbox, apart from Gemini CLI's (#611)
+
+**Goal.** Antigravity's state persists per sandbox and never shares a directory
+with Gemini CLI, in a new sandbox or an existing one.
+
+**Build.** `$SANDBOX_DIR/antigravity/`, mounted whole at `~/.gemini` (Decision D10);
+creation on demand in a sandbox made by an older sandy. The refusal of a combo that
+holds both `gemini` and `antigravity`, before anything is created or started.
+
+**Research.** The spike's list of what agy writes under `~/.gemini` (D13), to confirm
+nothing outside that directory needs persisting.
+
+**Acceptance.**
+- The recorded `docker run` argv mounts the sandbox's `antigravity/` paths
+  read-write, and no Antigravity path resolves into the sandbox's `gemini/` home.
+- A combo holding both `gemini` and `antigravity` (any order, with or without other
+  agents) exits non-zero before any container starts, and the error says they share
+  `~/.gemini` and to run them in separate sessions. `--start` leaves the `.fatal`
+  marker and the client exits 6.
+- With `antigravity` alone or beside any other agent, the sandbox's `gemini/` home is
+  not mounted unless `gemini` is selected.
+- A sandbox created before this step (the frozen fixture) launches with
+  `antigravity`: the directory is created, nothing else in the sandbox changes,
+  and `SANDY_SANDBOX_MIN_COMPAT` stays `2.0.0` (§51, §60).
+- Host-side writes into the new directory follow the staging rule (§190) and
+  never write through a planted link (§169).
+- `--print-state`'s agent-home mapping covers the new agent, additively.
+
+## Step 08: Antigravity: credentials, `--login`, and refusal when there is none (#611)
+
+**Goal.** Exactly one Antigravity credential reaches the container, chosen in a
+documented order; without one, a daemon or headless launch refuses.
+
+**Build.** `load_antigravity_credentials` (Decision D11);
+`SANDY_ANTIGRAVITY_AUTH` as a passive key gated by value, as an ordered tier like
+`SANDY_CODEX_AUTH` (D11), with its enum validated; for `api_key`, the managed
+`"modelProvider": "gemini"` setting; for `adc`, the read-only ADC mount and
+`AGY_ADC_AUTH=true`;
+`sandy --login antigravity`; the refusal through step 04's helper. The step-06
+"not complete yet" refusal is removed here only if step 09 is not needed to launch;
+otherwise it stays until step 09.
+
+**Research.** From the spike (D13): where `agy` stores a sandbox login without a
+keyring, and whether the selected mode wins over a login file left in the home (the
+one-credential rule). The flag or setting that selects `GEMINI_API_KEY` (#611 names
+`--settings '{"modelProvider":"gemini"}'`) and ADC. `agy` waited up to 60 s for a
+pasted login code with stdin closed: sandy must decide before starting it.
+
+**Acceptance.**
+- With a sandbox login and `GEMINI_API_KEY` both present, `auto` uses only the
+  login; each `SANDY_ANTIGRAVITY_AUTH` value passes only its credential; an
+  invalid value warns, naming the key and the valid values, and behaves as `auto`.
+- No case puts two Antigravity credentials in the container's environment or
+  mounts, and under `api_key` or `adc` a login file in the home is not what agy uses
+  (proved by the spike's answer, not assumed).
+- From a workspace `.sandy/config`, `oauth` or `adc` (when not what the user resolved)
+  goes through the approval prompt, and a headless or non-TTY launch fails closed.
+- `--start`, headless and non-TTY launches with no credential refuse as in step
+  04, naming `sandy --login antigravity`.
+- No credential value appears in a log line, an error, or `--print-state`.
+- The key has its row in `docs/guide/configuration.md` (§119) and the generated
+  tier lists are regenerated.
+
+## Step 09: Antigravity: the agent command (interactive, headless, model, effort, permissions) (#611)
+
+**Goal.** Sandy starts `agy` with the right arguments for an interactive session
+and for `-p`, and reports a headless run honestly.
+
+**Build.** `build_antigravity_cmd`; `ANTIGRAVITY_MODEL` with `SANDY_MODEL` as the
+general key; the `SANDY_EFFORT` mapping; the `SANDY_SKIP_PERMISSIONS` mapping to
+`agy`'s bypass flag; continue and resume; `_sandy_translate_args` rules for this
+agent.
+
+**Research.** `agy`'s current flags from its own `--help` and the reference page
+#611 links, not from memory. Two findings from #611 to design for: a bad key exits
+3, and a one-shot run that cannot get an approval **denies the action quietly and
+exits 0**.
+
+**Acceptance.**
+- Every value interpolated into the command string is quoted with `printf %q`,
+  per token for list-valued keys (§128); a model name containing a quote or a
+  space cannot break out.
+- `-p PROMPT` produces the one-shot form with the prompt intact; an interactive
+  launch produces the TUI form; continue is used where a prior session exists and
+  `--new` starts fresh.
+- An effort value `agy` does not accept is named in a warning, not passed through.
+- A headless run that exits 0 after a quiet denial is not presented as plain
+  success: sandy says so on stderr, in a form the brief's plan specifies.
+- A user's own flags after sandy's are passed on; none is silently dropped (the
+  class of #490).
+
+## Step 10: Antigravity: first-run screens seeded, workspace config protected (#611)
+
+**Goal.** A first launch never stops on a theme, render-mode or trust screen, and
+the workspace files that steer `agy` are read-only in the container.
+
+**Build.** The seeds that get past each first-run screen, written host-side with
+the staging rule; `.agents/` on the protected-path list (hooks, `mcp_config.json`,
+skills, workflows, agents); the same treatment Gemini's `.gemini/.env` got, if
+`agy` reads a workspace `.env` or `.gemini/settings.json`.
+
+**Research.** The first-run screens and what settles them. This needs the real TUI:
+try the pty rig in the scratch directory with a throwaway home. If the binary
+cannot be run here, stop with a host action: a script the operator runs on a host
+that prints what each screen wrote.
+
+**Acceptance.**
+- Each seed is written through `_sandy_stage_begin` / `_sandy_stage_commit`, and an
+  existing value of the user's is preserved.
+- `.agents/` (when it exists on the host) is mounted read-only with its ancestors
+  pinned (§246), and appears in `--print-protected-paths` and the SPEC list.
+- A daemon launch whose seed could not be written refuses with `.fatal`; it never
+  reports ready for a session on a first-run screen.
+- Unverified here unless the rig ran: that the seeds actually skip each screen in
+  the pinned `agy` version.
+
+## Step 11: Antigravity: combos, pane identity and egress hosts (#611)
+
+**Goal.** `antigravity` works as one of two to four agents in a combo (any agent
+but `gemini`, which step 07 refuses beside it, D10), and under
+strict egress it can reach what it needs and nothing else is opened for it.
+
+**Build.** Combo support (the `sandy-full` image already has the binary from step
+06): pane spawn order and `@sandy_pane_agent` for the new agent; the hosts `agy`
+contacts added to the strict allowlist only when the agent is selected.
+
+**Research.** The egress hosts. #611 has candidates read from the binary, not
+confirmed. Measure behind the proxy if a run is possible here; otherwise ship the
+candidates marked as unconfirmed in the SPEC and list the measurement as a host
+action for step 12's harness.
+
+**Acceptance.**
+- In a combo, the pane order follows `SANDY_AGENT` and each pane carries
+  `@sandy_pane_agent` with the right name (§171), with `antigravity` in any
+  position.
+- Under strict egress, the allowlist contains the Antigravity hosts when the agent
+  is selected and does not when it is not.
+- A combo of five agents is still refused, and the message names the limit.
+- Telemetry is on by default in `agy` with no environment opt-out: SPEC and the
+  security notes say so. Sandy does not claim to disable it.
+
+## Step 12: Antigravity: the agent guide, and a host acceptance harness (#611)
+
+**Goal.** A user can read how to use the agent, and the operator can prove it on a
+real Docker host with one script.
+
+**Build.** The `docs/guide/agents.md` section (install, login, the credential
+order, model and effort, what is protected, telemetry, known limits, and that it
+cannot share a session with Gemini CLI); the text that still calls Antigravity
+"planned for sandy 3.0.0" now that it ships in 2.13.0 (D8): `README.md` (the agent
+table and the `## Deprecated` row), `SPECIFICATION.md`, and the Gemini deprecation
+warnings in `sandy` (find every instance with
+`grep -n -i 'planned for.*3\.0\.0' README.md SPECIFICATION.md sandy docs/guide/*.md`);
+`test/acceptance-antigravity.sh` against an isolated `$SANDY_HOME`
+(`test/lib-isolated-home.sh`), and an entry in the integration runner.
+
+**Acceptance.**
+- The harness, run on a Docker host, checks: the image builds and
+  `agy --version` matches the pin; a headless launch with a credential answers a
+  trivial prompt; a daemon launch with no credential exits 6 within seconds; a
+  first interactive launch reaches the prompt with no first-run screen; state
+  persists across two launches; the hosts contacted under strict egress are
+  printed for comparison with the allowlist.
+- The harness refuses to run inside a sandy sandbox, and exits non-zero on any
+  failed check.
+- No text says Antigravity is planned for 3.0.0; the Gemini deprecation warning
+  and README name it as available since 2.13.0.
+- The guide matches the behaviour steps 06 to 11 shipped (the verifier reads it
+  against the code), and `docs/guide/configuration.md` has every new key.
+- Unverified here: everything the harness checks. This step's report gives the
+  operator the exact command to run it.
