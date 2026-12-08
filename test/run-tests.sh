@@ -11459,6 +11459,7 @@ _s116_run() {
     env -u OPENAI_API_KEY SANDY_CODEX_AUTH="$1" OPENAI_API_KEY="$2" \
         HOME="$_t/home" SANDBOX_DIR="$_t/sbx" bash -c "
             info(){ printf '%s ' \"\$*\"; }; warn(){ printf '%s ' \"\$*\"; }
+            _sandy_refuse_no_credential(){ :; }
             CODEX_CRED_TMPDIR=''
             $_S116_FN
             load_codex_credentials
@@ -11478,7 +11479,7 @@ check "§116(4) mode=oauth ignores the env key and still seeds" \
     bash -c '[ "${1##*||}" = "TMPDIR= SBX={\"tokens\":{\"host\":\"HOSTTOKEN\"}}" ]' -- "$(_s116_run oauth "sk-abc" yes "")"
 check "§116(5) mode=api_key overlays :ro even when the sandbox holds its own credential (an explicit mode choice wins)" \
     bash -c 'case "$1" in *"TMPDIR=yes"*) exit 0;; esac; exit 1' -- "$(_s116_run api_key "sk-abc" yes '{"tokens":{"s":"X"}}')"
-check "§116(6) no credentials anywhere -> warns, seeds nothing, mounts nothing" \
+check "§116(6) no credentials anywhere, attended (the refusal helper returns) -> warns, seeds nothing, mounts nothing; the unattended refusal is §273" \
     bash -c 'case "$1" in "No Codex credentials found."*"TMPDIR= SBX=none") exit 0;; esac; exit 1' -- "$(_s116_run auto "" no "")"
 # The host file is READ, never written -- the seed direction must not invert.
 check "§116(7) NEGATIVE: nothing is ever copied back to the host's ~/.codex/auth.json" \
@@ -37313,6 +37314,246 @@ check "§272(13b) wrapper: a string value is refused, rc 2, is not true or false
 rm -rf "$_S272_U" "$_S272_NT" "$_S272_JQ"
 unset -f _s272_get _s272_fixture _s272_snap _s272_chain _s272_link _s272_refuse _s272_set _s272_force
 unset _S272_NT _S272_JQ _S272_U _S272_FNS _S272_HAS_NODE _S272_SBL _S272_OUT _S272_ERR _S272_RC _i _b
+echo ""
+
+section "§273: a --start, headless or non-terminal launch of codex or grok with no credential refuses before docker run with the .fatal marker (the --start client exits 6), naming the agent and how to log in; with a credential, or on a terminal, it starts; a headless combo refuses only for its first agent; opencode is not refused (#616)"
+_fx_a6
+
+# A python pty driver, section-local (not named pty.py: that would shadow the
+# module it imports). It runs argv on a pty, collects output for at most 90 s
+# and prints PTYDRIVE_RC=<rc>.
+_S273_PTY="$_A6_DIR/s273-ptydrive.py"
+cat > "$_S273_PTY" <<'PY'
+import os, pty, sys, select, time, signal
+argv = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    try: os.execvp(argv[0], argv)
+    finally: os._exit(127)
+buf = b''; deadline = time.time() + 90
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if fd in r:
+        try: d = os.read(fd, 4096)
+        except OSError: break
+        if not d: break
+        buf += d
+else:
+    os.kill(pid, signal.SIGKILL)
+_, st = os.waitpid(pid, 0)
+rc = os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st)
+sys.stdout.write(buf.decode('utf-8', 'replace'))
+sys.stdout.write('\nPTYDRIVE_RC=%d\n' % rc)
+PY
+# _s273_pty CASE [VAR=value ...] [-- args]: _a6_launch with the launcher on a pty.
+_s273_pty() {
+    local c="$_A6_DIR/$1" envs args; shift
+    envs=(); args=(-p fixture)
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+    if [ $# -gt 0 ]; then shift; args=("$@"); fi
+    rm -rf "$c/runs"; mkdir -p "$c/ws" "$c/sh" "$c/runs"; : > "$c/events.log"
+    (
+        for _v in $(compgen -e); do
+            case "$_v" in
+                SANDY_*|ANTHROPIC_*|CLAUDE_*|OPENAI_*|GEMINI_*|GOOGLE_*|XAI_*|REFLECTION_*|CODEX_*|OPENCODE_*|GROK_*|MIRROR_*|CMUX_*|TELEGRAM_*|DISCORD_*) unset "$_v" ;;
+            esac
+        done
+        unset GH_TOKEN GITHUB_TOKEN GH_HOST XDG_CONFIG_HOME SSH_AUTH_SOCK
+        cd "$c/ws" && env PATH="$_A6_DIR/bin:$PATH" HOME="$c" SANDY_HOME="$c/sh" \
+            A6_LOG="$c" A6_WS="$c/ws" A6_CWS=/home/sandy/ws A6_OS=Linux SANDY_EGRESS=off SANDY_OFFLINE=1 \
+            ${envs[@]+"${envs[@]}"} python3 "$_S273_PTY" bash "$_A6_SCRIPT" ${args[@]+"${args[@]}"} </dev/null >"$c/out" 2>&1
+    ) || true
+    _A6_RC="$(sed -n 's/^PTYDRIVE_RC=\([0-9][0-9]*\).*/\1/p' "$c/out")"
+    [ -n "$_A6_RC" ] || _A6_RC=lost
+}
+# _s273_run KIND CASE [VAR=value ...]: one launch of a kind.
+#   supp  supervisor on a pty      supn  supervisor, stdin /dev/null
+#   hlp   headless -p on a pty     hln   headless -p, stdin /dev/null
+#   intp  interactive on a pty     intn  interactive, stdin /dev/null
+_s273_run() {
+    local k="$1" c="$2"; shift 2
+    local sup=(SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_A6_DIR/$c/dlog" A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/$c/ws")
+    local pre=()
+    while [ $# -gt 0 ]; do pre+=("$1"); shift; done
+    case "$k" in
+        supp) _s273_pty "$c" ${pre[@]+"${pre[@]}"} "${sup[@]}" ;;
+        supn) _a6_launch "$c" ${pre[@]+"${pre[@]}"} "${sup[@]}" ;;
+        hlp)  _s273_pty "$c" ${pre[@]+"${pre[@]}"} ;;
+        hln)  _a6_launch "$c" ${pre[@]+"${pre[@]}"} ;;
+        intp) _s273_pty "$c" ${pre[@]+"${pre[@]}"} -- ;;
+        intn) _a6_launch "$c" ${pre[@]+"${pre[@]}"} -- ;;
+    esac
+}
+# _s273_bounded SECS CASE ...: _a6_launch bounded by a poll loop (no GNU timeout).
+_s273_kill_tree() {
+    local k
+    for k in $(pgrep -P "$1" 2>/dev/null || true); do _s273_kill_tree "$k"; done
+    kill -9 "$1" 2>/dev/null || true
+}
+_s273_bounded() {
+    local secs="$1" c="$2" p n=0
+    shift 2
+    rm -f "$_A6_DIR/$c.rc"
+    ( _a6_launch "$c" "$@"; printf '%s\n' "$_A6_RC" > "$_A6_DIR/$c.rc" ) &
+    p=$!
+    while kill -0 "$p" 2>/dev/null && [ ! -f "$_A6_DIR/$c.rc" ] && [ "$n" -lt $((secs * 10)) ]; do
+        sleep 0.1; n=$((n + 1))
+    done
+    if [ -f "$_A6_DIR/$c.rc" ]; then
+        wait "$p" 2>/dev/null || true
+        _A6_RC="$(cat "$_A6_DIR/$c.rc")"
+    else
+        _s273_kill_tree "$p"
+        pkill -9 -f -- "$_A6_DIR/$c/" 2>/dev/null || true
+        wait "$p" 2>/dev/null || true
+        _A6_RC="hung-${secs}s"
+    fi
+}
+# _s273_refused CASE LABEL LOGINTEXT [DLOG]: prints what is wrong, nothing when refused.
+_s273_refused() {
+    local c="$1" o="$_A6_DIR/$1/out"
+    [ "${_A6_RC:-}" = 1 ] || echo "rc is ${_A6_RC:-none}, not 1"
+    [ -s "$o" ] || echo "no output: the probe did not run"
+    grep -qF -- "Refusing to start $2:" "$o" 2>/dev/null || echo "no 'Refusing to start $2:'"
+    grep -qF -- "$3" "$o" 2>/dev/null || echo "no '$3'"
+    [ -z "$(_a6_agent_args "$c")" ] || echo "an agent container was run"
+    if [ -n "${4:-}" ]; then [ -e "$4.fatal" ] || echo "no .fatal marker"; fi
+    return 0
+}
+# A --start supervisor launch ends when the stub docker signals its parent on
+# the detached run (A6_TERM_ON_DETACH, as in §260), so its started status is
+# 143; any other launch exits 0.
+_s273_started() {
+    local c="$1" o="$_A6_DIR/$1/out" want="${2:-0}"
+    [ "${_A6_RC:-}" = "$want" ] || echo "rc is ${_A6_RC:-none}, not $want"
+    [ -n "$(_a6_agent_args "$c")" ] || echo "no agent container was run"
+    ! grep -qF -- "Refusing to start" "$o" 2>/dev/null || echo "refused"
+    return 0
+}
+
+# --- codex ---
+_a6_bg c-1a _s273_run supp c-1a SANDY_AGENT=codex
+_a6_bg c-1b _s273_run hlp c-1b SANDY_AGENT=codex
+_a6_bg c-1c _s273_run intn c-1c SANDY_AGENT=codex
+_a6_bg c-1e _s273_run intp c-1e SANDY_AGENT=codex
+_a6_bg c-2a _s273_run supn c-2a SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture
+mkdir -p "$_A6_DIR/c-2b/.codex"; printf '{"tokens":{"h":"HOST"}}' > "$_A6_DIR/c-2b/.codex/auth.json"
+_a6_bg c-2b _s273_run supn c-2b SANDY_AGENT=codex
+mkdir -p "$(_a6_sandbox c-2c)/codex"; printf '{"tokens":{"s":"SBX"}}' > "$(_a6_sandbox c-2c)/codex/auth.json"
+_a6_bg c-2c _s273_run supn c-2c SANDY_AGENT=codex
+mkdir -p "$(_a6_sandbox c-2d)/codex"; printf '{"tokens":{"s":"SBX"}}' > "$(_a6_sandbox c-2d)/codex/auth.json"
+_a6_bg c-2d _s273_run supn c-2d SANDY_AGENT=codex SANDY_CODEX_AUTH=api_key
+_a6_bg c-2e _s273_run supn c-2e SANDY_AGENT=codex SANDY_CODEX_AUTH=oauth OPENAI_API_KEY=sk-fixture
+_a6_bg c-2f _s273_run hlp c-2f SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture
+
+_a6_join c-1a
+check "§273(1a) codex, none, --start supervisor on a pty: refused naming Codex and sandy --login codex, .fatal written, no agent run (mutation: drop the supervisor arm or the helper call; rc ${_A6_RC:-none})" \
+    test -z "$(_s273_refused c-1a Codex "sandy --login codex" "$_A6_DIR/c-1a/dlog")"
+_a6_join c-1b
+check "§273(1b) codex, none, headless -p on a pty: refused (mutation: drop the headless arm; rc ${_A6_RC:-none})" \
+    test -z "$(_s273_refused c-1b Codex "sandy --login codex")"
+_a6_join c-1c
+check "§273(1c) codex, none, interactive with stdin not a terminal: refused (mutation: drop the [ ! -t 0 ] arm; rc ${_A6_RC:-none})" \
+    test -z "$(_s273_refused c-1c Codex "sandy --login codex")"
+_s273_bounded 60 c-1d SANDY_AGENT=codex -- --start --workspace "$_A6_DIR/c-1d/ws"
+check "§273(1d) codex, none, the real --start client: exits 6, prints the refusal and that startup was refused, no agent run (mutation: drop _sandy_daemon_fatal -> hung-60s; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 6 ] && grep -qF "Refusing to start Codex:" "$2/out" && grep -qF "refused before it could become ready" "$2/out"' _ "${_A6_RC:-none}" "$_A6_DIR/c-1d"
+check "§273(1d2) codex, none, the real --start client: no agent run recorded" \
+    test -z "$(_a6_agent_args c-1d)"
+_a6_join c-1e
+check "§273(1e) codex, none, interactive on a pty: still starts, with the attended warning (mutation: the helper always refuses; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && grep -qF "No Codex credentials found" "$2/out"' _ "$(_s273_started c-1e)" "$_A6_DIR/c-1e"
+_a6_join c-2a
+check "§273(2a) codex + OPENAI_API_KEY, --start: starts (rc ${_A6_RC:-none})" test -z "$(_s273_started c-2a 143)"
+_a6_join c-2b
+check "§273(2b) codex + host auth.json, --start: starts and the sandbox auth.json was seeded (rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && [ -s "$2/codex/auth.json" ]' _ "$(_s273_started c-2b 143)" "$(_a6_sandbox c-2b)"
+_a6_join c-2c
+check "§273(2c) codex + sandbox auth.json, --start: starts (rc ${_A6_RC:-none})" test -z "$(_s273_started c-2c 143)"
+_a6_join c-2d
+check "§273(2d) codex api_key mode, no key, but a sandbox login: starts, that login reaches codex (mutation: drop the -s guard; rc ${_A6_RC:-none})" \
+    test -z "$(_s273_started c-2d 143)"
+_a6_join c-2e
+check "§273(2e) codex oauth mode with only OPENAI_API_KEY (withheld, #429): refused (mutation: delete the helper call; rc ${_A6_RC:-none})" \
+    test -z "$(_s273_refused c-2e Codex "sandy --login codex" "$_A6_DIR/c-2e/dlog")"
+_a6_join c-2f
+check "§273(2f) codex + OPENAI_API_KEY, headless -p: starts (rc ${_A6_RC:-none})" test -z "$(_s273_started c-2f)"
+
+# --- grok ---
+_a6_bg g-3a _s273_run supp g-3a SANDY_AGENT=grok
+_a6_bg g-3b _s273_run hlp g-3b SANDY_AGENT=grok
+_a6_bg g-3c _s273_run intn g-3c SANDY_AGENT=grok
+_a6_bg g-3e _s273_run intp g-3e SANDY_AGENT=grok
+_a6_bg g-4a _s273_run supn g-4a SANDY_AGENT=grok XAI_API_KEY=xai-fixture
+mkdir -p "$(_a6_sandbox g-4b)/grok"; printf '{"t":1}' > "$(_a6_sandbox g-4b)/grok/auth.json"
+_a6_bg g-4b _s273_run supn g-4b SANDY_AGENT=grok
+mkdir -p "$(_a6_sandbox g-4c)/grok"; printf '[model.m]\napi_key = "x"\n' > "$(_a6_sandbox g-4c)/grok/config.toml"
+_a6_bg g-4c _s273_run supn g-4c SANDY_AGENT=grok
+mkdir -p "$(_a6_sandbox g-4d)/grok"; printf 'secret' > "$_A6_DIR/g-4d-target"; ln -s "$_A6_DIR/g-4d-target" "$(_a6_sandbox g-4d)/grok/auth.json"
+_a6_bg g-4d _s273_run supn g-4d SANDY_AGENT=grok
+mkdir -p "$(_a6_sandbox g-4e)/grok"; : > "$(_a6_sandbox g-4e)/grok/auth.json"
+_a6_bg g-4e _s273_run supn g-4e SANDY_AGENT=grok
+_a6_join g-3a
+check "§273(3a) grok, none, --start supervisor on a pty: refused naming Grok and grok login, .fatal written (mutation: delete the load_grok_credentials call; rc ${_A6_RC:-none})" \
+    test -z "$(_s273_refused g-3a Grok "grok login" "$_A6_DIR/g-3a/dlog")"
+_a6_join g-3b
+check "§273(3b) grok, none, headless -p on a pty: refused (rc ${_A6_RC:-none})" test -z "$(_s273_refused g-3b Grok "grok login")"
+_a6_join g-3c
+check "§273(3c) grok, none, interactive with stdin not a terminal: refused (rc ${_A6_RC:-none})" test -z "$(_s273_refused g-3c Grok "grok login")"
+_s273_bounded 60 g-3d SANDY_AGENT=grok -- --start --workspace "$_A6_DIR/g-3d/ws"
+check "§273(3d) grok, none, the real --start client: exits 6 with the refusal, no agent run (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 6 ] && grep -qF "Refusing to start Grok:" "$2/out" && grep -qF "refused before it could become ready" "$2/out"' _ "${_A6_RC:-none}" "$_A6_DIR/g-3d"
+check "§273(3d2) grok, none, the real --start client: no agent run recorded" test -z "$(_a6_agent_args g-3d)"
+_a6_join g-3e
+check "§273(3e) grok, none, interactive on a pty: starts with the attended warning (rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && grep -qF "No Grok credential found" "$2/out"' _ "$(_s273_started g-3e)" "$_A6_DIR/g-3e"
+_a6_join g-4a
+check "§273(4a) grok + XAI_API_KEY, --start: starts (rc ${_A6_RC:-none})" test -z "$(_s273_started g-4a 143)"
+_a6_join g-4b
+check "§273(4b) grok + sandbox auth.json, --start: starts (rc ${_A6_RC:-none})" test -z "$(_s273_started g-4b 143)"
+_a6_join g-4c
+check "§273(4c) grok + sandbox config.toml with an api_key line, --start: starts (rc ${_A6_RC:-none})" test -z "$(_s273_started g-4c 143)"
+_a6_join g-4d
+check "§273(4d) grok, sandbox auth.json a symlink to a non-empty file: refused, link and target left as they were (mutation: drop ! -L; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && [ -L "$2/grok/auth.json" ] && [ "$(cat "$3")" = secret ]' _ "$(_s273_refused g-4d Grok "grok login" "$_A6_DIR/g-4d/dlog")" "$(_a6_sandbox g-4d)" "$_A6_DIR/g-4d-target"
+_a6_join g-4e
+check "§273(4e) grok, sandbox auth.json empty: refused (rc ${_A6_RC:-none})" test -z "$(_s273_refused g-4e Grok "grok login")"
+
+# --- combos, opencode, gemini, login ---
+_a6_bg k-5a _s273_run supn k-5a SANDY_AGENT=claude,codex ANTHROPIC_API_KEY=sk-fixture-a6
+_a6_bg k-5b _s273_run supn k-5b SANDY_AGENT=claude,grok ANTHROPIC_API_KEY=sk-fixture-a6
+_a6_bg k-5c _s273_run hlp k-5c SANDY_AGENT=claude,codex ANTHROPIC_API_KEY=sk-fixture-a6
+_a6_bg k-5d _s273_run hlp k-5d SANDY_AGENT=codex,claude ANTHROPIC_API_KEY=sk-fixture-a6
+_a6_bg k-5e _s273_run supn k-5e SANDY_AGENT=claude,codex ANTHROPIC_API_KEY=sk-fixture-a6 OPENAI_API_KEY=sk-fixture
+_a6_bg k-6 _s273_run supn k-6 SANDY_AGENT=opencode
+_a6_bg k-7 _s273_run hlp k-7 SANDY_AGENT=gemini SANDY_GEMINI_AUTH=oauth
+_a6_bg k-8 _s273_run intn k-8 SANDY_AGENT=codex SANDY_LOGIN_AGENT=codex
+_a6_join k-5a
+check "§273(5a) claude,codex, no codex credential, --start: refused naming Codex, no agent run, .fatal (rc ${_A6_RC:-none})" \
+    test -z "$(_s273_refused k-5a Codex "sandy --login codex" "$_A6_DIR/k-5a/dlog")"
+_a6_join k-5b
+check "§273(5b) claude,grok, no grok credential, --start: refused naming Grok (rc ${_A6_RC:-none})" \
+    test -z "$(_s273_refused k-5b Grok "grok login" "$_A6_DIR/k-5b/dlog")"
+_a6_join k-5c
+check "§273(5c) claude,codex headless on a pty, no codex credential: starts, only claude runs (mutation: drop the first-agent condition; rc ${_A6_RC:-none})" \
+    test -z "$(_s273_started k-5c)"
+_a6_join k-5d
+check "§273(5d) codex,claude headless on a pty, no codex credential: refused naming Codex (mutation: drop the headless arm; rc ${_A6_RC:-none})" \
+    test -z "$(_s273_refused k-5d Codex "sandy --login codex")"
+_a6_join k-5e
+check "§273(5e) claude,codex with both credentials, --start: starts (rc ${_A6_RC:-none})" test -z "$(_s273_started k-5e 143)"
+_a6_join k-6
+check "§273(6) opencode with no visible credential, --start: not refused (decision: sandy cannot see its credentials; rc ${_A6_RC:-none})" \
+    test -z "$(_s273_started k-6 143)"
+_a6_join k-7
+check "§273(7) gemini pinned to oauth with no OAuth file, headless on a pty: refused through the helper, keeping its reason (mutation: revert to inline text; rc ${_A6_RC:-none})" \
+    test -z "$(_s273_refused k-7 Gemini "SANDY_GEMINI_AUTH=oauth but no host ~/.gemini/oauth_creds.json")"
+_a6_join k-8
+check "§273(8) a codex login session with no credential, interactive with stdin not a terminal: never refused (mutation: refuse above the SANDY_LOGIN_AGENT return; rc ${_A6_RC:-none})" \
+    test -z "$(_s273_started k-8)"
+_a6_done
+unset -f _s273_pty _s273_run _s273_kill_tree _s273_bounded _s273_refused _s273_started
+unset _S273_PTY
 echo ""
 
 # BEGIN SUMMARY

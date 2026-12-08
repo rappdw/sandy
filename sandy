@@ -568,6 +568,30 @@ _sandy_daemon_fatal() {
     return 0
 }
 
+# _sandy_refuse_no_credential AGENT LABEL REASON (#616)
+#   AGENT  the agent key (codex, grok, gemini), compared with ${SANDY_AGENT%%,*}
+#   LABEL  its display name for the message (Codex, Grok, Gemini)
+#   REASON what is missing and how to fix it; ends in "."
+# Nobody can answer a sign-in screen when one of these holds: the --start
+# supervisor; a headless -p run of AGENT (headless runs only the first agent
+# of a combo); stdin that is not a terminal. Then print one error, write the
+# .fatal marker and exit 1. Otherwise return 0 and the caller warns.
+_sandy_refuse_no_credential() {
+    local _agent="$1" _label="$2" _reason="$3" _unattended=0
+    if [ "${SANDY_DAEMON_SUPERVISOR:-0}" = "1" ]; then
+        _unattended=1
+    elif [ "${_sandy_is_headless:-false}" = "true" ] \
+         && [ "${SANDY_AGENT:-}" != "" ] && [ "${SANDY_AGENT%%,*}" = "$_agent" ]; then
+        _unattended=1
+    elif [ ! -t 0 ]; then
+        _unattended=1
+    fi
+    [ "$_unattended" = "1" ] || return 0
+    echo "[sandy] ERROR: $_reason Refusing to start $_label: it would wait at its sign-in with nobody attached to answer it (a --start session, a headless -p run, or stdin that is not a terminal)." >&2
+    _sandy_daemon_fatal
+    exit 1
+}
+
 # BEGIN bounded exec
 # #548: run CMD with a wall-clock bound. Every host-side `docker exec` probe
 # goes through this. A probe waits on something inside the container that the
@@ -25648,11 +25672,7 @@ load_gemini_credentials() {
     if [ -n "$_missing" ]; then
         # Gemini would open its auth dialog (interactive) or fail (headless)
         # with no credential: refuse where nobody can answer the dialog.
-        if [ "${SANDY_DAEMON_SUPERVISOR:-0}" = "1" ] || [ "${_sandy_is_headless:-false}" = "true" ] || [ ! -t 0 ]; then
-            echo "[sandy] ERROR: SANDY_GEMINI_AUTH=$mode but $_missing. GEMINI_API_KEY is not used in this mode. Refusing rather than starting a Gemini session with no credential that nobody can log in to." >&2
-            _sandy_daemon_fatal
-            exit 1
-        fi
+        _sandy_refuse_no_credential gemini Gemini "SANDY_GEMINI_AUTH=$mode but $_missing. GEMINI_API_KEY is not used in this mode."
         warn "SANDY_GEMINI_AUTH=$mode but $_missing. Gemini has NO credential this launch (GEMINI_API_KEY is not used in this mode); it will ask you to authenticate."
     elif [ -z "$_key" ] && [ -z "$GEMINI_CRED_TMPDIR" ] && [ -z "$GEMINI_ADC_MOUNT" ]; then
         warn "No Gemini credentials found. Set GEMINI_API_KEY, or run 'gcloud auth application-default login' on the host (Vertex AI). A Google-account login ('gemini' on the host) works only for Gemini Code Assist Standard/Enterprise; Google no longer serves personal accounts."
@@ -25771,6 +25791,11 @@ load_codex_credentials() {
             return 0
         fi
     fi
+    # #616: nothing will reach codex (no key materialized, no sandbox login):
+    # its next screen is a sign-in, so refuse where nobody can answer it.
+    if [ ! -s "$SANDBOX_DIR/codex/auth.json" ]; then
+        _sandy_refuse_no_credential codex Codex "no Codex credential: run 'sandy --login codex' on a terminal (it persists in this sandbox), set OPENAI_API_KEY, or run 'codex login' on the host."
+    fi
     warn "No Codex credentials found. Run 'sandy --login codex' (persists in this sandbox), set OPENAI_API_KEY, or run 'codex login' on the host."
 }
 
@@ -25802,6 +25827,29 @@ load_opencode_credentials() {
     fi
     # No warning — env-var-only auth is fully supported and very common
     # (e.g. ANTHROPIC_API_KEY pointing opencode at Claude).
+}
+
+# Grok credential probe (#616). Sandy seeds nothing for Grok; it only decides
+# whether a credential will be visible to grok (xAI order: a per-model api_key
+# or env_key in config.toml, the grok login in auth.json, XAI_API_KEY). A link
+# is never counted. Fails open toward "has a credential".
+load_grok_credentials() {
+    local _g="$SANDBOX_DIR/grok"
+    if [ -n "${XAI_API_KEY:-}" ]; then
+        info "Using XAI_API_KEY for Grok"
+        return 0
+    fi
+    if [ -s "$_g/auth.json" ] && [ ! -L "$_g/auth.json" ]; then
+        info "Using the Grok login saved in this sandbox (~/.grok/auth.json)"
+        return 0
+    fi
+    if [ -f "$_g/config.toml" ] && [ ! -L "$_g/config.toml" ] \
+       && grep -Eq '^[[:space:]]*(api_key|env_key)[[:space:]]*=' "$_g/config.toml"; then
+        info "Using the model key in this sandbox's ~/.grok/config.toml"
+        return 0
+    fi
+    _sandy_refuse_no_credential grok Grok "no Grok credential: set XAI_API_KEY, or launch 'sandy --agent grok' on a terminal and run 'grok login --device-auth' in the session (the login is saved in this sandbox)."
+    warn "No Grok credential found (XAI_API_KEY, a 'grok login' saved in this sandbox, or a model key in its ~/.grok/config.toml). Grok will ask you to sign in: run 'grok login --device-auth' in the session; the login is saved in this sandbox."
 }
 
 # Mirror (#463, decision 3): REFLECTION_API_KEY only, never another
@@ -25855,6 +25903,10 @@ fi
 
 if _sandy_agent_has codex; then
     load_codex_credentials
+fi
+
+if _sandy_agent_has grok; then
+    load_grok_credentials
 fi
 
 if _sandy_agent_has opencode; then
