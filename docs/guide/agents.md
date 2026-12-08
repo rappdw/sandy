@@ -94,6 +94,8 @@ Sandy supports two Codex auth paths, probed automatically unless `SANDY_CODEX_AU
 
 **`sandy --login codex`** logs codex in for this workspace's sandbox. It runs `codex login --device-auth` — the plain `codex login` waits on a `localhost:1455` callback that a browser on the host can never reach — and the credential lands in the sandbox's own `codex/auth.json`, which wins over the host's on every later launch. If a sandy session already runs for the workspace, the login runs inside it; otherwise sandy starts a one-shot launch whose only pane is the login. The session is OAuth by definition, so `OPENAI_API_KEY` is withheld from it. `--workspace PATH` and `--dry-run` (print the route, run nothing) are accepted; it needs a terminal. Other agents already have a route: claude is read from the host at every launch (log in there), `grok login` works inside the session, gemini and opencode authenticate on the host.
 
+With no Codex credential at all, a `--start`, headless or non-terminal launch is refused (exit 1; a `--start` client exits 6) and names `sandy --login codex`; on a terminal it starts with a warning. A `sandy --login codex` session is never refused.
+
 **`SANDY_CODEX_AUTH=oauth` withholds `OPENAI_API_KEY` from the container**, so the account credential is the only Codex credential in the box — except beside opencode (`SANDY_AGENT=codex,opencode`), which reads the key from the environment; there the key still reaches the container and the launch says so.
 
 **Codex resumes where you left off.** An interactive launch runs `codex resume --last` when this sandbox already holds an interactive codex session for the workspace, and a plain `codex` otherwise. `sandy --new` starts fresh, and `sandy --resume` opens codex's own session picker (`codex resume`). Sessions started by `codex exec` (headless `-p`) do not count, and headless runs are never resumed.
@@ -115,6 +117,8 @@ OpenCode (sst/opencode) is a provider-agnostic agent — sandy doesn't bind it t
 | Google | `GEMINI_API_KEY=...` | Shared with Gemini agent if both active |
 | OAuth | `opencode auth login` on host → `~/.local/share/opencode/auth.json` | Mounted read-only into the container |
 
+A launch with no credential sandy can see is not refused, because OpenCode finds credentials in places sandy cannot check (provider keys through `SANDY_EXTRA_ENV`, `opencode.json`, a local LLM, a login saved in the sandbox).
+
 Sandy seeds `~/.config/opencode/opencode.json` from the host's copy on first launch — point it at any provider OpenCode supports, including a local LLM.
 
 **Local LLM passthrough.** Pair OpenCode with `SANDY_LOCAL_LLM_HOST=<ip>:<port>` (e.g. `127.0.0.1:11434` for Ollama, `localhost:8000` for vLLM, etc.) to allow the container to reach a local LLM running on the Docker host. With the egress proxy on (default), the proxy's dedicated forward listener relays `host.docker.internal:<port>` to the real host; with the proxy off (`SANDY_EGRESS=off`, Linux) sandy instead inserts a single narrow `iptables ACCEPT` for that exact `host:port` and maps `host.docker.internal` to the bridge gateway (Linux Docker doesn't auto-resolve it). Either way sandy rejects world-open IPs (`0.0.0.0`) and bare IPs without ports. Edit `~/.config/opencode/opencode.json` to set the provider's `baseURL` to `http://host.docker.internal:<port>/v1`. The rule is removed on session exit. The rest of LAN remains blocked.
@@ -130,8 +134,9 @@ Grok Build is xAI's coding agent. Sandy installs it in the image from `https://x
 | Auth | How | Notes |
 |---|---|---|
 | API key | `XAI_API_KEY=xai-...` in `.sandy/.secrets` or env | Forwarded into the container; the primary path |
-| OAuth | `grok login` inside the container | Session persists in the `~/.grok` sandbox mount across launches |
+| OAuth | `grok login --device-auth` inside the container (no browser opens there) | Session persists in the `~/.grok` sandbox mount across launches |
 
+- With no credential (no `XAI_API_KEY`, no saved login, no model key in the sandbox's `~/.grok/config.toml`), a `--start`, headless or non-terminal launch is refused with exit 1 (`--start` clients exit 6) rather than starting a session parked on Grok's sign-in; on a terminal it starts with a warning.
 - Model: `GROK_MODEL=<model>` passes `-m <model>`. Unset, sandy passes no `-m` and grok uses its own default. Probe override: `SANDY_GROK_AUTH=auto|api_key|oauth`.
 - Headless mode (`-p` / `--print` / `--prompt "..."`) runs `grok --no-auto-update -p "<prompt>"` (grok can't self-update against the read-only rootfs). `--continue` / `-c` is dropped.
 - Not supported with `grok` in v0: `--remote`, `SANDY_SKILL_PACKS`, synthkit slash-commands, channels beyond the host-side Telegram relay. Auto-update detection isn't wired (no version API) — `sandy --rebuild` re-fetches the latest grok.
