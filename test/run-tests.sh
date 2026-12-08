@@ -36855,6 +36855,138 @@ unset -f _s268_ran _s268_refused _s268_allowed _s268_kill_tree _s268_bounded _s2
 unset _C _S268_G _S268_GSH _S268_EVIL _S268_K _S268_OLD _S268_KEEP _S268_W _S268_H8 _S268_SB _S268_R _S268_RENV _S268_RW
 echo ""
 
+section "§270: --prune-orphans --dry-run lists the orphaned sandy_* networks it would reap and removes none; any other argument exits 1 naming it, before any docker call; --help and cli_flags name --dry-run (#614)"
+_fx_schema
+_S270_ROOT="$(cd "$(mktemp -d)" && pwd -P)"
+_S270_BIN="$_S270_ROOT/bin"; _S270_HOME="$_S270_ROOT/home"
+_S270_LOG="$_S270_ROOT/log"; _S270_RM="$_S270_ROOT/rm"
+mkdir -p "$_S270_BIN" "$_S270_HOME"
+cat > "$_S270_BIN/docker" <<'DOCKERSHIM'
+#!/usr/bin/env bash
+echo "docker $*" >> "$_S270_LOG"
+case "$1" in
+    ps) exit "${_S270_PS_RC:-0}" ;;
+    network)
+        case "$2" in
+            ls)
+                if [ -n "${_S270_NO_ORPHANS:-}" ]; then
+                    printf '%s\n' "sandy_egress_${_S270_LIVE_PID}" "sandy_sidecar_2147483647"
+                else
+                    printf '%s\n' "sandy_net_2147483646" "sandy_egress_2147483645" \
+                        "sandy_egress_${_S270_LIVE_PID}" "sandy_sidecar_2147483647"
+                fi | { [ -s "$_S270_RM" ] && grep -vxFf "$_S270_RM" || cat; }
+                ;;
+            inspect)
+                for _n in "$@"; do
+                    case "$_n" in
+                        sandy_sidecar_*) echo "$_n|livecontainer" ;;
+                        sandy_*) echo "$_n|" ;;
+                    esac
+                done
+                ;;
+            rm) echo "$3" >> "$_S270_RM" ;;
+        esac
+        ;;
+esac
+exit 0
+DOCKERSHIM
+chmod +x "$_S270_BIN/docker"
+export _S270_LOG _S270_RM
+_S270_LIVE_PID=$$; export _S270_LIVE_PID
+# _s270_run <case> args... : rc, stdout, stderr and the docker log per case.
+_s270_run() {
+    local c="$1"; shift
+    : > "$_S270_LOG"; : > "$_S270_RM"
+    env -u _SANDY_APPROVE_PASS -u SANDY_VERBOSE PATH="$_S270_BIN:$PATH" SANDY_HOME="$_S270_HOME" \
+        bash "$SCRIPT" "$@" </dev/null >"$_S270_ROOT/$c.out" 2>"$_S270_ROOT/$c.err" && echo 0 >"$_S270_ROOT/$c.rc" || echo $? >"$_S270_ROOT/$c.rc"
+    cp "$_S270_LOG" "$_S270_ROOT/$c.log"; cp "$_S270_RM" "$_S270_ROOT/$c.rmlog"
+}
+# Every logged docker call that is not a read-only one.
+_s270_mutating() {
+    awk 'index($0,"docker ps")==1{next} index($0,"docker network ls")==1{next} index($0,"docker network inspect")==1{next} {print}' "$1"
+}
+_s270_rc() { cat "$_S270_ROOT/$1.rc"; }
+
+# A1
+_s270_run dry --prune-orphans --dry-run
+check "§270(1a) --prune-orphans --dry-run exits 0" test "$(_s270_rc dry)" = 0
+check "§270(1b) the lister ran: docker log has network ls and an inspect naming both dead-PID candidates" \
+    bash -c 'grep -qF "docker network ls" "$1" && grep -F "docker network inspect" "$1" | grep -F sandy_net_2147483646 | grep -qF sandy_egress_2147483645' _ "$_S270_ROOT/dry.log"
+check "§270(1c) no docker call besides ps / network ls / network inspect was made, and nothing was removed" \
+    bash -c 'test -s "$1" && test -z "$(awk '"'"'index($0,"docker ps")==1{next} index($0,"docker network ls")==1{next} index($0,"docker network inspect")==1{next} {print}'"'"' "$1")" && test ! -s "$2"' _ "$_S270_ROOT/dry.log" "$_S270_ROOT/dry.rmlog"
+check "§270(1d) stdout lists exactly the two orphans as '  - <name>' lines under the Would reap 2 header" \
+    bash -c 'grep -qF "Would reap 2 orphaned sandy network(s):" "$1" && grep -qxF "  - sandy_net_2147483646" "$1" && grep -qxF "  - sandy_egress_2147483645" "$1" && test "$(grep -c "^  - " "$1")" = 2' _ "$_S270_ROOT/dry.out"
+check "§270(1e) stdout lists neither the live-PID network nor the container-attached one" \
+    bash -c '! grep -qF "sandy_egress_$2" "$1" && ! grep -qF sandy_sidecar_ "$1"' _ "$_S270_ROOT/dry.out" "$$"
+check "§270(1f) stdout says --dry-run: no networks removed. and has no Reaped line" \
+    bash -c 'grep -qF -- "--dry-run: no networks removed." "$1" && ! grep -qF Reaped "$1"' _ "$_S270_ROOT/dry.out"
+_s270_run dry2 --prune-orphans --dry-run --dry-run
+check "§270(1g) a second --dry-run run (flag repeated) lists the same two networks" \
+    bash -c 'test "$(cat "$1")" = 0 && grep -qF "Would reap 2 orphaned" "$2"' _ "$_S270_ROOT/dry2.rc" "$_S270_ROOT/dry2.out"
+
+# A2
+_s270_run real --prune-orphans
+check "§270(2a) --prune-orphans exits 0 and prints Reaped 2 orphaned sandy network(s)." \
+    bash -c 'test "$(cat "$1")" = 0 && grep -qxF "Reaped 2 orphaned sandy network(s)." "$2"' _ "$_S270_ROOT/real.rc" "$_S270_ROOT/real.out"
+check "§270(2b) network rm ran for exactly the two orphans, once each, and for nothing else" \
+    test "$(sort "$_S270_ROOT/real.rmlog" | tr '\n' ' ')" = "sandy_egress_2147483645 sandy_net_2147483646 "
+
+# A3
+_s270_bad() { # <case> <named arg> args...
+    local c="$1" named="$2"; shift 2
+    _s270_run "$c" --prune-orphans "$@"
+    echo "$named" > "$_S270_ROOT/$c.named"
+}
+_s270_bad b1 --bogus --bogus
+_s270_bad b2 --bogus --dry-run --bogus
+_s270_bad b3 --bogus --bogus --dry-run
+_s270_bad b4 --yes --yes
+_s270_bad b5 --workspace --workspace /tmp
+_s270_bad b6 now now
+_S270_BADS="b1 b2 b3 b4 b5 b6"
+check "§270(3a) each unknown-argument case exits 1" \
+    bash -c 'for c in $2; do test "$(cat "$1/$c.rc")" = 1 || { echo "$c: rc $(cat "$1/$c.rc")"; exit 1; }; done' _ "$_S270_ROOT" "$_S270_BADS"
+check "§270(3b) each prints '--prune-orphans: unrecognized argument: <arg>' on stderr" \
+    bash -c 'for c in $2; do grep -qF -- "--prune-orphans: unrecognized argument: $(cat "$1/$c.named")" "$1/$c.err" || { echo "$c"; exit 1; }; done' _ "$_S270_ROOT" "$_S270_BADS"
+check "§270(3c) each made no docker call at all and removed nothing" \
+    bash -c 'for c in $2; do test ! -s "$1/$c.log" && test ! -s "$1/$c.rmlog" || { echo "$c"; exit 1; }; done' _ "$_S270_ROOT" "$_S270_BADS"
+check "§270(3d) each printed nothing on stdout" \
+    bash -c 'for c in $2; do test ! -s "$1/$c.out" || { echo "$c"; exit 1; }; done' _ "$_S270_ROOT" "$_S270_BADS"
+
+# A4
+_S270_HELP="$(bash "$SCRIPT" --help 2>&1 </dev/null || true)"
+_S270_HSLICE="$(printf '%s\n' "$_S270_HELP" | awk 'f&&(/^  -/||/^$/){exit} index($0,"  --prune-orphans")==1{f=1} f{print}')"
+check "§270(4a) the --help entry for --prune-orphans is found and names --dry-run" \
+    bash -c 'test -n "$1" && printf "%s" "$1" | grep -qF -- --dry-run' _ "$_S270_HSLICE"
+_S270_DESC="$(python3 -I - "$_SCHEMA_CACHE" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for f in d["cli_flags"]:
+    if f.get("name") == "--prune-orphans":
+        print(f.get("description", ""))
+PY
+)"
+check "§270(4b) the cli_flags entry named --prune-orphans has a description naming --dry-run" \
+    bash -c 'test -n "$1" && printf "%s" "$1" | grep -qF -- --dry-run' _ "$_S270_DESC"
+check "§270(4c) neither text offers --yes for --prune-orphans" \
+    bash -c '! printf "%s%s" "$1" "$2" | grep -qF -- --yes' _ "$_S270_HSLICE" "$_S270_DESC"
+
+# A5
+_S270_PS_RC=1 _s270_run unreach --prune-orphans --dry-run
+check "§270(5) --dry-run with docker ps failing exits 1, names the daemon requirement on stderr, log holds only docker ps" \
+    bash -c 'test "$(cat "$1/unreach.rc")" = 1 && grep -qF "requires a reachable Docker daemon" "$1/unreach.err" && test "$(cat "$1/unreach.log")" = "docker ps"' _ "$_S270_ROOT"
+
+# A6
+_S270_NO_ORPHANS=1 _s270_run none --prune-orphans --dry-run
+check "§270(6) --dry-run with no orphans prints No orphaned sandy networks found., exits 0, makes no mutating call" \
+    bash -c 'test "$(cat "$1/none.rc")" = 0 && grep -qxF "No orphaned sandy networks found." "$1/none.out" && test -s "$1/none.log"' _ "$_S270_ROOT"
+check "§270(6b) ...and no mutating docker call" test -z "$(_s270_mutating "$_S270_ROOT/none.log")"
+
+rm -rf "$_S270_ROOT"
+unset -f _s270_run _s270_mutating _s270_rc _s270_bad
+unset _S270_ROOT _S270_BIN _S270_HOME _S270_LOG _S270_RM _S270_LIVE_PID _S270_BADS _S270_HELP _S270_HSLICE _S270_DESC _S270_PS_RC _S270_NO_ORPHANS
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary
