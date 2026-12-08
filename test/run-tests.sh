@@ -36987,6 +36987,141 @@ unset -f _s270_run _s270_mutating _s270_rc _s270_bad
 unset _S270_ROOT _S270_BIN _S270_HOME _S270_LOG _S270_RM _S270_LIVE_PID _S270_BADS _S270_HELP _S270_HSLICE _S270_DESC _S270_PS_RC _S270_NO_ORPHANS
 echo ""
 
+section "§271: files sandy generates get explicit modes whatever the umask: both session-marker copies are 0644 (a failed chmod refuses the launch; a failed per-launch copy falls back to the 0644 host copy, loudly), every agent Dockerfile sets 0755 scripts and a 0644 tmux.conf, and /etc/passwd, /etc/group and /etc/claude-code are world-readable (#512, #528)"
+_fx_a6
+_S271_STUBS="$(cd "$(mktemp -d)" && pwd -P)"
+_S271_RCHMOD="$(command -v chmod)"; _S271_RID="$(command -v id)"
+cat > "$_S271_STUBS/chmod" <<STUB
+#!/bin/sh
+for a in "\$@"; do last="\$a"; done
+case "\${S271_CHMOD_FAIL:-}:\$last" in
+    host:*/sandy-session.json.sandy-tmp.*|mount:*/launch/*/sandy-session.json)
+        echo "chmod: changing permissions of '\$last': Operation not permitted" >&2; exit 1 ;;
+esac
+exec $_S271_RCHMOD "\$@"
+STUB
+cat > "$_S271_STUBS/id" <<STUB
+#!/bin/sh
+case "\$1" in
+    -u) echo 501 ;;
+    -g) echo 20 ;;
+    *) exec $_S271_RID "\$@" ;;
+esac
+STUB
+chmod +x "$_S271_STUBS/chmod" "$_S271_STUBS/id"
+_s271_launch() { local m="$1"; shift; umask "$m"; _a6_launch "$@"; }
+_s271_mode() { ls -ld "$1" 2>/dev/null | cut -c1-10; }
+# The source of the -v value ending :<dest>[:ro] in the case's agent argv.
+_s271_src() {   # $1 = CASE  $2 = suffix, e.g. :/etc/sandy-session.json:ro
+    local f; f="$(_a6_agent_args "$1")"
+    [ -n "$f" ] || return 0
+    awk -v s="$2" '{n=length($0)-length(s)} n>0 && substr($0,n+1)==s {print substr($0,1,n); exit}' "$f"
+}
+_S271_PATH="$_S271_STUBS:$_A6_DIR/bin:$PATH"
+_s271_pwpre() {
+    mkdir -p "$_A6_DIR/pwold/sh"
+    printf 'sandy:x:501:20::/home/sandy:/bin/bash\n' > "$_A6_DIR/pwold/sh/passwd"
+    printf 'sandy:x:20:\n' > "$_A6_DIR/pwold/sh/group"
+    chmod 0600 "$_A6_DIR/pwold/sh/passwd" "$_A6_DIR/pwold/sh/group"
+}
+mkdir -p "$(_a6_sandbox seed)"
+printf '{}\n' > "$(_a6_sandbox seed)/sandy-session.json"; chmod 0666 "$(_a6_sandbox seed)/sandy-session.json"
+_s271_pwpre
+_a6_bg u002 _s271_launch 002 u002
+_a6_bg u077 _s271_launch 077 u077
+_a6_bg seed _s271_launch 000 seed
+_a6_bg fh _s271_launch 002 fh "PATH=$_S271_PATH" S271_CHMOD_FAIL=host "SANDY_DAEMON_LOG=$_A6_DIR/fh/d.log"
+_a6_bg fm _s271_launch 002 fm "PATH=$_S271_PATH" S271_CHMOD_FAIL=mount
+_a6_bg pw _s271_launch 077 pw "PATH=$_S271_PATH"
+_a6_bg pwold _s271_launch 077 pwold "PATH=$_S271_PATH"
+
+_s271_marker_case() {   # $1 = CASE: rc 0, both copies 0644 and equal, :ro mount of the launch copy
+    local c="$1" sb m
+    sb="$(_a6_sandbox "$c")"; m="$(_s271_src "$c" :/etc/sandy-session.json:ro)"
+    [ "$_A6_RC" = 0 ] && [ "$(_s271_mode "$sb/sandy-session.json")" = "-rw-r--r--" ] \
+        && [ -n "$m" ] && case "$m" in "$sb/launch/"*) true ;; *) false ;; esac \
+        && [ "$(_s271_mode "$m")" = "-rw-r--r--" ] && cmp -s "$m" "$sb/sandy-session.json"
+}
+_a6_join u002
+check "§271(0a) u002 recorded an agent run and has output" test -n "$(_a6_agent_args u002)" -a -f "$_A6_DIR/u002/out"
+check "§271(1) umask 002: host copy and per-launch copy are -rw-r--r--, equal, mounted :ro from launch/" _s271_marker_case u002
+_a6_join u077
+check "§271(0b) u077 recorded an agent run" test -n "$(_a6_agent_args u077)"
+check "§271(2) umask 077: host copy and per-launch copy are -rw-r--r--, equal, mounted :ro from launch/" _s271_marker_case u077
+_S271_CP="$(_s271_src u077 :/etc/claude-code:ro)"
+check "§271(8) the /etc/claude-code mount source is drwxr-xr-x and its managed-settings.json -rw-r--r-- (umask 077)" \
+    bash -c 'test -n "$1" && test "$(ls -ld "$1" | cut -c1-10)" = drwxr-xr-x && test "$(ls -ld "$1/managed-settings.json" | cut -c1-10)" = -rw-r--r--' _ "$_S271_CP"
+_a6_join seed
+check "§271(0c) seed recorded an agent run" test -n "$(_a6_agent_args seed)"
+check "§271(3a) a loose pre-existing host marker (0666, umask 000) is replaced by a 0644 one and the per-launch copy is 0644" _s271_marker_case seed
+check "§271(3b) ...and it holds the new nonce" grep -q '"session_nonce"' "$(_a6_sandbox seed)/sandy-session.json"
+
+_a6_join fh
+_S271_FHSB="$(_a6_sandbox fh)"
+check "§271(4a) a failing host-side chmod refuses the launch: rc 1, no agent run" \
+    bash -c 'test "$1" = 1 && test -z "$2"' _ "$_A6_RC" "$(_a6_agent_args fh)"
+check "§271(4b) ...naming the file, chmod's reason, and that nothing started" \
+    bash -c 'grep -qF "Could not set mode 0644 on the session marker" "$1" && grep -qF "Operation not permitted" "$1" && grep -qF "Nothing was started." "$1"' _ "$_A6_DIR/fh/out"
+check "§271(4c) ...and writes the .fatal marker a --start client turns into exit 6" test -e "$_A6_DIR/fh/d.log.fatal"
+check "§271(4d) ...leaving no temp, no host marker and no per-launch copy behind" \
+    bash -c 'sb="$1"; test -z "$(ls "$sb"/sandy-session.json* 2>/dev/null || true)" && test -z "$(ls "$sb"/launch/*/sandy-session.json 2>/dev/null || true)"' _ "$_S271_FHSB"
+
+_a6_join fm
+_S271_FMSB="$(_a6_sandbox fm)"
+check "§271(5a) a failing per-launch chmod falls back: rc 0, agent run present, mount source is the 0644 host copy" \
+    bash -c 'test "$1" = 0 && test -n "$2" && test "$3" = "$4/sandy-session.json" && test "$(ls -ld "$3" | cut -c1-10)" = -rw-r--r--' _ "$_A6_RC" "$(_a6_agent_args fm)" "$(_s271_src fm :/etc/sandy-session.json:ro)" "$_S271_FMSB"
+check "§271(5b) ...with a warning, and no half-made per-launch copy left" \
+    bash -c 'grep -qF "Could not prepare this launch'"'"'s own copy of the session marker" "$1" && test -z "$(ls "$2"/launch/*/sandy-session.json 2>/dev/null || true)"' _ "$_A6_DIR/fm/out" "$_S271_FMSB"
+
+# Every agent Dockerfile, generated under umask 077 by the real generators.
+_S271_GEN="$(cd "$(mktemp -d)" && pwd -P)"
+_S271_NAMES="$(grep -o 'DOCKERFILE_PATH="\$SANDY_HOME/[A-Za-z.]*"' "$SANDY_SCRIPT" | sed 's/.*SANDY_HOME\///; s/"$//' | sort -u)"
+check "§271(6a) the Dockerfile map names at least 7 files and includes Dockerfile.full" \
+    bash -c 'test "$(printf "%s\n" "$1" | wc -l | tr -d " ")" -ge 7 && printf "%s\n" "$1" | grep -qx Dockerfile.full' _ "$_S271_NAMES"
+awk '/^generate_dockerfile[a-z_]*[(][)] [{]$/,/^}$/' "$SANDY_SCRIPT" > "$_S271_GEN/gen.sh"
+mkdir -p "$_S271_GEN/h"
+env -i PATH="$PATH" bash -c 'eval "$(cat "$1")"; umask 077; SANDY_HOME="$2"; BASE_IMAGE_NAME=sandy-base
+    for f in $(declare -F | awk "{print \$3}" | grep "^generate_dockerfile"); do
+        case "$f" in generate_dockerfile_base|generate_dockerfile_proxy) continue ;; esac
+        "$f"
+    done' _ "$_S271_GEN/gen.sh" "$_S271_GEN/h" >/dev/null 2>&1 || true
+check "§271(6b) every mapped Dockerfile was generated and holds the three COPY lines" \
+    bash -c 'for n in $2; do f="$1/$n.new"; for l in "COPY tmux.conf /etc/tmux.conf" "COPY entrypoint.sh /usr/local/bin/entrypoint.sh" "COPY user-setup.sh /usr/local/bin/user-setup.sh"; do grep -qxF "$l" "$f" || { echo "$n: $l"; exit 1; }; done; done' _ "$_S271_GEN/h" "$_S271_NAMES"
+# Execute the RUN lines after the COPY block on files made under umask 077.
+_s271_exec() {   # $1 = Dockerfile name -> prints "<bin modes> <tmux mode>"
+    local n="$1" r runs
+    r="$(cd "$(mktemp -d)" && pwd -P)"
+    mkdir -p "$r/usr/local/bin" "$r/etc"
+    ( umask 077
+      printf 'x\n' > "$r/usr/local/bin/entrypoint.sh"; printf 'x\n' > "$r/usr/local/bin/user-setup.sh"; printf 'x\n' > "$r/etc/tmux.conf" )
+    [ "$(_s271_mode "$r/etc/tmux.conf")" = "-rw-------" ] || { echo "precondition"; rm -rf "$r"; return 0; }
+    runs="$(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' "$_S271_GEN/h/$n.new" \
+        | awk 'f && /^RUN / && (index($0,"entrypoint.sh") || index($0,"user-setup.sh") || index($0,"tmux.conf")) {sub(/^RUN /,""); print} index($0,"COPY user-setup.sh")==1 {f=1}' \
+        | sed -e "s|/usr/local/bin/|$r/usr/local/bin/|g" -e "s|/etc/tmux.conf|$r/etc/tmux.conf|g")"
+    if [ -z "$runs" ]; then echo "no-run"; rm -rf "$r"; return 0; fi
+    printf '%s\n' "$runs" | while IFS= read -r l; do sh -ec "$l" || true; done
+    echo "$(_s271_mode "$r/usr/local/bin/entrypoint.sh") $(_s271_mode "$r/usr/local/bin/user-setup.sh") $(_s271_mode "$r/etc/tmux.conf")"
+    rm -rf "$r"
+}
+for _n in $_S271_NAMES; do
+    check "§271(6c) executing $_n's RUN lines on 077-made files leaves scripts -rwxr-xr-x and tmux.conf -rw-r--r--" \
+        test "$(_s271_exec "$_n")" = "-rwxr-xr-x -rwxr-xr-x -rw-r--r--"
+done
+
+_a6_join pw
+_S271_PSH="$_A6_DIR/pw/sh"
+check "§271(7a) pw: passwd and group are -rw-r--r-- and both mounted :ro" \
+    bash -c 'test "$(ls -ld "$1/passwd" | cut -c1-10)" = -rw-r--r-- && test "$(ls -ld "$1/group" | cut -c1-10)" = -rw-r--r-- && test "$2" = "$1/passwd" && test "$3" = "$1/group"' _ "$_S271_PSH" "$(_s271_src pw :/etc/passwd:ro)" "$(_s271_src pw :/etc/group:ro)"
+_a6_join pwold
+_S271_POSH="$_A6_DIR/pwold/sh"
+check "§271(7b) pwold: pre-existing 0600 passwd and group become -rw-r--r--, passwd content untouched" \
+    bash -c 'test "$(cat "$1/passwd")" = "sandy:x:501:20::/home/sandy:/bin/bash" && test "$(ls -ld "$1/passwd" | cut -c1-10)" = -rw-r--r-- && test "$(ls -ld "$1/group" | cut -c1-10)" = -rw-r--r--' _ "$_S271_POSH"
+_a6_done
+rm -rf "$_S271_STUBS" "$_S271_GEN"
+unset -f _s271_launch _s271_mode _s271_src _s271_pwpre _s271_marker_case _s271_exec
+unset _S271_STUBS _S271_RCHMOD _S271_RID _S271_PATH _S271_CP _S271_FHSB _S271_FMSB _S271_GEN _S271_NAMES _S271_PSH _S271_POSH _c _n
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary

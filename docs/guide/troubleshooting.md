@@ -148,3 +148,19 @@ when `HOME` is empty or points elsewhere. `--rsync` and `--rsync-from` refuse su
 home directory, the refusal names it. Remove it with
 `sandy --remove-sandbox --workspace ~`. `--print-state`, `--reset-sandbox`,
 `--unlock`, `--ack-report`, `--stop` and `--attach` still work for it.
+
+## "Could not set mode 0644 on the session marker"
+
+**Symptom.** A launch stops at once with `Could not set mode 0644 on the session marker <path>: <reason>` and `Nothing was started.`; under `--start` the client exits 6.
+
+**Cause.** Sandy gives the session marker (`/etc/sandy-session.json` in the container) an explicit mode of `0644`, whatever your umask, and will not start with a marker it cannot make safe. The `<reason>` is chmod's own message, usually a filesystem that does not support chmod, or a sandbox directory your user does not own.
+
+**Fix.** Check that the filesystem holding `~/.sandy` supports chmod and that you own `~/.sandy/sandboxes/<name>`. Then launch again.
+
+## user-setup.sh: Permission denied (daemon crash-loops, exit 7)
+
+**Symptom.** A container exits at once with `user-setup.sh: Permission denied`, and a `--start` session reports it is crash-looping (exit 7).
+
+**Cause.** The image was built by an older sandy under a restrictive umask (for example `umask 077`). The build-context files then had mode `0600`, and `COPY` keeps the mode, so a non-root user could not read or run `user-setup.sh`. Sandy now sets absolute modes in every agent Dockerfile (#528).
+
+**Fix.** The first launch after upgrading rebuilds the image once, because the Dockerfile text changed. To do it now, run `sandy --rebuild`.

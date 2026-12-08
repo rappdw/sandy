@@ -14106,7 +14106,8 @@ RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --p
 COPY tmux.conf /etc/tmux.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY user-setup.sh /usr/local/bin/user-setup.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh
+# #528: absolute modes, whatever umask the build context files were written under
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 DOCKERFILE
@@ -14146,7 +14147,8 @@ RUN curl -fsSL https://github.com/google/osv-scanner/releases/latest/download/os
 COPY tmux.conf /etc/tmux.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY user-setup.sh /usr/local/bin/user-setup.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh
+# #528: absolute modes, whatever umask the build context files were written under
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 DOCKERFILE
@@ -14181,7 +14183,8 @@ RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --p
 COPY tmux.conf /etc/tmux.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY user-setup.sh /usr/local/bin/user-setup.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh
+# #528: absolute modes, whatever umask the build context files were written under
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 DOCKERFILE
@@ -14226,7 +14229,8 @@ RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --p
 COPY tmux.conf /etc/tmux.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY user-setup.sh /usr/local/bin/user-setup.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh
+# #528: absolute modes, whatever umask the build context files were written under
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 DOCKERFILE
@@ -14266,7 +14270,8 @@ RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --p
 COPY tmux.conf /etc/tmux.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY user-setup.sh /usr/local/bin/user-setup.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh
+# #528: absolute modes, whatever umask the build context files were written under
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 DOCKERFILE
@@ -14301,7 +14306,8 @@ RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --p
 COPY tmux.conf /etc/tmux.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY user-setup.sh /usr/local/bin/user-setup.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh
+# #528: absolute modes, whatever umask the build context files were written under
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 DOCKERFILE
@@ -14369,7 +14375,8 @@ RUN curl -fsSL https://github.com/google/osv-scanner/releases/latest/download/os
 COPY tmux.conf /etc/tmux.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY user-setup.sh /usr/local/bin/user-setup.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh
+# #528: absolute modes, whatever umask the build context files were written under
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 DOCKERFILE
@@ -27907,6 +27914,15 @@ printf '{\n  "schema": 1,\n  "sandy_version": "%s",\n  "egress_mode": "%s",\n  "
 # final path is derived, so a caller that set the variable to a plain path
 # (the test suite does) simply wrote it directly.
 _sandy_session_final="${_sandy_session_file%.sandy-tmp.*}"
+# #512: an explicit mode, whatever the caller's umask, set before the rename so
+# the published marker is never group- or world-writable, not even briefly.
+if ! _sandy_session_chmod_err="$(chmod 0644 "$_sandy_session_file" 2>&1)"; then
+    error "Could not set mode 0644 on the session marker $_sandy_session_file: ${_sandy_session_chmod_err:-chmod failed}"
+    error "It is mounted at /etc/sandy-session.json, and tools that check it refuse a marker that is group- or world-writable, so sandy will not start with it. Nothing was started."
+    [ "$_sandy_session_final" = "$_sandy_session_file" ] || rm -f "$_sandy_session_file"
+    _sandy_daemon_fatal
+    exit 1
+fi
 if [ "$_sandy_session_final" != "$_sandy_session_file" ]; then
     mv -f "$_sandy_session_file" "$_sandy_session_final"
     _sandy_session_file="$_sandy_session_final"
@@ -27916,7 +27932,10 @@ fi
 # (#400). $SANDBOX_DIR/sandy-session.json stays the host-side copy that
 # --print-state and host tools read.
 _sandy_session_mount="$(_sandy_launch_dir)/sandy-session.json"
-if ! { mkdir -p "$(_sandy_launch_dir)" && cp "$_sandy_session_file" "$_sandy_session_mount"; } 2>/dev/null; then
+if ! { mkdir -p "$(_sandy_launch_dir)" && cp "$_sandy_session_file" "$_sandy_session_mount" \
+        && chmod 0644 "$_sandy_session_mount"; } 2>/dev/null; then
+    rm -f "$_sandy_session_mount" 2>/dev/null || true
+    warn "Could not prepare this launch's own copy of the session marker; mounting $_sandy_session_file (mode 0644) at /etc/sandy-session.json instead."
     _sandy_session_mount="$_sandy_session_file"
 fi
 RUN_FLAGS+=(-v "$_sandy_session_mount":/etc/sandy-session.json:ro)
@@ -27974,6 +27993,7 @@ fi
 if [ "$_sandy_policy_skip" = true ] || [ "$_sandy_policy_act" = true ]; then
     _sandy_policy_dir="$(_sandy_launch_dir)/claude-policy"
     mkdir -p "$_sandy_policy_dir"
+    chmod 0755 "$_sandy_policy_dir"
     {
         printf '{\n'
         [ "$_sandy_policy_skip" = true ] && printf '  "skipAutoPermissionPrompt": true%s\n' "$([ "$_sandy_policy_act" = true ] && printf ',')"
@@ -28089,6 +28109,9 @@ if [ "$HOST_UID" != "1001" ] || [ "$HOST_GID" != "1001" ]; then
         docker run --rm --entrypoint cat "$IMAGE_NAME" /etc/group \
             | sed "s/^sandy:x:1001:/sandy:x:${HOST_GID}:/" > "$SANDY_GROUP"
     fi
+    # An explicit mode on every launch, whatever the umask that wrote them.
+    chmod 0644 "$SANDY_PASSWD" "$SANDY_GROUP" 2>/dev/null \
+        || warn "Could not set mode 0644 on $SANDY_PASSWD and group; tools in the container may not resolve the sandy user."
     RUN_FLAGS+=(-v "$SANDY_PASSWD:/etc/passwd:ro")
     RUN_FLAGS+=(-v "$SANDY_GROUP:/etc/group:ro")
 fi

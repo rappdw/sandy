@@ -1735,6 +1735,8 @@ Line counts are indicative, refreshed at release cuts — not maintained per-com
 
 Sandy generates all build and runtime files as heredocs embedded in the script. Each function writes one or more files to `$SANDY_HOME/`. Variable expansion is noted for each template.
 
+**Modes.** What a generated file's mode is must not depend on the caller's umask. Every agent Dockerfile (A.2, A.2b and the other per-agent files, `Dockerfile.full` included) ends its COPY block with `RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf` (#528), because the build context files take the umask's mode and `COPY` preserves it (under `umask 077` an image would otherwise hold root-owned `0711` scripts a non-root user cannot read, and `user-setup.sh: Permission denied` crash-loops the container). The Dockerfile text changes, so every host rebuilds each agent image once on its next launch. The session marker, `passwd`/`group` and the `claude-policy/` directory have explicit modes too (C.9, E.15, C.2).
+
 ### A.1 Dockerfile.base (Phase 1)
 
 **Generator**: `generate_dockerfile_base()` — quoted heredoc (`<<'DOCKERFILE_BASE'`), no variable expansion.
@@ -1901,7 +1903,7 @@ RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
 COPY tmux.conf /etc/tmux.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY user-setup.sh /usr/local/bin/user-setup.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
 
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
@@ -1936,7 +1938,7 @@ RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --p
 COPY tmux.conf /etc/tmux.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY user-setup.sh /usr/local/bin/user-setup.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 ```
@@ -2424,7 +2426,7 @@ The usage helper never exits non-zero and never prints a secret; with no usage, 
 
 **Session activity record (`SANDY_CLAUDE_ACTIVITY`, default `1`, 2.9.0).** Each Claude Code session's turn state is recorded to `~/.claude/activity/` in the sandbox (on the host, `<sandboxes[].path>/claude/activity/`, beside `rate-limits/`), so a reader can see which sessions are working without asking them. It costs no tokens and changes no prompt: the hook prints nothing.
 
-- **Registration**: the launch writes the policy settings file `/etc/claude-code/managed-settings.json` (Claude Code's hardcoded Linux policy path), fresh under `$SANDBOX_DIR/launch/<id>/claude-policy/` and mounted `:ro`. It holds `skipAutoPermissionPrompt: true` when `SANDY_SKIP_PERMISSIONS=true`, and, with this key on, a `hooks` entry for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `StopFailure`, `SubagentStart`, `SubagentStop` and `SessionEnd`, each matching `*` and running `/usr/local/bin/sandy-claude-activity 2>/dev/null; exit 0` with a 5 s timeout. Claude Code runs the hooks of every settings source, so the user's own hooks are untouched, and the agent cannot unregister these. The command exits 0 even with the helper missing, so it can never block a tool. With neither part needed (or no claude in the launch) no file is written and nothing is mounted. `SANDY_CLAUDE_ACTIVITY=0` prints one info line saying nothing is recorded.
+- **Registration**: the launch writes the policy settings file `/etc/claude-code/managed-settings.json` (Claude Code's hardcoded Linux policy path), fresh under `$SANDBOX_DIR/launch/<id>/claude-policy/` (the directory `0755`, the file `0644`, whatever the umask) and mounted `:ro`. It holds `skipAutoPermissionPrompt: true` when `SANDY_SKIP_PERMISSIONS=true`, and, with this key on, a `hooks` entry for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `StopFailure`, `SubagentStart`, `SubagentStop` and `SessionEnd`, each matching `*` and running `/usr/local/bin/sandy-claude-activity 2>/dev/null; exit 0` with a 5 s timeout. Claude Code runs the hooks of every settings source, so the user's own hooks are untouched, and the agent cannot unregister these. The command exits 0 even with the helper missing, so it can never block a tool. With neither part needed (or no claude in the launch) no file is written and nothing is mounted. `SANDY_CLAUDE_ACTIVITY=0` prints one info line saying nothing is recorded.
 - **States** (measured on Claude Code 2.1.310): `working` on `UserPromptSubmit`, `PreToolUse`, `PostToolUse`; `waiting` on `Notification` type `permission_prompt`; `idle` on `Stop`, `StopFailure`, `Notification` type `idle_prompt`, and `SessionStart` (except source `compact`, which fires mid-turn and changes nothing); `ended` on `SessionEnd`. Other notification types change nothing. **An interrupted turn fires no hook**: Esc mid-turn, and denying a permission prompt, fire neither `Stop` nor any `Notification` (none within 240 s), so the state stays `working` or `waiting` until the session's next event. That is reported through `last_event_ts`, not guessed.
 - **Subagents**: `subagents_active` is the number of `agent_id`s seen at `SubagentStart` and not yet at `SubagentStop` (at most 256). Claude Code also fires `SubagentStop` for internal agents whose ids never started; those are ignored. A background subagent outlives its turn's `Stop`, so `idle` with `subagents_active > 0` is common. The set is cleared at `SessionStart` (not `compact`) and `SessionEnd`.
 - **Files**: `activity-latest.json` is `{"v":1,"sessions":{<session_id>: entry}}`, replaced atomically under a lock (`.lock`) so sessions sharing one `~/.claude` never lose an update. `activity-<UTC date>.jsonl` gets one line per change of state or of `subagents_active`, never per event:
@@ -2668,7 +2670,10 @@ Example: `a1b2c3d4e5f6` (commit SHA) or `v1.2.3` (release tag). Updated whenever
 
 ### C.9 `sandy-session.json` (Self-Attestation Marker)
 
-Written to `$SANDBOX_DIR/sandy-session.json` on every launch (the host-side copy `--print-state` reads) and bind-mounted read-only at `/etc/sandy-session.json` from a per-launch copy, `$SANDBOX_DIR/launch/<id>/sandy-session.json` (#400: a path no container has seen; see Appendix E.16a). The single authoritative in-container proof that the agent is inside sandy:
+Written to `$SANDBOX_DIR/sandy-session.json` on every launch (the host-side copy `--print-state` reads) and bind-mounted read-only at `/etc/sandy-session.json` from a per-launch copy, `$SANDBOX_DIR/launch/<id>/sandy-session.json` (#400: a path no container has seen; see Appendix E.16a). The single authoritative in-container proof that the agent is inside sandy.
+
+**Mode (#512).** Both copies are exactly `0644`, whatever the caller's umask. The marker is composed in a temp file, `chmod 0644` before the rename into place, so the published path is never group- or world-writable, not even briefly. If that chmod fails, the launch is refused before anything is mounted or run: `error` names the file and chmod's own reason, then says `Nothing was started.`, the `.fatal` marker is written (a `--start` client exits 6) and sandy exits 1. The per-launch copy is `chmod 0644` after its `cp`; if the copy or that chmod fails, sandy removes the half-made copy, warns `Could not prepare this launch's own copy of the session marker; mounting <host copy> (mode 0644) at /etc/sandy-session.json instead.` and mounts the host-side copy. The mount stays `:ro`.
+
 
 ```json
 {
@@ -3545,7 +3550,7 @@ If host UID ≠ 1001:
 -v "<SANDY_HOME>/group:/etc/group:ro"
 ```
 
-The passwd/group files are generated by sed:
+The passwd/group files are `chmod 0644` on every launch that mounts them (also when the file already existed from an earlier run), whatever the umask; a failing chmod is a warning, not a refusal. They are generated by sed:
 ```bash
 sed "s/^sandy:x:1001:1001:/sandy:x:${HOST_UID}:${HOST_GID}:/" /etc/passwd > passwd
 sed "s/^sandy:x:1001:/sandy:x:${HOST_GID}:/" /etc/group > group
@@ -3694,8 +3699,11 @@ Immediately after forwarding `SANDY_EGRESS_MODE`, sandy writes a marker file and
 ```bash
 _sandy_egress_mode=<off|permissive|strict>        # captured once, reused for the env var + marker
 _sandy_session_nonce=$(openssl rand -hex 16 || head -c 16 /dev/urandom | od -An -v -tx1 | tr -d ' \n')
-printf '{...}' > "$SANDBOX_DIR/sandy-session.json"  # schema in Appendix C.9; the host-side copy
-cp "$SANDBOX_DIR/sandy-session.json" "$SANDBOX_DIR/launch/$id/sandy-session.json"   # a path no container has seen (#400)
+printf '{...}' > "$SANDBOX_DIR/sandy-session.json.sandy-tmp.$$"   # schema in Appendix C.9; composed in a temp
+chmod 0644 "$SANDBOX_DIR/sandy-session.json.sandy-tmp.$$" || exit 1   # #512: refuse (error + .fatal marker) when it fails
+mv -f "$SANDBOX_DIR/sandy-session.json.sandy-tmp.$$" "$SANDBOX_DIR/sandy-session.json"   # the host-side copy
+cp "$SANDBOX_DIR/sandy-session.json" "$SANDBOX_DIR/launch/$id/sandy-session.json" \
+    && chmod 0644 "$SANDBOX_DIR/launch/$id/sandy-session.json"   # a path no container has seen (#400); on failure, warn and mount the host copy
 RUN_FLAGS+=(-v "$SANDBOX_DIR/launch/$id/sandy-session.json:/etc/sandy-session.json:ro)
 ```
 

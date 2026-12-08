@@ -10,7 +10,7 @@ true when the step is done. How to build it is the planner's job, written to
 | Step | Title | Issue | Depends on | Status |
 |---|---|---|---|---|
 | 01 | `--prune-orphans` honours `--dry-run` and rejects unknown arguments | #614 | — | done |
-| 02 | Files sandy generates get explicit modes, whatever the caller's umask | #512, #528 | — | todo |
+| 02 | Files sandy generates get explicit modes, whatever the caller's umask | #512, #528 | — | done |
 | 03 | A launch with neither node nor jq still pins `crossSessionInbound` | #528 | 02 | todo |
 | 04 | A daemon or headless launch with no agent credential refuses instead of starting inert | #616 | — | todo |
 | 04a | macOS: a path spelled through `/System/Volumes/Data` is judged as the directory it is | #637 | — | todo |
