@@ -1002,25 +1002,49 @@ _sandy_write_atomic() {   # $1 = destination path; content on stdin
     rm -f "$_t"; return 1
 }
 
-# Force top-level boolean keys to true in a JSON object file without node or
-# jq (#505, the no-tool settings branch). Usage:
-#   _sandy_json_force_top_true FILE KEY... > NEWFILE
-# Prints the file with each KEY set to true: an absent key is inserted after
-# the opening brace, a literal false is replaced in place, a true is left as
-# it is. Everything else in the file is copied byte for byte. It tokenizes
-# strings, escapes and nesting, so a KEY inside a nested object is not
-# mistaken for the top-level one. It refuses (rc 2, reason on stderr) rather
-# than guess: not one object, an unterminated string, unbalanced brackets,
-# trailing data, a duplicated KEY, a KEY whose value is not true or false, or
-# any top-level key containing an escape (it could spell a KEY).
+# Set top-level keys of a JSON object file without node or jq (#505 the
+# no-tool settings branch, generalised for #528). Usage:
+#   _sandy_json_set_top FILE KEY=LITERAL... > NEWFILE
+# LITERAL is true, false, or a JSON string whose inside matches
+# [A-Za-z0-9_.:@/+-]* (so it needs no escaping). Prints the file with each KEY
+# set to LITERAL: an absent key is inserted after the opening brace, a value
+# that differs is replaced in place, an identical value is left as it is.
+# Everything else in the file is copied byte for byte. It tokenizes strings,
+# escapes and nesting, so a KEY inside a nested object is not mistaken for the
+# top-level one. A key may change value but never type: a boolean literal
+# replaces only true or false, a string literal only a JSON string. It refuses
+# (rc 2, reason on stderr) rather than guess: not one object, an unterminated
+# string, unbalanced brackets, trailing data, a duplicated KEY, a value of the
+# wrong type, or any top-level key containing an escape (it could spell a KEY).
 # Overridden keys are named on stderr as "OVERRIDE <key>".
-_sandy_json_force_top_true() {
-    local _f="$1"; shift
+_sandy_json_set_top() {
+    local _f="$1" _spec _lit; shift
+    for _spec in "$@"; do
+        case "$_spec" in
+            [A-Za-z_]*=true|[A-Za-z_]*=false) ;;
+            [A-Za-z_]*=\"*\") ;;
+            *) echo "bad key or value: $_spec" >&2; return 2 ;;
+        esac
+        case "${_spec%%=*}" in *[!A-Za-z0-9_]*) echo "bad key or value: $_spec" >&2; return 2 ;; esac
+        _lit="${_spec#*=}"
+        case "$_lit" in
+            true|false) ;;
+            *) _lit="${_lit#\"}"; _lit="${_lit%\"}"
+               case "$_lit" in *[!A-Za-z0-9_.:@/+-]*) echo "bad key or value: $_spec" >&2; return 2 ;; esac ;;
+        esac
+    done
     [ -s "$_f" ] || { echo "empty file" >&2; return 2; }
-    awk -v keys="$*" '
+    awk -v specs="$*" '
         function fail(m) { print m | "cat 1>&2"; bad = 1; exit 2 }
         function ws(ch) { return ch == " " || ch == "\t" || ch == "\r" || ch == "\n" }
-        BEGIN { RS = "\001"; nk = split(keys, K, " "); for (q = 1; q <= nk; q++) want[K[q]] = 1 }
+        BEGIN {
+            RS = "\001"; nk = split(specs, K, " ")
+            for (q = 1; q <= nk; q++) {
+                eq = index(K[q], "=")
+                lit[q] = substr(K[q], eq + 1); K[q] = substr(K[q], 1, eq - 1)
+                want[K[q]] = 1
+            }
+        }
         { s = s $0 }
         END {
             if (bad) exit 2
@@ -1049,8 +1073,15 @@ _sandy_json_force_top_true() {
                                 cnt[str]++
                                 v = k + 1
                                 while (v <= n && ws(substr(s, v, 1))) v++
-                                e = v
-                                while (e <= n && substr(s, e, 1) ~ /[a-z]/) e++
+                                if (substr(s, v, 1) == "\"") {
+                                    e = v + 1
+                                    while (e <= n && substr(s, e, 1) != "\"") { if (substr(s, e, 1) == "\\") e++; e++ }
+                                    if (e > n) fail("unterminated string")
+                                    e++
+                                } else {
+                                    e = v
+                                    while (e <= n && substr(s, e, 1) ~ /[a-z]/) e++
+                                }
                                 pos[str] = v; val[str] = substr(s, v, e - v)
                             }
                         }
@@ -1068,18 +1099,21 @@ _sandy_json_force_top_true() {
                 key = K[q]
                 if (cnt[key] > 1) fail("key " key " appears more than once")
                 if (cnt[key] == 1) {
-                    if (val[key] == "true") continue
-                    if (val[key] != "false") fail("key " key " is not true or false")
-                    rp[++nr] = pos[key]; rk[nr] = key
+                    if (val[key] == lit[q]) continue
+                    if (lit[q] == "true" || lit[q] == "false") {
+                        if (val[key] != "true" && val[key] != "false") fail("key " key " is not true or false")
+                    } else if (substr(val[key], 1, 1) != "\"") fail("key " key " is not a string")
+                    rp[++nr] = pos[key]; rk[nr] = key; rl[nr] = length(val[key]); rv[nr] = lit[q]
                 } else {
-                    ins = ins (ins == "" ? "" : ", ") "\"" key "\": true"
+                    ins = ins (ins == "" ? "" : ", ") "\"" key "\": " lit[q]
                 }
             }
             for (a = 1; a <= nr; a++) for (b = a + 1; b <= nr; b++) if (rp[b] > rp[a]) {
                 tp = rp[a]; rp[a] = rp[b]; rp[b] = tp; tk = rk[a]; rk[a] = rk[b]; rk[b] = tk
+                tl = rl[a]; rl[a] = rl[b]; rl[b] = tl; tv = rv[a]; rv[a] = rv[b]; rv[b] = tv
             }
             for (a = 1; a <= nr; a++) {
-                s = substr(s, 1, rp[a] - 1) "true" substr(s, rp[a] + 5)
+                s = substr(s, 1, rp[a] - 1) rv[a] substr(s, rp[a] + rl[a])
                 print "OVERRIDE " rk[a] | "cat 1>&2"
             }
             if (ins != "") {
@@ -1091,6 +1125,14 @@ _sandy_json_force_top_true() {
             printf "%s", s
         }
     ' "$_f"
+}
+
+# Boolean form of the above, kept for the #505 settings seed. Usage:
+#   _sandy_json_force_top_true FILE KEY... > NEWFILE
+_sandy_json_force_top_true() {
+    local _f="$1" _k _a=(); shift
+    for _k in "$@"; do _a+=("$_k=true"); done
+    _sandy_json_set_top "$_f" "${_a[@]}"
 }
 
 # Merge JSON keys into a file. Usage: json_merge <file> '{"key":"value"}'
@@ -23902,7 +23944,7 @@ _sandy_csi_write() {
     # $1 = accept|hold|refuse   $2 = absolute target file   $3 = anchor dir the
     # target must sit inside without traversing a symlink
     # 0 = written (or already identical), 1 = not written (a warning was printed)
-    local _v="$1" _f="$2" _anchor="$3" _t _rc _rel _bad
+    local _v="$1" _f="$2" _anchor="$3" _t _rc _rel _bad _err
     _rel="${_f#"$WORK_DIR"/}"
     # R2: REFUSE to write through a symlink. The walk is what detects it -- do
     # NOT be tempted to let `mkdir -p` fail on a bad parent instead: it succeeds
@@ -23960,17 +24002,20 @@ _sandy_csi_write() {
             rm -f "$_t"; warn "crossSessionInbound NOT written: $_rel is not a JSON object — fix or remove it"; return 1
         fi
     else
-        # Last resort: no JSON tool. Create, or rewrite ONLY a file sandy itself wrote.
+        # Last resort: no JSON tool (#528). Create the file, or edit the one
+        # top-level crossSessionInbound value in place with the awk tokenizer,
+        # keeping every other byte. A file it cannot edit with certainty is
+        # left alone with a warning naming why.
         if [ ! -s "$_f" ]; then
-            printf '{"crossSessionInbound":"%s"}\n' "$_v" > "$_t"
+            ( set -C; printf '{"crossSessionInbound":"%s"}\n' "$_v" > "$_t" ) || { rm -f "$_t"; warn "crossSessionInbound NOT written: cannot write $_rel"; return 1; }
         else
-            case "$(tr -d '[:space:]' < "$_f")" in
-                '{"crossSessionInbound":"accept"}'|'{"crossSessionInbound":"hold"}'|'{"crossSessionInbound":"refuse"}')
-                    printf '{"crossSessionInbound":"%s"}\n' "$_v" > "$_t" ;;
-                *)
-                    warn "crossSessionInbound NOT written: $_rel exists and cannot be merged (no node/jq on the host); install node or jq, or set the key by hand"
-                    return 1 ;;
-            esac
+            _err="$( ( set -C; _sandy_json_set_top "$_f" "crossSessionInbound=\"$_v\"" > "$_t" ) 2>&1 )" && _rc=0 || _rc=$?
+            if [ "$_rc" -ne 0 ]; then
+                rm -f "$_t"
+                _err="$(printf '%s\n' "$_err" | sed '/^OVERRIDE /d')"
+                warn "crossSessionInbound NOT written: $_rel cannot be edited without node or jq (${_err:-rc=$_rc}); install node or jq, or fix the file"
+                return 1
+            fi
         fi
     fi
     # Idempotence: an unchanged value leaves the file alone -- not just its

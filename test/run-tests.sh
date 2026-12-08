@@ -10495,6 +10495,10 @@ check "§114(4pre) extracted the real write helper (mutation: a rename empties t
     bash -c 'printf "%s" "$1" | grep -q crossSessionInbound' -- "$_S114_CSI_FN"
 check "§114(4pre-b) exactly one column-0 closing brace inside the function (a stray one inside the embedded node program would truncate this exact awk extraction — regression guard for a real bug found and fixed this pass)" \
     bash -c '[ "$(printf "%s\n" "$1" | grep -c "^}\$")" -eq 1 ]' -- "$_S114_CSI_FN"
+# The no-tool branch (#528) calls this; it is a separate string so (4pre-b) stays exact.
+_S114_JSON_FN="$(awk '/^_sandy_json_set_top\(\) \{/,/^}$/' "$_S114_SANDY")"
+check "§114(6pre-b) extracted _sandy_json_set_top (mutation: a rename empties this and the no-tool checks below must fail HERE)" \
+    bash -c 'printf "%s" "$1" | grep -q awk' -- "$_S114_JSON_FN"
 
 _s114_csi_write() {
     # $1=value $2=target-file ; runs the extracted function in a fresh bash
@@ -10589,18 +10593,21 @@ if command -v node >/dev/null 2>&1 || command -v jq >/dev/null 2>&1; then
     printf '{"crossSessionInbound":"hold"}\n' > "$_S114/ws-none-mine/.claude/settings.local.json"
     printf '{"x":1}\n' > "$_S114/ws-none-foreign/.claude/settings.local.json"
     cp "$_S114/ws-none-foreign/.claude/settings.local.json" "$_S114/ws-none-foreign.orig"
-    PATH="$_S114_NOTOOL" bash -c "warn(){ :; }; $_S114_CSI_FN
+    PATH="$_S114_NOTOOL" bash -c "warn(){ :; }; $_S114_JSON_FN
+$_S114_CSI_FN
 _sandy_csi_write accept \"\$1\"" _ "$_S114/ws-none-empty/.claude/settings.local.json" >/dev/null 2>&1 || true
-    PATH="$_S114_NOTOOL" bash -c "warn(){ :; }; $_S114_CSI_FN
+    PATH="$_S114_NOTOOL" bash -c "warn(){ :; }; $_S114_JSON_FN
+$_S114_CSI_FN
 _sandy_csi_write refuse \"\$1\"" _ "$_S114/ws-none-mine/.claude/settings.local.json" >/dev/null 2>&1 || true
-    PATH="$_S114_NOTOOL" bash -c "warn(){ echo \"WARN:\$*\"; }; $_S114_CSI_FN
+    PATH="$_S114_NOTOOL" bash -c "warn(){ echo \"WARN:\$*\"; }; $_S114_JSON_FN
+$_S114_CSI_FN
 _sandy_csi_write accept \"\$1\"" _ "$_S114/ws-none-foreign/.claude/settings.local.json" >"$_S114/notool.out" 2>&1 || true
     check "§114(6a) no-tool branch: creates a compact literal on an absent/empty file" \
         bash -c 'grep -qx '\''{"crossSessionInbound":"accept"}'\'' "$1"' -- "$_S114/ws-none-empty/.claude/settings.local.json"
     check "§114(6b) no-tool branch: rewrites a file matching sandy's OWN literal shape" \
         bash -c 'grep -qx '\''{"crossSessionInbound":"refuse"}'\'' "$1"' -- "$_S114/ws-none-mine/.claude/settings.local.json"
-    check "§114(6c) no-tool branch: a foreign file is left untouched with a warning naming cannot-be-merged" \
-        bash -c 'cmp -s "$1" "$2" && grep -q "cannot be merged" "$3"' -- "$_S114/ws-none-foreign/.claude/settings.local.json" "$_S114/ws-none-foreign.orig" "$_S114/notool.out"
+    check "§114(6c) no-tool branch: a foreign file is merged (x kept, key set to accept), no NOT-written warning (#528)" \
+        bash -c 'python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get(\"x\")==1 and d.get(\"crossSessionInbound\")==\"accept\" else 1)" "$1" && ! grep -q "NOT written" "$2"' -- "$_S114/ws-none-foreign/.claude/settings.local.json" "$_S114/notool.out"
 else
     skip "§114(6) no-tool branch (host has neither node nor jq to strip in the first place)"
 fi
@@ -37120,6 +37127,192 @@ _a6_done
 rm -rf "$_S271_STUBS" "$_S271_GEN"
 unset -f _s271_launch _s271_mode _s271_src _s271_pwpre _s271_marker_case _s271_exec
 unset _S271_STUBS _S271_RCHMOD _S271_RID _S271_PATH _S271_CP _S271_FHSB _S271_FMSB _S271_GEN _S271_NAMES _S271_PSH _S271_POSH _c _n
+echo ""
+
+section "§272: with neither node nor jq on PATH a launch still pins crossSessionInbound in both settings files, keeping every other key; a file it cannot edit with certainty is left byte-identical with a warning, and a planted symlink is still refused or removed (#528)"
+_fx_a6
+_S272_NT="$_A6_DIR/s272-nt"; _S272_JQ="$_A6_DIR/s272-jq"
+_path_farm "$_S272_NT" node jq
+_path_farm "$_S272_JQ" node
+# _s272_get FILE PYEXPR -> the JSON value of PYEXPR (d = the parsed file), or "ERR"
+_s272_get() { python3 -I -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1])); print(json.dumps(eval(sys.argv[2]),sort_keys=True))
+except Exception:
+    print("ERR")' "$1" "$2" 2>/dev/null; }
+# Fixture F for one case: workspace file, host settings, sandbox file.
+_s272_fixture() {   # $1 = CASE
+    local c="$_A6_DIR/$1" sb
+    sb="$(_a6_sandbox "$1")"
+    mkdir -p "$c/ws/.claude" "$c/.claude" "$sb/claude"
+    printf '{\n  "permissions": {"allow": ["Bash(ls:*)"]},\n  "crossSessionInbound": "refuse",\n  "x": 1\n}\n' > "$c/ws/.claude/settings.local.json"
+    printf '{"theme":"dark"}\n' > "$c/.claude/settings.json"
+    printf '{"enabledPlugins":{"p@m":true},"mine":{"crossSessionInbound":"refuse"},"keepme":1}\n' > "$sb/claude/settings.json"
+}
+_s272_snap() {   # $1 = CASE  $2 = tag: copy what the launch left
+    local c="$_A6_DIR/$1" sb
+    sb="$(_a6_sandbox "$1")"
+    cp "$c/out" "$c/snap$2.out" 2>/dev/null || true
+    cp "$c/ws/.claude/settings.local.json" "$c/snap$2.ws" 2>/dev/null || true
+    cp "$sb/claude/settings.json" "$c/snap$2.sb" 2>/dev/null || true
+    cp "$sb/sandy-session.json" "$c/snap$2.marker" 2>/dev/null || true
+    cp "$(_a6_agent_args "$1")" "$c/snap$2.args" 2>/dev/null || true
+    ls -i "$c/ws/.claude/settings.local.json" 2>/dev/null | awk '{print $1}' > "$c/snap$2.ino" || true
+    echo "$_A6_RC" > "$c/snap$2.rc"
+}
+_s272_chain() {   # $1 = CASE  $2 = PATH value or "" ; hold, accept, accept
+    local c="$1" pv="$2" p=()
+    [ -z "$pv" ] || p=("PATH=$pv")
+    _s272_fixture "$c"
+    _a6_launch "$c" SANDY_AGENT=claude SANDY_CROSS_SESSION_INBOUND=hold ${p[@]+"${p[@]}"}
+    _s272_snap "$c" 1
+    cp "$_A6_DIR/$c/ws/.claude/settings.local.json" "$_A6_DIR/$c/ws.before2"
+    _a6_launch "$c" SANDY_AGENT=claude SANDY_CROSS_SESSION_INBOUND=accept ${p[@]+"${p[@]}"}
+    _s272_snap "$c" 2
+    _a6_launch "$c" SANDY_AGENT=claude SANDY_CROSS_SESSION_INBOUND=accept ${p[@]+"${p[@]}"}
+    _s272_snap "$c" 3
+}
+_s272_link() {   # $1 = CASE  $2 = sb|ws|dir
+    local c="$_A6_DIR/$1" sb
+    sb="$(_a6_sandbox "$1")"
+    mkdir -p "$c/ws" "$sb/claude"
+    printf '{"decoy":"S272"}\n' > "$_A6_DIR/$1-decoy.json"
+    case "$2" in
+        sb) ln -s "$_A6_DIR/$1-decoy.json" "$sb/claude/settings.json" ;;
+        ws) mkdir -p "$c/ws/.claude"; ln -s "$_A6_DIR/$1-decoy.json" "$c/ws/.claude/settings.local.json" ;;
+        dir) mkdir -p "$_A6_DIR/$1-out"; ln -s "$_A6_DIR/$1-out" "$c/ws/.claude" ;;
+    esac
+    _a6_launch "$1" SANDY_AGENT=claude SANDY_CROSS_SESSION_INBOUND=hold PATH="$_A6_DIR/bin:$_S272_NT"
+}
+_a6_bg nt _s272_chain nt "$_A6_DIR/bin:$_S272_NT"
+_a6_bg jqb _s272_chain jqb "$_A6_DIR/bin:$_S272_JQ"
+_a6_bg nodeb _s272_chain nodeb ""
+_a6_bg lnsb _s272_link lnsb sb
+_a6_bg lnws _s272_link lnws ws
+_a6_bg lndir _s272_link lndir dir
+
+_S272_HAS_NODE=0; command -v node >/dev/null 2>&1 && _S272_HAS_NODE=1
+_a6_join nt
+check "§272(0a) probe: the no-tool farm lacks node and jq and has bash and awk" \
+    bash -c '[ ! -e "$1/node" ] && [ ! -e "$1/jq" ] && [ -x "$1/bash" ] && [ -x "$1/awk" ] && [ ! -e "$2/node" ] && [ -x "$2/bash" ]' _ "$_S272_NT" "$_S272_JQ"
+for _i in 1 2 3; do
+    check "§272(0b) nt launch $_i: rc 0 and the agent docker run was recorded" \
+        bash -c '[ "$(cat "$1")" = 0 ] && [ -s "$2" ]' _ "$_A6_DIR/nt/snap$_i.rc" "$_A6_DIR/nt/snap$_i.args"
+done
+check "§272(1) nt: sandbox settings.json and workspace settings.local.json both hold top-level crossSessionInbound hold" \
+    test "$(_s272_get "$_A6_DIR/nt/snap1.sb" 'd["crossSessionInbound"]')|$(_s272_get "$_A6_DIR/nt/snap1.ws" 'd["crossSessionInbound"]')" = '"hold"|"hold"'
+check "§272(2) nt: info line names both files, and no NOT written line" \
+    bash -c 'grep -q "crossSessionInbound=hold written to claude/settings.json (sandbox) and .claude/settings.local.json" "$1" && ! grep -q "NOT written" "$1"' _ "$_A6_DIR/nt/snap1.out"
+check "§272(3a) nt workspace: permissions and x survive" \
+    test "$(_s272_get "$_A6_DIR/nt/snap1.ws" '[d["permissions"]["allow"], d["x"]]')" = '[["Bash(ls:*)"], 1]'
+check "§272(3b) nt sandbox: enabledPlugins, keepme, the nested same-name key survive and the forced skip key is true (the no-tool seed forces only the skip keys of an existing file)" \
+    test "$(_s272_get "$_A6_DIR/nt/snap1.sb" '[d["enabledPlugins"], d["keepme"], d["mine"]["crossSessionInbound"], d["skipDangerousModePermissionPrompt"]]')" = '[{"p@m": true}, 1, "refuse", true]'
+check "§272(4) nt: the session marker records hold, not null" \
+    test "$(_s272_get "$_A6_DIR/nt/snap1.marker" 'd["cross_session_inbound"]')" = '"hold"'
+check "§272(5) nt: a second launch with accept replaces sandy's own value in both files, other keys kept, no NOT written" \
+    bash -c '[ "$1" = "\"accept\"|\"accept\"|1|1" ] && ! grep -q "NOT written" "$2"' _ "$(_s272_get "$_A6_DIR/nt/snap2.sb" 'd["crossSessionInbound"]')|$(_s272_get "$_A6_DIR/nt/snap2.ws" 'd["crossSessionInbound"]')|$(_s272_get "$_A6_DIR/nt/snap2.ws" 'd["x"]')|$(_s272_get "$_A6_DIR/nt/snap2.sb" 'd["keepme"]')" "$_A6_DIR/nt/snap2.out"
+check "§272(6) nt: a third identical launch leaves both files byte-identical and the workspace file's inode" \
+    bash -c 'cmp -s "$1/snap2.ws" "$1/snap3.ws" && cmp -s "$1/snap2.sb" "$1/snap3.sb" && [ -s "$1/snap3.ino" ] && cmp -s "$1/snap2.ino" "$1/snap3.ino"' _ "$_A6_DIR/nt"
+
+_a6_join jqb
+if command -v jq >/dev/null 2>&1; then
+    check "§272(7:jq) jq branch: both files hold hold, theme and enabledPlugins and the managed keys survive, marker records hold, no NOT written (keepme is not expected here: the jq seed rebuilds from the host file)" \
+        bash -c '[ "$1" = "\"hold\"|\"hold\"|\"dark\"|{\"p@m\": true}|true|\"hold\"" ] && ! grep -q "NOT written" "$2" && [ "$(cat "$3")" = 0 ]' _ \
+        "$(_s272_get "$_A6_DIR/jqb/snap1.sb" 'd["crossSessionInbound"]')|$(_s272_get "$_A6_DIR/jqb/snap1.ws" 'd["crossSessionInbound"]')|$(_s272_get "$_A6_DIR/jqb/snap1.sb" 'd["theme"]')|$(_s272_get "$_A6_DIR/jqb/snap1.sb" 'd["enabledPlugins"]')|$(_s272_get "$_A6_DIR/jqb/snap1.sb" 'd["skipDangerousModePermissionPrompt"]')|$(_s272_get "$_A6_DIR/jqb/snap1.marker" 'd["cross_session_inbound"]')" \
+        "$_A6_DIR/jqb/snap1.out" "$_A6_DIR/jqb/snap1.rc"
+    check "§272(7:jq) jq branch: workspace permissions and x survive" \
+        test "$(_s272_get "$_A6_DIR/jqb/snap1.ws" '[d["permissions"]["allow"], d["x"]]')" = '[["Bash(ls:*)"], 1]'
+else
+    skip "§272(7:jq) the host has no jq for the jq branch"
+fi
+_a6_join nodeb
+if [ "$_S272_HAS_NODE" = 1 ]; then
+    check "§272(7:node) node branch: both files hold hold, theme and enabledPlugins and the managed keys survive, marker records hold, no NOT written" \
+        bash -c '[ "$1" = "\"hold\"|\"hold\"|\"dark\"|{\"p@m\": true}|true|\"hold\"" ] && ! grep -q "NOT written" "$2" && [ "$(cat "$3")" = 0 ]' _ \
+        "$(_s272_get "$_A6_DIR/nodeb/snap1.sb" 'd["crossSessionInbound"]')|$(_s272_get "$_A6_DIR/nodeb/snap1.ws" 'd["crossSessionInbound"]')|$(_s272_get "$_A6_DIR/nodeb/snap1.sb" 'd["theme"]')|$(_s272_get "$_A6_DIR/nodeb/snap1.sb" 'd["enabledPlugins"]')|$(_s272_get "$_A6_DIR/nodeb/snap1.sb" 'd["skipDangerousModePermissionPrompt"]')|$(_s272_get "$_A6_DIR/nodeb/snap1.marker" 'd["cross_session_inbound"]')" \
+        "$_A6_DIR/nodeb/snap1.out" "$_A6_DIR/nodeb/snap1.rc"
+    check "§272(7:node) node branch: workspace permissions and x survive" \
+        test "$(_s272_get "$_A6_DIR/nodeb/snap1.ws" '[d["permissions"]["allow"], d["x"]]')" = '[["Bash(ls:*)"], 1]'
+else
+    skip "§272(7:node) the host has no node for the node branch"
+fi
+
+_a6_join lnsb
+_S272_SBL="$(_a6_sandbox lnsb)"
+check "§272(8) lnsb: the sandbox link is removed, the decoy is untouched, settings.json is a regular file holding hold, and the agent ran" \
+    bash -c '[ "$(cat "$1")" = "{\"decoy\":\"S272\"}" ] && grep -q "Removed a symlink at claude/settings.json" "$2" && [ -f "$3" ] && [ ! -L "$3" ] && [ "$4" = "\"hold\"" ] && [ -n "$5" ] && ! grep -q "NOT written" "$2"' _ \
+    "$_A6_DIR/lnsb-decoy.json" "$_A6_DIR/lnsb/out" "$_S272_SBL/claude/settings.json" "$(_s272_get "$_S272_SBL/claude/settings.json" 'd["crossSessionInbound"]')" "$(_a6_agent_args lnsb)"
+_a6_join lnws
+check "§272(9) lnws: the workspace link survives, the decoy is untouched, nothing in the workspace holds S272, and the write was refused by name" \
+    bash -c '[ -L "$1/ws/.claude/settings.local.json" ] && [ "$(cat "$2")" = "{\"decoy\":\"S272\"}" ] && ! grep -rqI --exclude-dir=.git S272 "$1/ws" --exclude=settings.local.json && grep -q "crossSessionInbound NOT written: .claude/settings.local.json traverses a symlink" "$1/out"' _ "$_A6_DIR/lnws" "$_A6_DIR/lnws-decoy.json"
+_a6_join lndir
+check "§272(10) lndir: nothing was created through the .claude directory link, and the refusal names it" \
+    bash -c '[ -L "$1/ws/.claude" ] && [ -z "$(find "$2" -mindepth 1 2>/dev/null)" ] && grep -q "traverses a symlink (.claude)" "$1/out"' _ "$_A6_DIR/lndir" "$_A6_DIR/lndir-out"
+_a6_done
+
+# --- (11) _sandy_csi_write refusals leave the file byte-identical -----------
+_S272_U="$(cd "$(mktemp -d)" && pwd -P)"
+_S272_FNS="$(sed -n '/^_sandy_path_symlink_component() {/,/^}$/p; /^_sandy_json_set_top() {/,/^}$/p; /^_sandy_csi_write() {/,/^}$/p' "$SANDY_SCRIPT")"
+printf '%s\n' "$_S272_FNS" > "$_S272_U/fns.sh"
+check "§272(11pre) the three functions were extracted and parse" \
+    bash -c '[ "$(grep -c "^_sandy_[a-z_]*() {" "$1")" = 3 ] && bash -n "$1"' _ "$_S272_U/fns.sh"
+mkdir -p "$_S272_U/w/.claude"
+_s272_refuse() {   # $1 = tag  $2 = file content -> checks one refusal
+    local f="$_S272_U/w/.claude/$1.json"
+    printf '%s' "$2" > "$f"; cp "$f" "$f.orig"
+    ( cd "$_S272_U/w" && env -i PATH="$_S272_NT" HOME="$_S272_U" bash -c '. "$1"; WORK_DIR="$2"; warn() { echo "WARN:$*"; }; _sandy_csi_write hold "$3" "$2"; echo "rc=$?"' _ "$_S272_U/fns.sh" "$_S272_U/w" "$f" ) > "$f.out" 2>&1 || true
+    check "§272(11:$1) refused file: rc 1, warning naming NOT written and a reason, file byte-identical, no temp left" \
+        bash -c 'grep -q "^rc=1\$" "$1.out" && grep -q "WARN:crossSessionInbound NOT written: .*cannot be edited without node or jq (.\+)" "$1.out" && cmp -s "$1" "$1.orig" && [ -z "$(ls "$2"/*.sandy-tmp.* 2>/dev/null)" ]' _ "$f" "$_S272_U/w/.claude"
+}
+_s272_refuse unterminated '{"a": "x'
+_s272_refuse array '[1,2]'
+_s272_refuse notstring '{"crossSessionInbound": 3}'
+_s272_refuse dup '{"crossSessionInbound":"hold","crossSessionInbound":"refuse"}'
+check "§272(11:reason) the not-a-string refusal names its reason" \
+    bash -c 'grep -q "is not a string" "$1"' _ "$_S272_U/w/.claude/notstring.json.out"
+
+# --- (12) _sandy_json_set_top alone ------------------------------------------
+_s272_set() {   # $1 = input content, rest = specs -> sets _S272_OUT _S272_ERR _S272_RC
+    printf '%s' "$1" > "$_S272_U/in.json"; shift
+    _S272_RC=0
+    env -i PATH="$_S272_NT" bash -c '. "$1"; shift; _sandy_json_set_top "$@"' _ "$_S272_U/fns.sh" "$_S272_U/in.json" "$@" > "$_S272_U/o.out" 2> "$_S272_U/o.err" || _S272_RC=$?
+    _S272_OUT="$(cat "$_S272_U/o.out")"; _S272_ERR="$(cat "$_S272_U/o.err")"
+}
+_s272_set '{}' 'crossSessionInbound="hold"'
+check "§272(12a) insert into {}" test "$(printf '%s' "$_S272_OUT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin))')" = "{'crossSessionInbound': 'hold'}"
+_s272_set '{ }' 'crossSessionInbound="hold"'
+check "§272(12b) insert into { }" test "$(printf '%s' "$_S272_OUT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["crossSessionInbound"])')" = hold
+_s272_set "$(printf '{\n  "a": [1, {"crossSessionInbound": "n"}],\n  "b": "x"\n}\n')" 'crossSessionInbound="hold"'
+check "§272(12c) pretty file: inserted at top level, nested same-name key untouched, rest equal" \
+    test "$(printf '%s' "$_S272_OUT" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d.pop("crossSessionInbound"), d==json.loads("{\"a\": [1, {\"crossSessionInbound\": \"n\"}], \"b\": \"x\"}"))')" = "hold True"
+_s272_set '{"crossSessionInbound":"a\"b\\","z":1}' 'crossSessionInbound="accept"'
+check "§272(12d) an old value holding escaped quote and backslash is replaced whole, output parses, z kept, OVERRIDE named" \
+    test "$(printf '%s' "$_S272_OUT" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["crossSessionInbound"], d["z"])') $_S272_ERR" = "accept 1 OVERRIDE crossSessionInbound"
+_s272_set '{"crossSessionInbound":"accept"}' 'crossSessionInbound="accept"'
+check "§272(12e) same value: byte-identical output and no OVERRIDE" \
+    bash -c '[ "$1" = "{\"crossSessionInbound\":\"accept\"}" ] && [ -z "$2" ] && [ "$3" = 0 ]' _ "$_S272_OUT" "$_S272_ERR" "$_S272_RC"
+for _b in 'k="a b"' 'k=x' 'k="a\"b"'; do
+    _s272_set '{}' "$_b"
+    check "§272(12f) bad spec $_b: rc 2 and bad key or value, before the file is read" \
+        bash -c '[ "$1" = 2 ] && printf "%s" "$2" | grep -q "bad key or value"' _ "$_S272_RC" "$_S272_ERR"
+done
+# --- (13) the boolean wrapper -------------------------------------------------
+_s272_force() {   # $1 = content, rest = keys
+    printf '%s' "$1" > "$_S272_U/in.json"; shift
+    _S272_RC=0
+    env -i PATH="$_S272_NT" bash -c '. "$1"; shift; _sandy_json_force_top_true "$@"' _ "$_S272_U/fns.sh" "$_S272_U/in.json" "$@" > "$_S272_U/o.out" 2> "$_S272_U/o.err" || _S272_RC=$?
+    _S272_OUT="$(cat "$_S272_U/o.out")"; _S272_ERR="$(cat "$_S272_U/o.err")"
+}
+printf '%s\n' "$(sed -n '/^_sandy_json_force_top_true() {/,/^}$/p' "$SANDY_SCRIPT")" >> "$_S272_U/fns.sh"
+_s272_force '{"k": false, "j": 1}' k z
+check "§272(13a) wrapper: k becomes true, z is inserted true, OVERRIDE k named" \
+    test "$(printf '%s' "$_S272_OUT" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["k"], d["z"], d["j"])') $_S272_ERR" = "True True 1 OVERRIDE k"
+_s272_force '{"k": "no"}' k
+check "§272(13b) wrapper: a string value is refused, rc 2, is not true or false" \
+    bash -c '[ "$1" = 2 ] && printf "%s" "$2" | grep -q "is not true or false"' _ "$_S272_RC" "$_S272_ERR"
+rm -rf "$_S272_U" "$_S272_NT" "$_S272_JQ"
+unset -f _s272_get _s272_fixture _s272_snap _s272_chain _s272_link _s272_refuse _s272_set _s272_force
+unset _S272_NT _S272_JQ _S272_U _S272_FNS _S272_HAS_NODE _S272_SBL _S272_OUT _S272_ERR _S272_RC _i _b
 echo ""
 
 # BEGIN SUMMARY
