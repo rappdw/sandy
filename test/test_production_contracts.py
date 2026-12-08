@@ -157,7 +157,7 @@ class ProductionContracts(unittest.TestCase):
 
     def test_screenshot_directory_rejects_home_through_symlink_aliases(self):
         code = span('# Validate SANDY_SCREENSHOT_DIR.', '# D3 (2.0.0): SANDY_FEATURES_DIR')
-        code = code[code.index('\nif ['):]
+        code = function('_sandy_firmlink_fold') + function('_sandy_same_dir') + code[code.index('\nif ['):]
         alias = self.root / 'home-alias'
         alias.symlink_to(self.home, target_is_directory=True)
         for home in (self.home, alias):
@@ -547,7 +547,7 @@ class ProductionContracts(unittest.TestCase):
         self.assertIn(str(self.home / "outside"), run.stdout)
 
     # The scan helpers _sandy_resolve_symlinks calls (optimization pass B2).
-    SCAN = ("_sandy_symlink_recorded", "_sandy_symlink_classify", "_sandy_fnmatch_escape", "_sandy_dir_has_entry", "_sandy_symlink_skip_parse", "_sandy_symlink_copied", "_sandy_symlink_is_copied_rel",
+    SCAN = ("_sandy_firmlink_fold", "_sandy_same_dir", "_sandy_symlink_recorded", "_sandy_symlink_classify", "_sandy_fnmatch_escape", "_sandy_dir_has_entry", "_sandy_symlink_skip_parse", "_sandy_symlink_copied", "_sandy_symlink_is_copied_rel",
             "_sandy_symlink_inside", "_sandy_symlink_resolve", "_sandy_gitdir_rel", "_sandy_gitdir_host", "_sandy_submodule_gitdirs", "_sandy_symlink_byname_rels",
             "_sandy_symlink_canon", "_sandy_symlink_target_judged", "_sandy_symlink_walk",
             "_sandy_symlink_protected_sweep", "_sandy_symlink_is_internal_entry", "_sandy_symlink_any_internal",

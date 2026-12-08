@@ -531,7 +531,10 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
 > **`workspace_path`** (per sandbox) is read from the `WORKSPACE.json` marker
 > sandy writes into each sandbox on launch; it is JSON `null` (not `""`) for a
 > legacy sandbox that predates the marker, or whose marker has no usable path. It is a stable field of the contract — a
-> consumer (e.g. sandy-ui) may key its UI on it.
+> consumer (e.g. sandy-ui) may key its UI on it. On macOS, `sandy_home` and a
+> `workspace_path` written by 2.12.1 or later are in the system-volume spelling
+> (`/Users/x`, never `/System/Volumes/Data/Users/x`); an older record may hold
+> the data-volume one. A value change only: `schema_version` stays `4`.
 
 > **`workspace_exists`** (per sandbox, added additively in `1.8.0`, #178 — no
 > `schema_version` bump). Tri-state, and emitted identically in **both**

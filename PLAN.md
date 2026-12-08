@@ -13,7 +13,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 02 | Files sandy generates get explicit modes, whatever the caller's umask | #512, #528 | — | done |
 | 03 | A launch with neither node nor jq still pins `crossSessionInbound` | #528 | 02 | done |
 | 04 | A daemon or headless launch with no agent credential refuses instead of starting inert | #616 | — | done |
-| 04a | macOS: a path spelled through `/System/Volumes/Data` is judged as the directory it is | #637 | — | todo |
+| 04a | macOS: a path spelled through `/System/Volumes/Data` is judged as the directory it is | #637 | — | done |
 | 04b | A config key on no tier list warns instead of being dropped silently | #618 | — | todo |
 | 04c | A directory left at a credential mount target is repaired or refused before `docker run` | #646 | — | todo |
 | — | **Stop:** the operator releases 2.12.1 and bumps `build` to `2.13.0-dev` (D8); the agy spike (D13) is run before step 06 | | | |
