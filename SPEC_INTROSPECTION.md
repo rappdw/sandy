@@ -253,6 +253,15 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
         "probe_order": ["REFLECTION_API_KEY", "sandbox_saved_key", "host_saved_key"]
       },
       "stability": "experimental"
+    },
+    {
+      "name": "antigravity",
+      "image": "sandy-antigravity",
+      "features": [],
+      "credentials": {
+        "probe_order": ["sandbox_oauth_token", "GEMINI_API_KEY", "host_adc"]
+      },
+      "stability": "experimental"
     }
   ],
   "protected_paths": {
@@ -289,7 +298,7 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
 > **`agents[].stability`** (2.10.0, additive): `stable` | `experimental` |
 > `deprecated`, the same vocabulary as a config key's `stability`. `deprecated`
 > means the agent is announced in README's `## Deprecated` table; `gemini` is
-> (2.10.0, removal in 3.0.0). `mirror` is `experimental`. An older sandy
+> (2.10.0, removal in 3.0.0). `mirror` and (2.13.0) `antigravity` are `experimental`. An older sandy
 > omits the field; treat its absence as unknown, not as `stable`.
 
 > **Field-name note:** `protected_paths.dirs_always_mount` is a historical
@@ -1117,6 +1126,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 
 ## Schema versioning
 
+- **`2.13.0` (#611):** additive, so `schema_version` stays `4`. `--print-schema`'s `agents[]` gains an `antigravity` object (image `sandy-antigravity`, `features: []`, `stability: "experimental"`, `credentials.probe_order` `["sandbox_oauth_token","GEMINI_API_KEY","host_adc"]`; the entry names may still change before 2.13.0 ships), and `--print-state`'s `installed_images` can name `sandy-antigravity`. The agent is not launchable yet. No field is removed or reshaped, and `all` does not include it.
 - **`2.13.0` (#635):** `SANDY_AGENT`'s `description` in `--print-schema` says the `all` alias is deprecated (removal in 3.0.0). No field is added, removed or reshaped, and `SANDY_AGENT`'s `stability` stays `stable` (the key is not deprecated, one of its values is), so `schema_version` stays `4`. The alias was never an `agents[]` entry or an enum value.
 - **2.12.1 (#614):** the --prune-orphans cli_flags description names its one sub-option, --dry-run. No field added or removed, so schema_version stays 4.
 - **`2.10.0`:** additive, so `schema_version` stays `4`. No field is removed or reshaped. Every `--print-schema` `agents[]` object gains `stability` (`stable` | `experimental` | `deprecated`; see the note under `--print-schema`), and `gemini` reports `deprecated`. Three config keys move from `stability: stable` to `deprecated`: `GEMINI_MODEL`, `SANDY_GEMINI_AUTH` and `SANDY_GEMINI_EXTENSIONS`. README's `## Deprecated` table announces them and the `gemini` agent under the 2.10.0 rule that allows an announcement in a minor when removal is scheduled no earlier than the next major (`2.10.0 (removal: 3.0.0)`; `decisions/2026-11-20-deprecation-in-a-minor.md`). `GEMINI_API_KEY` is not deprecated.
