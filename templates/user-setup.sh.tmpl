@@ -51,7 +51,8 @@ case "${SANDY_LAUNCH_ID:-}" in
     *)
         for _sl in "$HOME"/.claude/.*.sandy-launch."$SANDY_LAUNCH_ID" "$HOME"/.claude/*.sandy-launch."$SANDY_LAUNCH_ID" \
                    "$HOME"/.claude/hooks/*.sandy-launch."$SANDY_LAUNCH_ID" "$HOME"/.gemini/*.sandy-launch."$SANDY_LAUNCH_ID" \
-                   "$HOME"/.codex/*.sandy-launch."$SANDY_LAUNCH_ID"; do
+                   "$HOME"/.codex/*.sandy-launch."$SANDY_LAUNCH_ID" \
+                   "$HOME"/.gemini/antigravity-cli/*.sandy-launch."$SANDY_LAUNCH_ID"; do
             if [ ! -e "$_sl" ] || [ -L "$_sl" ]; then continue; fi
             _slt="${_sl%.sandy-launch.*}"
             if [ -d "$_sl" ]; then rm -rf "$_slt"; fi
@@ -1654,6 +1655,17 @@ build_gemini_cmd() {
     _sandy_wrap_cmd_exit_pause "Gemini CLI" "$cmd"
 }
 
+build_antigravity_cmd() {
+    # (#611, step 08) Only the sign-in pane of `sandy --login antigravity` so
+    # far. agy has no login subcommand: its TUI's first screen is the sign-in
+    # (paste-the-code OAuth, no listening port). Step 09 builds the agent command.
+    if [ "${SANDY_LOGIN_AGENT:-}" = "antigravity" ]; then
+        printf '%s' "echo '[sandy] Sign in to Antigravity: open the URL agy shows, sign in, and paste the code back. When agy shows its prompt the sign-in is saved in this sandbox; then exit agy.'; agy; _rc=\$?; echo ''; if [ -s \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ] && [ ! -L \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ]; then echo '[sandy] Antigravity sign-in saved to this sandbox. Press Enter to exit.'; else echo \"[sandy] No Antigravity sign-in was saved (agy exited with code \$_rc). Press Enter to exit.\"; fi; read -p ''"
+        return 0
+    fi
+    printf '%s' "echo '[sandy] ERROR: this sandy cannot run the antigravity agent yet (#611).' >&2; exit 1"
+}
+
 # Detect headless / one-shot mode — bypass tmux so output reaches the parent shell.
 # Triggered by -p / --print / --prompt in the forwarded args.
 _sandy_is_headless=false
@@ -1730,6 +1742,9 @@ _sandy_build_agent_cmd() {
         opencode) build_opencode_cmd ${_sandy_aa_pre[@]+"${_sandy_aa_pre[@]}"} "${@:2}" ;;
         grok)     build_grok_cmd     ${_sandy_aa_pre[@]+"${_sandy_aa_pre[@]}"} "${@:2}" ;;
         mirror)   build_mirror_cmd   ${_sandy_aa_pre[@]+"${_sandy_aa_pre[@]}"} "${@:2}" ;;
+        # No per-agent args lookup for antigravity yet (step 09 adds it, with the
+        # guarded _sandy_aa_pre form the other arms use), so nothing is prepended.
+        antigravity) build_antigravity_cmd "${@:2}" ;;
     esac
 }
 

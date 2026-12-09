@@ -32020,7 +32020,7 @@ check "§240(11) --validate-config agrees: workspace SANDY_CODEX_AUTH=oauth is f
     "$(_s240_vc '' 'SANDY_AGENT=codex')"
 # Mutation, in a temp copy: the two ordered arms become unmatchable labels. The
 # real script must report both keys; the mutant must report neither.
-sed -e 's/^        SANDY_CLAUDE_AUTH|SANDY_GEMINI_AUTH|SANDY_CODEX_AUTH|SANDY_OPENCODE_AUTH|SANDY_GROK_AUTH)$/        S240_MUTATED_AUTH)/' \
+sed -e 's/^        SANDY_CLAUDE_AUTH|SANDY_GEMINI_AUTH|SANDY_CODEX_AUTH|SANDY_OPENCODE_AUTH|SANDY_GROK_AUTH|SANDY_ANTIGRAVITY_AUTH)$/        S240_MUTATED_AUTH)/' \
     -e 's/^        SANDY_AGENT)$/        S240_MUTATED_AGENT)/' "$SANDY_SCRIPT" > "$_S240_D/sandy.mut"
 check "§240(12) mutation: with the ordered arms removed the same workspace file goes free, so (1)-(11) can fail (real: $(_s240_vc '' 'SANDY_AGENT=codex
 SANDY_CODEX_AUTH=oauth'); mutant: $(_s240_vc '' 'SANDY_AGENT=codex
@@ -38930,8 +38930,8 @@ check "§277(21b) --print-state lists sandy-antigravity among installed_images (
 # --- (22)-(24) --login, --help, generated files ----------------------------------
 _S277_LG_RC=0
 _S277_LG="$(cd "$_S277_T/psws" && env -i PATH="$PATH" HOME="$_S277_T/pshome" SANDY_HOME="$_S277_T/pshome/.sandy" bash "$SANDY_SCRIPT" --login antigravity </dev/null 2>&1)" || _S277_LG_RC=$?
-check "§277(22) sandy --login antigravity exits 1 saying it is not available yet, not that the agent is unknown (mutation: remove the arm; rc $_S277_LG_RC; got: $_S277_LG)" \
-    bash -c '[ "$1" = 1 ] && case "$2" in *"--login antigravity: not available yet"*) case "$2" in *"unknown agent"*) exit 1 ;; esac; exit 0 ;; esac; exit 1' _ "$_S277_LG_RC" "$_S277_LG"
+check "§277(22) sandy --login antigravity </dev/null exits 1 asking for an interactive terminal: the route exists now, so it is neither an unknown agent nor not available yet (mutation: remove the arm; rc $_S277_LG_RC; got: $_S277_LG)" \
+    bash -c '[ "$1" = 1 ] && case "$2" in *"interactive terminal"*) case "$2" in *"unknown agent"*|*"not available yet"*) exit 1 ;; esac; exit 0 ;; esac; exit 1' _ "$_S277_LG_RC" "$_S277_LG"
 _S277_HELP="$(env -i PATH="$PATH" HOME="$_S277_T/pshome" SANDY_HOME="$_S277_T/pshome/.sandy" bash "$SANDY_SCRIPT" --help 2>&1 || true)"
 check "§277(23) the --agent entry of --help names antigravity (mutation: drop it from the entry)" \
     bash -c 'printf "%s\n" "$1" | awk "/^  --agent <list>/ {on=1; next} on && /^  --/ {exit} on {print}" | grep -q antigravity' _ "$_S277_HELP"
@@ -38962,6 +38962,11 @@ _S278_INC='not complete in this sandy yet'
 # _s278_launch CASE [VAR=value ...] [-- sandy-args ...]: _a6_launch on the copy.
 _s278_launch() {
     local _s278_saved="$_A6_SCRIPT"
+    # Step 08: an antigravity launch with no credential is refused on a non-terminal
+    # stdin, so each case's $HOME holds a host ADC file: auto selects it and writes
+    # nothing into the sandbox homes this section measures.
+    mkdir -p "$_A6_DIR/$1/.config/gcloud"
+    printf '{}\n' > "$_A6_DIR/$1/.config/gcloud/application_default_credentials.json"
     _A6_SCRIPT="$_S278_L"
     _a6_launch "$@"
     _A6_SCRIPT="$_s278_saved"
@@ -39286,11 +39291,11 @@ check "§278(8a) a relaunch finds what agy wrote under both homes exactly as it 
     bash -c '[ "$1" = 0 ] && grep -q "antigravity-oauth-token f" "$2" && grep -q "credential-user-scope f" "$2" && cmp -s "$2" "$3"' _ "$_A6_RC" "$_S278_T/persist.before" "$_S278_T/persist.after"
 # (8b) links planted inside the homes are not followed.
 mkdir -p "$_S278_T/out1" "$_S278_T/out2"
-ln -s "$_S278_T/out1/target" "$_S278_AH/antigravity-cli/settings.json"
+ln -s "$_S278_T/out1/target" "$_S278_AH/antigravity-cli/installation_id"
 ln -s "$_S278_T/out2" "$_S278_AC/cache"
 _s278_launch a-alone A6_NET=1 -- --agent antigravity -p fixture
 check "§278(8b) links the agent planted inside the homes (a file link in gemini/antigravity-cli, a directory link in config/) are not followed: both targets stay empty and both links are unchanged (rc ${_A6_RC:-none})" \
-    bash -c '[ "$1" = 0 ] && [ -z "$(ls -A "$2/out1")" ] && [ -z "$(ls -A "$2/out2")" ] && [ "$(readlink "$3/antigravity-cli/settings.json")" = "$2/out1/target" ] && [ "$(readlink "$4/cache")" = "$2/out2" ]' _ "$_A6_RC" "$_S278_T" "$_S278_AH" "$_S278_AC"
+    bash -c '[ "$1" = 0 ] && [ -z "$(ls -A "$2/out1")" ] && [ -z "$(ls -A "$2/out2")" ] && [ "$(readlink "$3/antigravity-cli/installation_id")" = "$2/out1/target" ] && [ "$(readlink "$4/cache")" = "$2/out2" ]' _ "$_A6_RC" "$_S278_T" "$_S278_AH" "$_S278_AC"
 # (8c)-(8f) a link or a non-directory where a home goes is refused. Each fixture is a sandbox the real
 # sandy made, so only the planted path differs from a normal one.
 _s278_plant() {   # CASE KIND
@@ -39418,6 +39423,631 @@ unset _S278_T _S278_L _S278_NEEDLE1 _S278_NEEDLE2 _S278_INC _S278_AGY_H _S278_AG
 unset -f _s278_launch _s278_pairs _s278_dst_src _s278_manifest _s278_refused _s278_kill_tree _s278_bounded _s278_seed _s278_copy_ok _s278_mounts_ok \
     _s278_nogemini _s278_resolves_ok _s278_dirs_ok _s278_block _s278_combo_ok _s278_gctl _s278_gc_ok _s278_ca_ok _s278_old _s278_o_ok _s278_o_dirs _s278_top \
     _s278_plant _s278_plant_run _s278_link_refused _s278_rsy _s278_row _s278_contract_ok _s278_mkd _s278_mk_a_ok
+_a6_done
+echo ""
+
+section "§279: antigravity gets exactly one credential, chosen in order (the sandbox sign-in, then GEMINI_API_KEY with modelProvider gemini in agy's settings, then the host ADC file read-only with AGY_ADC_AUTH=true) or forced by SANDY_ANTIGRAVITY_AUTH, an ordered passive key; modelProvider is set only under api_key and removed otherwise, staged and never through a link; with no credential a --start, headless or non-terminal launch refuses naming sandy --login antigravity (.fatal, the client exits 6) and a terminal launch starts; sandy --login antigravity runs a one-shot sign-in session that passes no credential; no credential value is printed (#611)"
+# ============================================================
+_fx_a6
+# Every launch runs behind the A6 stubs: no Docker, tmux or network. The launches
+# that must reach docker run use a copy of sandy without step 06's "not complete
+# yet" block (still in force: no real launch can get there); (16) uses the real one.
+_S279_T="$(cd "$(mktemp -d)" && pwd -P)"
+_S279_L="$_S279_T/sandy-launchable"
+sed '/^# BEGIN antigravity incomplete/,/^# END antigravity incomplete/d' "$SANDY_SCRIPT" > "$_S279_L"
+chmod +x "$_S279_L"   # the --start client execs its own path
+_S279_K="gm-SECRET-K-a6"
+_S279_TOK="agy-token-SECRET-T"
+_S279_ADCJ='{"type":"authorized_user","refresh_token":"adc-SECRET-A"}'
+_S279_ADCP=/home/sandy/.config/gcloud/application_default_credentials.json
+_S279_NOTOOL_NODE="$_S279_T/nonode"; _path_farm "$_S279_NOTOOL_NODE" node
+_S279_NOTOOL="$_S279_T/notool"; _path_farm "$_S279_NOTOOL" node jq
+_S279_SUM_L="K=0 ADC=0 RO=0 AGY=0 GAC=0 MP=nofile LEFT=0"
+_S279_SUM_KEY="K=1 ADC=0 RO=0 AGY=0 GAC=0 MP=gemini LEFT=0"
+_S279_SUM_ADC="K=0 ADC=1 RO=1 AGY=1 GAC=1 MP=nofile LEFT=0"
+_S279_CASELIST="la o2a k2b d2c k2d d2e b3a b3b w5b h10a h10b t9a1 t9a2 t9a3 t9b1 t9b2 t9c t9cs t9d t9e t9f f11d f11e1 f11e2 f11f f11g r6a r6b r6c r6d r6e r6f r6g s7a s7b s7c p8a p8b g14 g14c v16a v16b"
+
+# _s279_launch CASE [VAR=value ...] [-- args]: _a6_launch on the copy.
+_s279_launch() {
+    local _saved="$_A6_SCRIPT"
+    _A6_SCRIPT="$_S279_L"
+    _a6_launch "$1" A6_NET=1 "${@:2}"
+    _A6_SCRIPT="$_saved"
+}
+# The launcher on a pty (a python driver, section-local; not named pty.py, which would shadow the module).
+_S279_PTY="$_A6_DIR/s279-ptydrive.py"
+cat > "$_S279_PTY" <<'PY'
+import os, pty, sys, select, time, signal
+argv = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    try: os.execvp(argv[0], argv)
+    finally: os._exit(127)
+buf = b''; deadline = time.time() + 90
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if fd in r:
+        try: d = os.read(fd, 4096)
+        except OSError: break
+        if not d: break
+        buf += d
+else:
+    os.kill(pid, signal.SIGKILL)
+_, st = os.waitpid(pid, 0)
+rc = os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st)
+sys.stdout.write(buf.decode('utf-8', 'replace'))
+sys.stdout.write('\nPTYDRIVE_RC=%d\n' % rc)
+PY
+# _s279_pty CASE [VAR=value ...] [-- args]: the copy on a pty.
+_s279_pty() {
+    local c="$_A6_DIR/$1" envs args; shift
+    envs=(); args=(-p fixture)
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+    if [ $# -gt 0 ]; then shift; args=("$@"); fi
+    rm -rf "$c/runs"; mkdir -p "$c/ws" "$c/sh" "$c/runs"; : > "$c/events.log"
+    (
+        for _v in $(compgen -e); do
+            case "$_v" in
+                SANDY_*|ANTHROPIC_*|CLAUDE_*|OPENAI_*|GEMINI_*|GOOGLE_*|XAI_*|REFLECTION_*|CODEX_*|OPENCODE_*|GROK_*|MIRROR_*|CMUX_*|TELEGRAM_*|DISCORD_*) unset "$_v" ;;
+            esac
+        done
+        unset GH_TOKEN GITHUB_TOKEN GH_HOST XDG_CONFIG_HOME SSH_AUTH_SOCK
+        cd "$c/ws" && env PATH="$_A6_DIR/bin:$PATH" HOME="$c" SANDY_HOME="$c/sh" \
+            A6_LOG="$c" A6_WS="$c/ws" A6_CWS=/home/sandy/ws A6_OS=Linux SANDY_EGRESS=off SANDY_OFFLINE=1 A6_NET=1 \
+            ${envs[@]+"${envs[@]}"} python3 "$_S279_PTY" bash "$_S279_L" ${args[@]+"${args[@]}"} </dev/null >"$c/out" 2>&1
+    ) || true
+    _A6_RC="$(sed -n 's/^PTYDRIVE_RC=\([0-9][0-9]*\).*/\1/p' "$c/out")"
+    [ -n "$_A6_RC" ] || _A6_RC=lost
+}
+_s279_kill_tree() {
+    local k
+    for k in $(pgrep -P "$1" 2>/dev/null || true); do _s279_kill_tree "$k"; done
+    kill -9 "$1" 2>/dev/null || true
+}
+# _s279_bounded SECS CASE ...: _s279_launch bounded by a poll loop (no GNU timeout).
+_s279_bounded() {
+    local secs="$1" c="$2" p n=0
+    shift 2
+    rm -f "$_A6_DIR/$c.rc"
+    ( _s279_launch "$c" "$@"; printf '%s\n' "$_A6_RC" > "$_A6_DIR/$c.rc" ) &
+    p=$!
+    while kill -0 "$p" 2>/dev/null && [ ! -f "$_A6_DIR/$c.rc" ] && [ "$n" -lt $((secs * 10)) ]; do
+        sleep 0.1; n=$((n + 1))
+    done
+    if [ -f "$_A6_DIR/$c.rc" ]; then
+        wait "$p" 2>/dev/null || true
+        _A6_RC="$(cat "$_A6_DIR/$c.rc")"
+    else
+        _s279_kill_tree "$p"
+        pkill -9 -f -- "$_A6_DIR/$c/" 2>/dev/null || true
+        wait "$p" 2>/dev/null || true
+        _A6_RC="hung-${secs}s"
+    fi
+}
+_s279_settings() {   # NAME -> the fixture settings.json content
+    case "$1" in
+        obj)    printf '%s' '{"trustedWorkspaces":["/w"],"modelProvider":"other","x":1}' ;;
+        plain)  printf '%s' '{"trustedWorkspaces":["/w"]}' ;;
+        nested) printf '%s' '{"x":{"modelProvider":"n"}}' ;;
+        bad)    printf '%s' 'not json' ;;
+        gem)    printf '%s' '{"trustedWorkspaces":["/w"],"modelProvider":"gemini"}' ;;
+    esac
+}
+# _s279_fx CASE WORD...: fixtures, written after the seed launch made the sandbox.
+_s279_fx() {
+    local c="$1" w sb ah home="$_A6_DIR/$1"; shift
+    sb="$(_a6_sandbox "$c")"; ah="$sb/antigravity/gemini"
+    for w in "$@"; do
+        case "$w" in
+            login)  mkdir -p "$ah/antigravity-cli"; printf '%s' "$_S279_TOK" > "$ah/antigravity-cli/antigravity-oauth-token"; chmod 600 "$ah/antigravity-cli/antigravity-oauth-token" ;;
+            adc)    mkdir -p "$home/.config/gcloud"; printf '%s\n' "$_S279_ADCJ" > "$home/.config/gcloud/application_default_credentials.json" ;;
+            settings=*) mkdir -p "$ah/antigravity-cli"; _s279_settings "${w#settings=}" > "$ah/antigravity-cli/settings.json" ;;
+            wscfg=*)  mkdir -p "$home/ws/.sandy"; printf 'SANDY_ANTIGRAVITY_AUTH=%s\n' "${w#wscfg=}" > "$home/ws/.sandy/config" ;;
+            hostcfg=*) printf 'SANDY_ANTIGRAVITY_AUTH=%s\n' "${w#hostcfg=}" > "$home/sh/config" ;;
+            leftover) mkdir -p "$ah/antigravity-cli"; printf 'x' > "$ah/antigravity-cli/settings.json.sandy-launch.old0" ;;
+            slink)  mkdir -p "$ah/antigravity-cli" "$_S279_T/out/$c"; printf '%s' '{"modelProvider":"x"}' > "$_S279_T/out/$c/t.json"
+                    ln -s "$_S279_T/out/$c/t.json" "$ah/antigravity-cli/settings.json" ;;
+            dlink)  mkdir -p "$ah" "$_S279_T/out/$c/dir"; printf '%s' '{"modelProvider":"x"}' > "$_S279_T/out/$c/dir/settings.json"
+                    ln -s "$_S279_T/out/$c/dir" "$ah/antigravity-cli" ;;
+            tlink)  mkdir -p "$ah/antigravity-cli" "$_S279_T/out/$c"; printf '%s' "$_S279_TOK" > "$_S279_T/out/$c/tok"
+                    ln -s "$_S279_T/out/$c/tok" "$ah/antigravity-cli/antigravity-oauth-token" ;;
+        esac
+    done
+}
+# _s279_go CASE "WORDS" [VAR=value ...] [-- args]: a real-sandy seed launch (so the sandbox exists), the fixtures, then the copy.
+_s279_go() {
+    local c="$1" w="$2"; shift 2
+    _a6_launch "$c" A6_NET=1 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+    [ "$_A6_RC" = 0 ] || echo "seed launch of $c failed: rc $_A6_RC" > "$_A6_DIR/$c.seedfail"
+    # shellcheck disable=SC2086
+    _s279_fx "$c" $w
+    _s279_launch "$c" "$@"
+}
+_S279_ARGS=(-- --agent antigravity -p fixture)
+_s279_mp() {   # CASE -> gemini | other | none | nofile | bad (the top-level modelProvider of the final settings.json)
+    local f; f="$(_a6_sandbox "$1")/antigravity/gemini/antigravity-cli/settings.json"
+    [ -f "$f" ] || { echo nofile; return 0; }
+    python3 -I - "$f" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("bad"); sys.exit(0)
+if not isinstance(d, dict) or "modelProvider" not in d:
+    print("none")
+else:
+    print("gemini" if d["modelProvider"] == "gemini" else "other")
+PY
+}
+_s279_keys() {   # CASE -> the top-level keys of the final settings.json except modelProvider, comma-joined
+    python3 -I - "$(_a6_sandbox "$1")/antigravity/gemini/antigravity-cli/settings.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    print(",".join(sorted(k for k in d if k != "modelProvider")))
+except Exception:
+    print("unreadable")
+PY
+}
+_s279_summary() {   # CASE
+    local c="$1" a envf k=0 adc=0 ro=0 agy=0 gac=0 line left=0 f
+    a="$(_a6_agent_args "$c")"
+    [ -n "$a" ] || { echo "NOARGS"; return 0; }
+    envf="${a%.args}.envfile"
+    if [ -f "$envf" ]; then k="$(grep -c '^GEMINI_API_KEY=' "$envf" || true)"; fi
+    line="$(awk -v d="$_S279_ADCP" 'p == "-v" && index($0, ":" d) > 0 { print; exit } { p = $0 }' "$a")"
+    if [ -n "$line" ]; then adc=1; case "$line" in *:ro) ro=1 ;; esac; fi
+    if _a6_pair "$a" -e AGY_ADC_AUTH=true; then agy=1; fi
+    if _a6_pair "$a" -e "GOOGLE_APPLICATION_CREDENTIALS=$_S279_ADCP"; then gac=1; fi
+    for f in "$(_a6_sandbox "$c")"/antigravity/gemini/antigravity-cli/*.sandy-launch.*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        left=$((left + 1))
+    done
+    printf 'K=%s ADC=%s RO=%s AGY=%s GAC=%s MP=%s LEFT=%s' "$k" "$adc" "$ro" "$agy" "$gac" "$(_s279_mp "$c")" "$left"
+}
+_s279_adc_src() {   # CASE -> the host path mounted at the ADC destination
+    local a; a="$(_a6_agent_args "$1")"; [ -n "$a" ] || return 0
+    awk -v d="$_S279_ADCP" 'p == "-v" && index($0, ":" d) > 0 { v = $0; sub(/:ro$/, "", v); sub(/:[^:]*$/, "", v); print v; exit } { p = $0 }' "$a"
+}
+# CASE: a launch that ran to docker run, rc 0.
+_s279_ran() { [ "${_A6_RC:-}" = 0 ] && [ -s "$_A6_DIR/$1/out" ] && [ -n "$(_a6_agent_args "$1")" ]; }
+# CASE NEEDLE [RC]: prints what is wrong, nothing when the launch was refused for want of an Antigravity credential.
+_s279_refused() {
+    local c="$1" o="$_A6_DIR/$1/out"
+    [ "${_A6_RC:-}" = "${3:-1}" ] || echo "rc is ${_A6_RC:-none}, not ${3:-1}"
+    [ -s "$o" ] || echo "no output: the probe did not run"
+    grep -qF -- "Refusing to start Antigravity" "$o" 2>/dev/null || echo "no 'Refusing to start Antigravity'"
+    grep -qF -- "$2" "$o" 2>/dev/null || echo "no '$2'"
+    [ -z "$(_a6_agent_args "$c")" ] || echo "an agent container was run"
+    ! grep -q '^docker run' "$_A6_DIR/$c/events.log" 2>/dev/null || echo "docker run was recorded"
+    return 0
+}
+# CASE: a started launch (rc 0, an agent run, no refusal).
+_s279_started() {
+    local c="$1" o="$_A6_DIR/$1/out"
+    [ "${_A6_RC:-}" = "${2:-0}" ] || echo "rc is ${_A6_RC:-none}, not ${2:-0}"
+    [ -n "$(_a6_agent_args "$c")" ] || echo "no agent container was run"
+    ! grep -qF -- "Refusing to start" "$o" 2>/dev/null || echo "refused"
+    return 0
+}
+
+# --- (0) the launchable copy is the real sandy minus exactly step 06's block ---------
+_s279_copy_ok() {
+    local n d
+    grep -qF -- "The antigravity agent is not complete in this sandy yet" "$SANDY_SCRIPT" || { echo "real sandy lacks the needle"; return 0; }
+    [ "$(grep -c '^# BEGIN antigravity incomplete\|^# END antigravity incomplete' "$SANDY_SCRIPT")" = 2 ] || echo "real sandy lacks a marker"
+    ! grep -q 'antigravity incomplete\|not complete in this sandy yet' "$_S279_L" || echo "the copy still holds part of the block"
+    n="$(awk '/^# BEGIN antigravity incomplete/ {on=1} on {c++} /^# END antigravity incomplete/ {on=0} END {print c+0}' "$SANDY_SCRIPT")"
+    d="$(diff "$SANDY_SCRIPT" "$_S279_L" || true)"
+    ! printf '%s\n' "$d" | grep -q '^>' || echo "the copy adds lines"
+    [ "$(printf '%s\n' "$d" | grep -c '^<')" = "$n" ] && [ "$n" -gt 0 ] || echo "diff removes $(printf '%s\n' "$d" | grep -c '^<') lines, the block has $n"
+    bash -n "$_S279_L" || echo "the copy does not parse"
+}
+check "§279(0) the launchable copy is the real sandy minus exactly step 06's block (mutation: a sed that matches nothing leaves the block in and every copy launch refuses)" \
+    test -z "$(_s279_copy_ok)"
+
+# --- launches, side by side ------------------------------------------------------
+_a6_bg la _s279_go la "login" GEMINI_API_KEY=$_S279_K "${_S279_ARGS[@]}"
+_a6_bg o2a _s279_go o2a "login adc" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=oauth "${_S279_ARGS[@]}"
+_a6_bg k2b _s279_go k2b "login adc" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=api_key "${_S279_ARGS[@]}"
+_a6_bg d2c _s279_go d2c "login adc" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=adc "${_S279_ARGS[@]}"
+_a6_bg k2d _s279_go k2d "adc" GEMINI_API_KEY=$_S279_K "${_S279_ARGS[@]}"
+_a6_bg d2e _s279_go d2e "adc" "${_S279_ARGS[@]}"
+_a6_bg b3a _s279_go b3a "login" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=bogus "${_S279_ARGS[@]}"
+_a6_bg b3b _s279_go b3b "login" GEMINI_API_KEY=$_S279_K "SANDY_ANTIGRAVITY_AUTH=a b;c" "${_S279_ARGS[@]}"
+_a6_bg w5b _s279_go w5b "login adc wscfg=adc" GEMINI_API_KEY=$_S279_K "${_S279_ARGS[@]}"
+
+_a6_join la
+_S279_SUM="$(_s279_summary la)"
+check "§279(1) with a sandbox sign-in and GEMINI_API_KEY both present, auto passes only the sign-in: no key in the env-file, no ADC, no AGY_ADC_AUTH, no modelProvider (mutation: auto tries the key first; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ -n "$2" ] && [ "$3" = "$4" ]' _ "${_A6_RC:-none}" "$(_a6_agent_args la)" "$_S279_SUM" "$_S279_SUM_L"
+check "§279(1b) ... and says so: it names the sign-in it uses and warns that GEMINI_API_KEY is not passed, naming SANDY_ANTIGRAVITY_AUTH=api_key" \
+    bash -c 'o="$1/la/out"; grep -qF "Using the Antigravity sign-in" "$o" && grep -F "GEMINI_API_KEY is set, but Antigravity uses" "$o" | grep -qF "SANDY_ANTIGRAVITY_AUTH=api_key"' _ "$_A6_DIR"
+
+_a6_join o2a
+_S279_SUM="$(_s279_summary o2a)"
+check "§279(2a) SANDY_ANTIGRAVITY_AUTH=oauth with a sign-in, a key and an ADC file present passes none of them (mutation: forward the key whatever was selected; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_L"
+_a6_join k2b
+_S279_SUM="$(_s279_summary k2b)"
+check "§279(2b) api_key passes the key through the env-file once and sets modelProvider gemini in agy's settings, and nothing else; the staged file was applied (LEFT=0) (mutation: the settings write never sets it; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_KEY"
+_a6_join d2c
+_S279_SUM="$(_s279_summary d2c)"
+check "§279(2c) adc passes the host ADC file read-only at the container path (its source is exactly the host file) with GOOGLE_APPLICATION_CREDENTIALS and AGY_ADC_AUTH=true, and no key (mutation: drop AGY_ADC_AUTH or the :ro; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ "$4" = "$5" ]' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_ADC" "$(_s279_adc_src d2c)" "$_A6_DIR/d2c/.config/gcloud/application_default_credentials.json"
+_a6_join k2d
+_S279_SUM="$(_s279_summary k2d)"
+check "§279(2d) auto with a key and an ADC file but no sign-in chooses the key, as (2b); antigravity-cli/ was created for the write (mutation: auto prefers the ADC file; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ -d "$4/antigravity/gemini/antigravity-cli" ]' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_KEY" "$(_a6_sandbox k2d)"
+_a6_join d2e
+_S279_SUM="$(_s279_summary d2e)"
+check "§279(2e) auto with only an ADC file chooses it, as (2c), and creates nothing in the home: antigravity-cli/ does not exist (rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ ! -e "$4/antigravity/gemini/antigravity-cli" ]' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_ADC" "$(_a6_sandbox d2e)"
+
+_a6_join b3a
+_S279_SUM="$(_s279_summary b3a)"
+check "§279(3a) an invalid value warns, naming the key and the four valid values, and behaves as auto: the same outcome as (1) (mutation: skip the enum check; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && grep -qF "SANDY_ANTIGRAVITY_AUTH=bogus is not one of auto, oauth, api_key, adc; using auto" "$4/b3a/out"' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_L" "$_A6_DIR"
+_a6_join b3b
+_S279_SUM="$(_s279_summary b3b)"
+check "§279(3b) a value with a space and a semicolon is not echoed: the line says (value not shown), the value appears nowhere in the output, and the launch is as (1) (mutation: echo the value raw; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && grep -qF "SANDY_ANTIGRAVITY_AUTH=(value not shown) is not one of" "$4/b3b/out" && ! grep -qF "a b;c" "$4/b3b/out"' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_L" "$_A6_DIR"
+
+# --- (5) the ordered gate ------------------------------------------------------------
+_S279_DEFS="$(sed -n '/^SANDY_PRIVILEGED_KEYS=(/,/^)$/p; /^SANDY_PASSIVE_KEYS=(/,/^)$/p; /^SANDY_ENV_ONLY_KEYS=(/,/^)$/p' "$SANDY_SCRIPT")
+$(sed -n '/^_key_in_list()/,/^}$/p; /^_sandy_passive_value_privileged()/,/^}$/p; /^_sandy_expand_agent_alias()/,/^}$/p; /^_load_sandy_config()/,/^}$/p' "$SANDY_SCRIPT")"
+mkdir -p "$_S279_T/ld"
+# $1 host file body  $2 workspace .sandy/config body  [$3 .sandy/.secrets body] -> the key's value, then PENDING=
+_s279_load() {
+    local h="$1" w="$2" x="${3:-}"
+    printf '%s\n' "$h" > "$_S279_T/ld/host"; printf '%s\n' "$w" > "$_S279_T/ld/ws"; printf '%s\n' "$x" > "$_S279_T/ld/sec"
+    env -i PATH="$PATH" bash -c '
+        set -euo pipefail
+        eval "$1"
+        _SANDY_ENV_SET_KEYS=(); _PASSIVE_PRIVILEGED_PENDING=(); _PASSIVE_PRIVILEGED_SOURCES=()
+        _SANDY_EXTRA_ENV_HOST_LISTS=(); _SANDY_EXTRA_ENV_WS_LISTS=()
+        _load_sandy_config "$2/host" privileged
+        _load_sandy_config "$2/ws" passive
+        _load_sandy_config "$2/sec" passive
+        printf "SANDY_ANTIGRAVITY_AUTH=%s\n" "${SANDY_ANTIGRAVITY_AUTH:--unset-}"
+        printf "PENDING=%s\n" "${_PASSIVE_PRIVILEGED_PENDING[*]-}"' _ "$_S279_DEFS" "$_S279_T/ld" 2>&1 || printf 'RC=%s\n' "$?"
+}
+_S279_A="$(_s279_load '' 'SANDY_ANTIGRAVITY_AUTH=oauth')"
+check "§279(5a1) a workspace oauth with no host value is queued for approval and not exported (mutation: remove the key from the ordered arm; got: $(printf '%s' "$_S279_A" | tr '\n' ';'))" \
+    bash -c 'grep -qx "SANDY_ANTIGRAVITY_AUTH=-unset-" <<<"$1" && grep -qx "PENDING=SANDY_ANTIGRAVITY_AUTH=oauth" <<<"$1"' _ "$_S279_A"
+_S279_A="$(_s279_load '' 'SANDY_ANTIGRAVITY_AUTH=adc')"
+check "§279(5a2) a workspace adc with no host value is queued and not exported (got: $(printf '%s' "$_S279_A" | tr '\n' ';'))" \
+    bash -c 'grep -qx "SANDY_ANTIGRAVITY_AUTH=-unset-" <<<"$1" && grep -qx "PENDING=SANDY_ANTIGRAVITY_AUTH=adc" <<<"$1"' _ "$_S279_A"
+_S279_A="$(_s279_load '' 'SANDY_ANTIGRAVITY_AUTH=api_key')"
+check "§279(5a3) a workspace api_key is exported with nothing pending (got: $(printf '%s' "$_S279_A" | tr '\n' ';'))" \
+    bash -c 'grep -qx "SANDY_ANTIGRAVITY_AUTH=api_key" <<<"$1" && grep -qx "PENDING=" <<<"$1"' _ "$_S279_A"
+_S279_A="$(_s279_load 'SANDY_ANTIGRAVITY_AUTH=oauth' 'SANDY_ANTIGRAVITY_AUTH=oauth')"
+check "§279(5a4) a workspace oauth over a host oauth is free: the baseline is the host value (mutation: leave the key out of the baseline snapshot list; got: $(printf '%s' "$_S279_A" | tr '\n' ';'))" \
+    bash -c 'grep -qx "SANDY_ANTIGRAVITY_AUTH=oauth" <<<"$1" && grep -qx "PENDING=" <<<"$1"' _ "$_S279_A"
+_S279_A="$(_s279_load 'SANDY_ANTIGRAVITY_AUTH=oauth' 'SANDY_ANTIGRAVITY_AUTH=api_key' 'SANDY_ANTIGRAVITY_AUTH=oauth')"
+check "§279(5a5) .sandy/config api_key then .sandy/.secrets oauth, over a host oauth, is free: the baseline is the host's, not the file before (got: $(printf '%s' "$_S279_A" | tr '\n' ';'))" \
+    bash -c 'grep -qx "SANDY_ANTIGRAVITY_AUTH=oauth" <<<"$1" && grep -qx "PENDING=" <<<"$1"' _ "$_S279_A"
+_a6_join w5b
+_S279_SUM="$(_s279_summary w5b)"
+check "§279(5b) a non-terminal launch whose workspace .sandy/config sets adc (gated) drops it and auto chooses the sign-in: the outcome of (1) (mutation: remove the key from the ordered arm and adc is honoured; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_L"
+mkdir -p "$_S279_T/vc/sh" "$_S279_T/vc/ws/.sandy"
+_s279_vc() {   # workspace config body -> the keys requiring approval
+    printf '%s\n' "$1" > "$_S279_T/vc/ws/.sandy/config"
+    env -i PATH="$PATH" HOME="$_S279_T/vc" SANDY_HOME="$_S279_T/vc/sh" bash "$SANDY_SCRIPT" --validate-config "$_S279_T/vc/ws/.sandy/config" 2>/dev/null \
+        | python3 -c 'import json,sys; print("|" + ",".join(json.load(sys.stdin)["privileged_keys_requiring_approval"]) + "|")' 2>/dev/null || echo ERR
+}
+check "§279(5c) --validate-config lists SANDY_ANTIGRAVITY_AUTH for a workspace file that sets adc, and not for one that sets api_key (the control; got: $(_s279_vc 'SANDY_ANTIGRAVITY_AUTH=adc') / $(_s279_vc 'SANDY_ANTIGRAVITY_AUTH=api_key'))" \
+    bash -c '[ "$1" = "|SANDY_ANTIGRAVITY_AUTH|" ] && [ "$2" = "||" ]' _ "$(_s279_vc 'SANDY_ANTIGRAVITY_AUTH=adc')" "$(_s279_vc 'SANDY_ANTIGRAVITY_AUTH=api_key')"
+
+# --- (6)-(7) no credential ----------------------------------------------------------
+_S279_DL_C="$_A6_DIR/r6c/dlog"
+_a6_bg r6a _s279_pty r6a -- --agent antigravity -p fixture
+_a6_bg r6b _s279_launch r6b -- --agent antigravity
+_a6_bg r6c _s279_launch r6c SANDY_AGENT=antigravity SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_S279_DL_C" A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/r6c/ws"
+_a6_bg r6e _s279_launch r6e SANDY_AGENT=claude,antigravity ANTHROPIC_API_KEY=sk-fixture-a6 --
+_a6_bg r6f _s279_go r6f "" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=oauth "${_S279_ARGS[@]}"
+_a6_bg r6g _s279_go r6g "login" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=adc "${_S279_ARGS[@]}"
+_a6_bg s7a _s279_pty s7a --  --agent antigravity
+_a6_bg s7b _s279_pty s7b ANTHROPIC_API_KEY=sk-fixture-a6 -- --agent claude,antigravity -p fixture
+_a6_bg s7c _s279_pty s7c ANTHROPIC_API_KEY=sk-fixture-a6 -- --agent antigravity,claude -p fixture
+_a6_join r6a
+check "§279(6a) no sign-in, key or ADC, headless -p of antigravity on a pty: refused naming sandy --login antigravity, no agent run (mutation: delete the _sandy_refuse_no_credential call; rc ${_A6_RC:-none})" \
+    test -z "$(_s279_refused r6a "sandy --login antigravity")"
+_a6_join r6b
+check "§279(6b) the same, interactive with stdin not a terminal: refused (rc ${_A6_RC:-none})" \
+    test -z "$(_s279_refused r6b "sandy --login antigravity")"
+check "§279(6h) the refusal names the token path under the case's own sandbox (looked for ...)" \
+    bash -c 'grep -qF "looked for $1/antigravity/gemini/antigravity-cli/antigravity-oauth-token" "$2"' _ "$(_a6_sandbox r6b)" "$_A6_DIR/r6b/out"
+_a6_join r6c
+check "§279(6c) the --start supervisor with no credential: refused, and the .fatal marker is written (mutation: drop _sandy_daemon_fatal; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && [ -e "$2.fatal" ]' _ "$(_s279_refused r6c "sandy --login antigravity")" "$_S279_DL_C"
+_s279_bounded 60 r6d SANDY_AGENT=antigravity -- --start --workspace "$_A6_DIR/r6d/ws"
+check "§279(6d) the real --start client with no credential exits exactly 6 within the bound and prints the refusal (mutation: no .fatal marker -> hung-60s; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 6 ] && grep -qF "Refusing to start Antigravity:" "$2/out" && grep -qF "refused before it could become ready" "$2/out"' _ "${_A6_RC:-none}" "$_A6_DIR/r6d"
+_a6_join r6e
+check "§279(6e) claude,antigravity with a Claude key and stdin not a terminal: refused naming Antigravity (every member of a combo counts) (rc ${_A6_RC:-none})" \
+    test -z "$(_s279_refused r6e "sandy --login antigravity")"
+_a6_join r6f
+check "§279(6f) oauth forced with only GEMINI_API_KEY set: refused, and the reason says GEMINI_API_KEY and ADC are not used in this mode (rc ${_A6_RC:-none})" \
+    test -z "$(_s279_refused r6f "GEMINI_API_KEY and ADC are not used")"
+_a6_join r6g
+check "§279(6g) adc forced with a sign-in and a key but no host ADC file: refused naming application_default_credentials.json (rc ${_A6_RC:-none})" \
+    test -z "$(_s279_refused r6g "application_default_credentials.json")"
+_a6_join s7a
+check "§279(7a) on a terminal with nothing, antigravity still starts, with the attended warning that agy shows its sign-in (rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && grep -qF "agy will show its sign-in" "$2/s7a/out"' _ "$(_s279_started s7a)" "$_A6_DIR"
+_a6_join s7b
+check "§279(7b) claude,antigravity headless on a pty with a Claude key: starts, since antigravity is not the first agent (mutation: the helper ignores the first-agent rule; rc ${_A6_RC:-none})" \
+    test -z "$(_s279_started s7b)"
+_a6_join s7c
+check "§279(7c) antigravity,claude headless on a pty with no Antigravity credential: refused (rc ${_A6_RC:-none})" \
+    test -z "$(_s279_refused s7c "sandy --login antigravity")"
+
+# --- (8) opencode carries the key once --------------------------------------------------
+_a6_bg p8a _s279_go p8a "login" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=oauth -- --agent antigravity,opencode -p fixture
+_a6_bg p8b _s279_go p8b "login" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=api_key -- --agent antigravity,opencode -p fixture
+_a6_join p8a
+_S279_SUM="$(_s279_summary p8a)"
+check "§279(8a) antigravity,opencode under oauth: GEMINI_API_KEY is in the env-file exactly once (opencode reads it), agy gets no modelProvider, and a line says why (mutation: drop '! _sandy_agent_has antigravity' from the opencode condition -> K=2; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "K=1 ADC=0 RO=0 AGY=0 GAC=0 MP=nofile LEFT=0" ] && grep -qF "opencode is in this combo" "$3/p8a/out"' _ "${_A6_RC:-none}" "$_S279_SUM" "$_A6_DIR"
+_a6_join p8b
+_S279_SUM="$(_s279_summary p8b)"
+check "§279(8b) antigravity,opencode under api_key: the key is in the env-file once and modelProvider is gemini (rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_KEY"
+
+# --- (9) modelProvider is managed in all three tool branches ---------------------------
+_S279_NP="PATH=$_A6_DIR/bin:$_S279_NOTOOL_NODE"
+_S279_NT="PATH=$_A6_DIR/bin:$_S279_NOTOOL"
+_a6_bg t9a1 _s279_go t9a1 "login settings=obj" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=api_key "${_S279_ARGS[@]}"
+_a6_bg t9a2 _s279_go t9a2 "login settings=obj" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=api_key "$_S279_NP" "${_S279_ARGS[@]}"
+_a6_bg t9a3 _s279_go t9a3 "login settings=obj" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=api_key "$_S279_NT" "${_S279_ARGS[@]}"
+_a6_bg t9b1 _s279_go t9b1 "login settings=obj" SANDY_ANTIGRAVITY_AUTH=oauth "${_S279_ARGS[@]}"
+_a6_bg t9b2 _s279_go t9b2 "login settings=obj" SANDY_ANTIGRAVITY_AUTH=oauth "$_S279_NP" "${_S279_ARGS[@]}"
+_a6_bg t9c _s279_go t9c "login settings=obj" SANDY_ANTIGRAVITY_AUTH=oauth "$_S279_NT" "${_S279_ARGS[@]}"
+_a6_bg t9cs _s279_go t9cs "login settings=obj" SANDY_ANTIGRAVITY_AUTH=oauth "$_S279_NT" SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_A6_DIR/t9cs/dlog" A6_TERM_ON_DETACH=1 -- --agent antigravity --start --workspace "$_A6_DIR/t9cs/ws"
+_a6_bg t9d _s279_go t9d "login settings=plain" SANDY_ANTIGRAVITY_AUTH=oauth "$_S279_NT" "${_S279_ARGS[@]}"
+_a6_bg t9e _s279_go t9e "login settings=nested" SANDY_ANTIGRAVITY_AUTH=oauth "$_S279_NT" "${_S279_ARGS[@]}"
+_a6_bg t9f _s279_go t9f "login settings=bad" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=api_key "${_S279_ARGS[@]}"
+_s279_9() {   # CASE WANT-MP: ran, modelProvider as wanted, and the other keys kept
+    local c="$1"
+    _s279_ran "$c" || echo "did not run: rc ${_A6_RC:-none}"
+    [ "$(_s279_mp "$c")" = "$2" ] || echo "MP is $(_s279_mp "$c"), not $2"
+    [ "$(_s279_keys "$c")" = "trustedWorkspaces,x" ] || echo "keys: $(_s279_keys "$c")"
+    return 0
+}
+for _c in t9a1 t9a2 t9a3; do
+    _a6_join "$_c"
+    check "§279(9a) api_key replaces a planted modelProvider with gemini and keeps trustedWorkspaces and x, case $_c ($(case $_c in t9a1) echo node;; t9a2) echo jq;; *) echo no tool;; esac) (mutation: _sandy_agy_settings_sync never sets; rc ${_A6_RC:-none})" \
+        test -z "$(_s279_9 "$_c" gemini)"
+done
+for _c in t9b1 t9b2; do
+    _a6_join "$_c"
+    check "§279(9b) oauth removes a planted modelProvider and keeps trustedWorkspaces and x, case $_c ($(case $_c in t9b1) echo node;; *) echo jq;; esac)) (mutation: WANT=none returns at once; rc ${_A6_RC:-none})" \
+        test -z "$(_s279_9 "$_c" none)"
+done
+_a6_join t9c
+check "§279(9c) no node or jq, a settings.json holding modelProvider that must go: the launch is refused naming settings.json, node or jq and the entry to delete, no agent run, the file byte-identical (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 1 ] && grep -qF "settings.json" "$2/t9c/out" && grep -qF "node or jq" "$2/t9c/out" && grep -qF "delete the \"modelProvider\" entry" "$2/t9c/out" && [ -z "$3" ] && [ "$(cat "$4")" = "$5" ]' _ "${_A6_RC:-none}" "$_A6_DIR" "$(_a6_agent_args t9c)" "$(_a6_sandbox t9c)/antigravity/gemini/antigravity-cli/settings.json" "$(_s279_settings obj)"
+_a6_join t9cs
+check "§279(9c2) ... and under the supervisor it writes the .fatal marker (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 1 ] && [ -e "$2/t9cs/dlog.fatal" ] && [ -z "$3" ]' _ "${_A6_RC:-none}" "$_A6_DIR" "$(_a6_agent_args t9cs)"
+_a6_join t9d
+check "§279(9d) no node or jq, a settings.json without modelProvider: the launch runs and the file is byte-identical (the control for (9c); rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -n "$2" ] && [ "$(cat "$3")" = "$4" ]' _ "${_A6_RC:-none}" "$(_a6_agent_args t9d)" "$(_a6_sandbox t9d)/antigravity/gemini/antigravity-cli/settings.json" "$(_s279_settings plain)"
+_a6_join t9e
+check "§279(9e) no node or jq, modelProvider only nested: the launch runs and the file is byte-identical (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -n "$2" ] && [ "$(cat "$3")" = "$4" ]' _ "${_A6_RC:-none}" "$(_a6_agent_args t9e)" "$(_a6_sandbox t9e)/antigravity/gemini/antigravity-cli/settings.json" "$(_s279_settings nested)"
+_a6_join t9f
+check "§279(9f) api_key over a settings.json that is not JSON: refused with 'is not a JSON object', no agent run, the file untouched (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 1 ] && grep -qF "is not a JSON object" "$2/t9f/out" && [ -z "$3" ] && [ "$(cat "$4")" = "not json" ]' _ "${_A6_RC:-none}" "$_A6_DIR" "$(_a6_agent_args t9f)" "$(_a6_sandbox t9f)/antigravity/gemini/antigravity-cli/settings.json"
+
+# --- (10) api_key with no key falls back ---------------------------------------------------
+_a6_bg h10a _s279_go h10a "login adc hostcfg=adc wscfg=api_key" "${_S279_ARGS[@]}"
+_a6_bg h10b _s279_go h10b "login wscfg=api_key" "${_S279_ARGS[@]}"
+_a6_join h10a
+_S279_SUM="$(_s279_summary h10a)"
+check "§279(10a) host config adc, workspace api_key (free), no key: it warns and uses 'adc', the mode the host chose (mutation: drop the no-key fallback; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && grep -qF "using '"'"'adc'"'"'" "$4/h10a/out"' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_ADC" "$_A6_DIR"
+_a6_join h10b
+_S279_SUM="$(_s279_summary h10b)"
+check "§279(10b) no host value, workspace api_key, no key, a sign-in: it warns 'using auto' and uses the sign-in, as (1) without the key warning (rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && grep -qF "GEMINI_API_KEY is not set; using auto" "$4/h10b/out" && ! grep -qF "GEMINI_API_KEY is set, but" "$4/h10b/out"' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_L" "$_A6_DIR"
+
+# --- (11) staging and links --------------------------------------------------------------
+_S279_UNIT="$(sed -n '/^_sandy_agy_settings_refuse() {/,/^}$/p; /^_sandy_agy_settings_sync() {/,/^}$/p; /^_sandy_stage_begin() {/,/^}$/p; /^_sandy_same_content() {/,/^}$/p; /^_sandy_stage_commit() {/,/^}$/p; /^_sandy_json_set_top() {/,/^}$/p; /^_sandy_path_symlink_component() {/,/^}$/p' "$SANDY_SCRIPT")
+$(grep -m1 '^_sandy_staged_name()' "$SANDY_SCRIPT")
+$(grep -m1 '^_SANDY_STAGED=' "$SANDY_SCRIPT")"
+_s279_unit() {   # DIR WANT -> "rc=<rc> STAGED=<list>"
+    env -i PATH="$PATH" U="$_S279_UNIT" D="$1" W="$2" bash -c '
+        set -euo pipefail
+        eval "$U"
+        SANDBOX_DIR="$D"; _sandy_launch_id=t1
+        rc=0; _sandy_agy_settings_sync "$W" 2>&1 || rc=$?
+        printf "rc=%s STAGED=%s\n" "$rc" "$_SANDY_STAGED"' 2>&1
+}
+_S279_U="$_S279_T/u1"; mkdir -p "$_S279_U/antigravity/gemini/antigravity-cli"
+_S279_UF="$_S279_U/antigravity/gemini/antigravity-cli/settings.json"
+printf '{"trustedWorkspaces":["/w"]}\n' > "$_S279_UF"
+_S279_INO="$(ls -i "$_S279_UF" | awk '{print $1}')"
+_S279_UO="$(_s279_unit "$_S279_U" gemini)"
+check "§279(11a) the writer stages: the target keeps its inode and bytes, settings.json.sandy-launch.t1 holds modelProvider gemini with mode 0600, and the target is listed in _SANDY_STAGED (mutation: write the target in place; got: $_S279_UO)" \
+    bash -c '[ "$1" = "rc=0 STAGED=$2" ] && [ "$(ls -i "$2" | awk "{print \$1}")" = "$3" ] && [ "$(cat "$2")" = "{\"trustedWorkspaces\":[\"/w\"]}" ] && python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get(\"modelProvider\") == \"gemini\" and d.get(\"trustedWorkspaces\") == [\"/w\"] else 1)" "$2.sandy-launch.t1" && [ "$(ls -l "$2.sandy-launch.t1" | cut -c1-10)" = "-rw-------" ]' _ "$_S279_UO" "$_S279_UF" "$_S279_INO"
+_S279_U2="$_S279_T/u2"; mkdir -p "$_S279_U2/antigravity/gemini/antigravity-cli"
+printf '{"modelProvider":"gemini","trustedWorkspaces":["/w"]}\n' > "$_S279_U2/antigravity/gemini/antigravity-cli/settings.json"
+_S279_UO2="$(_s279_unit "$_S279_U2" gemini)"
+check "§279(11a2) run again on a target that already has it (the control): rc 0, nothing staged, no staged file left (got: $_S279_UO2)" \
+    bash -c '[ "$1" = "rc=0 STAGED=" ] && [ ! -e "$2/antigravity/gemini/antigravity-cli/settings.json.sandy-launch.t1" ]' _ "$_S279_UO2" "$_S279_U2"
+_S279_TMPL="${SANDY_SCRIPT%/sandy}/templates/user-setup.sh.tmpl"
+_S279_LOOP="$(awk '/^case "\$\{SANDY_LAUNCH_ID:-\}" in$/ {on=1} on {print} on && /^esac$/ {exit}' "$_S279_TMPL")"
+mkdir -p "$_S279_T/h1/.gemini/antigravity-cli"
+printf 'old\n' > "$_S279_T/h1/.gemini/antigravity-cli/settings.json"
+printf 'staged-content\n' > "$_S279_T/h1/.gemini/antigravity-cli/settings.json.sandy-launch.ID9"
+_S279_LO="$(env -i PATH="$PATH" HOME="$_S279_T/h1" SANDY_LAUNCH_ID=ID9 L="$_S279_LOOP" bash -c 'sandy_err() { echo "ERR $*"; }; eval "$L"; echo done' 2>&1)"
+check "§279(11b) user-setup.sh's rename loop, extracted from the generated template, moves the staged antigravity-cli/settings.json onto its target and leaves no staged name (mutation: leave antigravity-cli out of the loop; got: $_S279_LO)" \
+    bash -c '[ "$1" = done ] && [ "$(cat "$2/.gemini/antigravity-cli/settings.json")" = staged-content ] && [ ! -e "$2/.gemini/antigravity-cli/settings.json.sandy-launch.ID9" ] && [ -n "$3" ]' _ "$_S279_LO" "$_S279_T/h1" "$_S279_LOOP"
+_S279_APPLY="$(sed -n '/^_sandy_launch_apply_staged() {/,/^}$/p' "$SANDY_SCRIPT")"
+mkdir -p "$_S279_T/sb1/antigravity/gemini/antigravity-cli"
+printf 'old\n' > "$_S279_T/sb1/antigravity/gemini/antigravity-cli/settings.json"
+printf 'staged-content\n' > "$_S279_T/sb1/antigravity/gemini/antigravity-cli/settings.json.sandy-launch.ID9"
+env -i PATH="$PATH" A="$_S279_APPLY" bash -c 'eval "$A"; _sandy_launch_id=ID9; _sandy_launch_apply_staged "$1"' _ "$_S279_T/sb1" >/dev/null 2>&1 || true
+check "§279(11c) the host-side fallback _sandy_launch_apply_staged installs a staged antigravity-cli/settings.json (mutation: leave antigravity-cli out of its list)" \
+    bash -c '[ "$(cat "$1/antigravity/gemini/antigravity-cli/settings.json")" = staged-content ] && [ ! -e "$1/antigravity/gemini/antigravity-cli/settings.json.sandy-launch.ID9" ]' _ "$_S279_T/sb1"
+_a6_bg f11d _s279_go f11d "login leftover" SANDY_ANTIGRAVITY_AUTH=oauth "${_S279_ARGS[@]}"
+_a6_bg f11e1 _s279_go f11e1 "login slink" SANDY_ANTIGRAVITY_AUTH=oauth "${_S279_ARGS[@]}"
+_a6_bg f11e2 _s279_go f11e2 "login slink" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=api_key "${_S279_ARGS[@]}"
+_a6_bg f11f _s279_go f11f "dlink" GEMINI_API_KEY=$_S279_K SANDY_ANTIGRAVITY_AUTH=api_key "${_S279_ARGS[@]}"
+_a6_bg f11g _s279_go f11g "tlink" "${_S279_ARGS[@]}"
+_a6_join f11d
+check "§279(11d) a launch removes a leftover antigravity-cli/settings.json.sandy-launch.* from an earlier launch that never reached its container (mutation: leave antigravity-cli out of the sweep; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -n "$3" ] && [ ! -e "$2/antigravity/gemini/antigravity-cli/settings.json.sandy-launch.old0" ]' _ "${_A6_RC:-none}" "$(_a6_sandbox f11d)" "$(_a6_agent_args f11d)"
+_a6_join f11e1
+check "§279(11e1) a link at antigravity-cli/settings.json under oauth: removed with a warning naming it, its target byte-identical, and no settings.json created (mutation: skip _sandy_agy_unlink_planted; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -n "$6" ] && [ ! -e "$2/antigravity/gemini/antigravity-cli/settings.json" ] && [ ! -L "$2/antigravity/gemini/antigravity-cli/settings.json" ] && [ "$(cat "$3/out/f11e1/t.json")" = "{\"modelProvider\":\"x\"}" ] && grep -qF "Removed a symbolic link at antigravity/gemini/antigravity-cli/settings.json" "$4/f11e1/out"' _ "${_A6_RC:-none}" "$(_a6_sandbox f11e1)" "$_S279_T" "$_A6_DIR" x "$(_a6_agent_args f11e1)"
+_a6_join f11e2
+check "§279(11e2) the same under api_key: a regular settings.json with modelProvider gemini replaces the link, and the old target is unchanged (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -f "$2/antigravity/gemini/antigravity-cli/settings.json" ] && [ ! -L "$2/antigravity/gemini/antigravity-cli/settings.json" ] && [ "$3" = gemini ] && [ "$(cat "$4/out/f11e2/t.json")" = "{\"modelProvider\":\"x\"}" ]' _ "${_A6_RC:-none}" "$(_a6_sandbox f11e2)" "$(_s279_mp f11e2)" "$_S279_T"
+_a6_join f11f
+check "§279(11f) a link at antigravity-cli under api_key: removed, a real directory takes its place with the settings written there, and the link's old target directory is byte-identical (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -d "$2/antigravity/gemini/antigravity-cli" ] && [ ! -L "$2/antigravity/gemini/antigravity-cli" ] && [ "$3" = gemini ] && [ "$(cat "$4/out/f11f/dir/settings.json")" = "{\"modelProvider\":\"x\"}" ] && [ "$(ls "$4/out/f11f/dir")" = settings.json ]' _ "${_A6_RC:-none}" "$(_a6_sandbox f11f)" "$(_s279_mp f11f)" "$_S279_T"
+_a6_join f11g
+check "§279(11g) a link at the token file pointing at a non-empty file is not a sign-in: with no key or ADC the launch is refused, naming the link (mutation: count a linked token; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && grep -qF "antigravity-cli/antigravity-oauth-token is a symbolic link" "$2/f11g/out"' _ "$(_s279_refused f11g "sandy --login antigravity")" "$_A6_DIR"
+
+# --- (13) sandy --login antigravity ----------------------------------------------------------
+mkdir -p "$_S279_T/lbin" "$_S279_T/lws" "$_S279_T/lhome"
+cat > "$_S279_T/lbin/docker" <<'STUB'
+#!/bin/sh
+case "$1" in
+    ps)      [ "$*" = "ps" ] && exit 0; cat "$STUB_DIR/ps" 2>/dev/null; exit 0 ;;
+    inspect) exit 0 ;;
+    exec)    echo "DOCKER-EXEC $*"; exit 0 ;;
+esac
+exit 0
+STUB
+chmod +x "$_S279_T/lbin/docker"
+_s279_lg() {   # PS-OUTPUT sandy-args... -> "rc|output"
+    local o r=0
+    printf '%s' "$1" > "$_S279_T/ps"; shift
+    o="$(env -i PATH="$_S279_T/lbin:$PATH" HOME="$_S279_T/lhome" STUB_DIR="$_S279_T" bash "$SANDY_SCRIPT" "$@" </dev/null 2>&1)" || r=$?
+    printf '%s|%s' "$r" "$o"
+}
+check "§279(13a) --login antigravity without a terminal exits 1 asking for an interactive terminal (mutation: keep the old error arm)" \
+    bash -c 'case "$1" in "1|"*"interactive terminal"*) exit 0 ;; esac; exit 1' _ "$(_s279_lg '' --login antigravity --workspace "$_S279_T/lws")"
+check "§279(13b) --dry-run with nothing running prints the one-shot route: SANDY_LOGIN_AGENT=antigravity, --agent antigravity --workspace, and that the pane runs agy; exit 0 (mutation: keep the old error arm)" \
+    bash -c 'case "$1" in "0|SANDY_LOGIN_AGENT=antigravity "*"--agent antigravity --workspace "*"agy"*) exit 0 ;; esac; exit 1' _ "$(_s279_lg '' --login antigravity --dry-run --workspace "$_S279_T/lws")"
+_S279_LG="$(_s279_lg 'abc123' --login antigravity --dry-run --workspace "$_S279_T/lws")"
+check "§279(13c) --dry-run with a container running is refused: exit 1, 'already running', the command to run again, and no docker exec (mutation: fall into the codex live route; got: $_S279_LG)" \
+    bash -c 'case "$1" in "1|"*"already running"*"$2"*) ;; *) exit 1 ;; esac; case "$1" in *DOCKER-EXEC*|*"docker exec"*) exit 1 ;; esac; exit 0' _ "$_S279_LG" "sandy --login antigravity' again"
+check "§279(13d) --login bogus is an unknown agent, listing codex and antigravity as supported" \
+    bash -c 'case "$1" in "1|"*"supported: codex, antigravity"*) exit 0 ;; esac; exit 1' _ "$(_s279_lg '' --login bogus)"
+_s279_carrier() {   # [sandy args...] -> "rc|output" with SANDY_LOGIN_AGENT=antigravity
+    local o r=0
+    o="$(cd "$_S279_T/lws" && env -i PATH="$_S279_T/lbin:$PATH" HOME="$_S279_T/lhome" SANDY_LOGIN_AGENT=antigravity bash "$SANDY_SCRIPT" "$@" </dev/null 2>&1)" || r=$?
+    printf '%s|%s' "$r" "$o"
+}
+check "§279(13e) the carrier SANDY_LOGIN_AGENT=antigravity refuses -p: exit 1, 'cannot be combined' (mutation: leave antigravity out of the carrier case)" \
+    bash -c 'case "$1" in "1|"*"cannot be combined"*) exit 0 ;; esac; exit 1' _ "$(_s279_carrier -p hi)"
+check "§279(13f) the carrier with --agent claude refuses: exit 1, 'must run SANDY_AGENT=antigravity alone'" \
+    bash -c 'case "$1" in "1|"*"must run SANDY_AGENT=antigravity alone"*) exit 0 ;; esac; exit 1' _ "$(_s279_carrier --agent claude)"
+
+# --- (14) the login session passes nothing and is never refused ---------------------------------
+_a6_bg g14 _s279_go g14 "login adc settings=gem" GEMINI_API_KEY=$_S279_K SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
+_a6_bg g14c _s279_go g14c "" SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
+_a6_join g14
+_S279_SUM="$(_s279_summary g14)"
+check "§279(14) a login session with a sign-in, a key, an ADC file and a planted modelProvider on a non-terminal stdin: runs, forwards SANDY_LOGIN_AGENT, passes no credential, removes modelProvider (keeping the other key), and says it is a sign-in session and that the sandbox already holds one (mutation: the session takes the normal path; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "K=0 ADC=0 RO=0 AGY=0 GAC=0 MP=none LEFT=0" ] && grep -qF "Antigravity sign-in session" "$3/g14/out" && grep -qF "already holds an Antigravity sign-in" "$3/g14/out" && [ "$4" = trustedWorkspaces ]' _ "${_A6_RC:-none}" "$_S279_SUM" "$_A6_DIR" "$(_s279_keys g14)"
+check "§279(14b) ... and the pane carries the carrier (-e SANDY_LOGIN_AGENT=antigravity)" \
+    bash -c 'a="$1"; [ -n "$a" ] && awk "p==\"-e\" && \$0==\"SANDY_LOGIN_AGENT=antigravity\" {ok=1} {p=\$0} END {exit ok?0:1}" "$a"' _ "$(_a6_agent_args g14)"
+_a6_join g14c
+check "§279(14c) the control: a login session with no sign-in, key or ADC on a non-terminal stdin is still not refused (mutation: refuse above the login return; rc ${_A6_RC:-none})" \
+    test -z "$(_s279_started g14c)"
+
+# --- (15) the sign-in pane -----------------------------------------------------------------------
+_S279_BA="$(sed -n '/^build_antigravity_cmd() {/,/^}$/p; /^_sandy_build_agent_cmd() {/,/^}$/p' "$_S279_TMPL")"
+mkdir -p "$_S279_T/agybin" "$_S279_T/agybin2" "$_S279_T/ph1" "$_S279_T/ph2"
+cat > "$_S279_T/agybin/agy" <<'STUB'
+#!/bin/sh
+mkdir -p "$HOME/.gemini/antigravity-cli"; printf 'tok' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"; exit 0
+STUB
+printf '#!/bin/sh\nexit 3\n' > "$_S279_T/agybin2/agy"
+chmod +x "$_S279_T/agybin/agy" "$_S279_T/agybin2/agy"
+_s279_pane() {   # [env...] -> the printed pane command of build_antigravity_cmd
+    env -i PATH="$PATH" B="$_S279_BA" "$@" bash -c 'eval "$B"; build_antigravity_cmd'
+}
+_S279_PANE="$(_s279_pane SANDY_LOGIN_AGENT=antigravity)"
+check "§279(15a) in a login session the pane command runs agy and carries no modelProvider, --settings or AGY_ADC_AUTH (mutation: run agy --settings ...; got: $_S279_PANE)" \
+    bash -c 'case "$1" in *"agy;"*) ;; *) exit 1 ;; esac; case "$1" in *modelProvider*|*--settings*|*AGY_ADC_AUTH*) exit 1 ;; esac; exit 0' _ "$_S279_PANE"
+_S279_P1="$(printf '\n' | env -i PATH="$_S279_T/agybin:$PATH" HOME="$_S279_T/ph1" bash -c "$_S279_PANE" 2>&1 || true)"
+_S279_P2="$(printf '\n' | env -i PATH="$_S279_T/agybin2:$PATH" HOME="$_S279_T/ph2" bash -c "$_S279_PANE" 2>&1 || true)"
+check "§279(15b) run with a stub agy: one that saves the token reports 'sign-in saved'; one that saves nothing and exits 3 reports 'No Antigravity sign-in was saved (agy exited with code 3)' (got: $_S279_P1 / $_S279_P2)" \
+    bash -c 'case "$1" in *"sign-in saved"*) ;; *) exit 1 ;; esac; case "$1" in *"No Antigravity sign-in was saved"*) exit 1 ;; esac; case "$2" in *"No Antigravity sign-in was saved (agy exited with code 3)"*) ;; *) exit 1 ;; esac; exit 0' _ "$_S279_P1" "$_S279_P2"
+_S279_P3RC=0; ( env -i PATH="$PATH" B="$_S279_BA" bash -c 'eval "$B"; c="$(build_antigravity_cmd)"; bash -c "$c"' >"$_S279_T/p3.out" 2>&1 ) || _S279_P3RC=$?
+check "§279(15c) without SANDY_LOGIN_AGENT the pane prints an error and exits 1: 'cannot run the antigravity agent yet' (rc $_S279_P3RC)" \
+    bash -c '[ "$1" = 1 ] && grep -qF "cannot run the antigravity agent yet" "$2"' _ "$_S279_P3RC" "$_S279_T/p3.out"
+_S279_P4="$(env -i PATH="$PATH" B="$_S279_BA" SANDY_LOGIN_AGENT=antigravity bash -c 'eval "$B"; _sandy_is_headless=false; _sandy_build_agent_cmd antigravity' 2>&1 || true)"
+check "§279(15d) _sandy_build_agent_cmd antigravity dispatches to the builder: a non-empty pane command with agy (mutation: drop the dispatch arm; got: $_S279_P4)" \
+    bash -c 'case "$1" in *"agy;"*) exit 0 ;; esac; exit 1' _ "$_S279_P4"
+
+# --- (16) step 06's refusal stays until step 09 ------------------------------------------------------
+_a6_launch v16a A6_NET=1 SANDY_AGENT=antigravity GEMINI_API_KEY=$_S279_K -- -p fixture
+check "§279(16a) the real sandy refuses a launch of antigravity even with a key: rc 1, 'not complete in this sandy yet', naming the sign-in too, no agent run (mutation: delete step 06's block; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 1 ] && grep -qF "not complete in this sandy yet" "$2/v16a/out" && grep -qF "or run its sign-in (sandy --login antigravity)" "$2/v16a/out" && [ -z "$3" ]' _ "${_A6_RC:-none}" "$_A6_DIR" "$(_a6_agent_args v16a)"
+_a6_launch v16b A6_NET=1 SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
+check "§279(16b) ... and so is the login session sandy --login antigravity starts (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 1 ] && grep -qF "not complete in this sandy yet" "$2/v16b/out" && [ -z "$3" ]' _ "${_A6_RC:-none}" "$_A6_DIR" "$(_a6_agent_args v16b)"
+
+# --- (4) one credential per case, over every launch above ----------------------------
+_s279_one_cred() {   # prints what is wrong, nothing when every case carries at most one credential
+    local c s k adc agy mp n
+    for c in $_S279_CASELIST; do
+        s="$(_s279_summary "$c")"
+        case "$s" in K=*) ;; *) continue ;; esac   # refused, or no agent run
+        k="${s#K=}"; k="${k%% *}"; adc="${s#*ADC=}"; adc="${adc%% *}"; agy="${s#*AGY=}"; agy="${agy%% *}"; mp="${s#*MP=}"; mp="${mp%% *}"
+        n=$((adc))
+        if [ "$k" != 0 ] || [ "$mp" = gemini ]; then n=$((n + 1)); fi
+        [ "$n" -le 1 ] || echo "$c: two credentials ($s)"
+        [ "$adc" = "$agy" ] || echo "$c: ADC mount and AGY_ADC_AUTH disagree ($s)"
+        case "$c" in p8a|p8b) ;; *) [ "$k" != 0 ] && [ "$mp" != gemini ] && echo "$c: a key without modelProvider ($s)"; [ "$mp" = gemini ] && [ "$k" = 0 ] && echo "$c: modelProvider without a key ($s)" ;; esac
+    done
+    return 0
+}
+check "§279(4) no launch above carries two Antigravity credentials: at most one of (the key with its modelProvider) and (the ADC mount), the ADC mount and AGY_ADC_AUTH come together, and a key is always paired with modelProvider gemini outside the opencode combo. That a sign-in left in the home is not what agy uses under api_key or adc rests on the spike's real-agy measurement (D13, Q4), not on a check here (mutation: forward the key whatever was selected)" \
+    test -z "$(_s279_one_cred)"
+
+# --- (12) no credential value reaches a log line, an error or --print-state --------------
+_S279_LEAK="$(cd "$_A6_DIR" && grep -lF -e "$_S279_K" -e "$_S279_TOK" -e "adc-SECRET-A" $(for _c in $_S279_CASELIST; do ls "$_c/out" "$_c"/runs/*.args 2>/dev/null; done) 2>/dev/null || true)"
+_S279_OUTS="$(cd "$_A6_DIR" && for _c in $_S279_CASELIST; do if [ -s "$_c/out" ]; then echo "$_c"; fi; done | wc -l | tr -d ' ')"
+_S279_ENVF="$(_a6_agent_args k2b)"; _S279_ENVF="${_S279_ENVF%.args}.envfile"
+check "§279(12a) no case's output or recorded docker argv holds the key, the sign-in token or the ADC secret, over $_S279_OUTS cases; the control: the (2b) env-file does hold the key and the token file holds the token (mutation: print the key in the api_key info line; leaked in: ${_S279_LEAK:-none})" \
+    bash -c '[ -z "$1" ] && [ "$2" -gt 20 ] && grep -qF "GEMINI_API_KEY=$3" "$4" && grep -qF "$5" "$6"' _ "$_S279_LEAK" "$_S279_OUTS" "$_S279_K" "$_S279_ENVF" "$_S279_TOK" "$(_a6_sandbox k2b)/antigravity/gemini/antigravity-cli/antigravity-oauth-token"
+_S279_PS="$(cd "$_A6_DIR/k2b/ws" && env -i PATH="$_A6_DIR/bin:$PATH" HOME="$_A6_DIR/k2b" SANDY_HOME="$_A6_DIR/k2b/sh" GEMINI_API_KEY="$_S279_K" bash "$SANDY_SCRIPT" --print-state </dev/null 2>&1 || true)"
+check "§279(12b) --print-state against the (2b) sandbox, with the key in its environment, prints JSON and none of the three values (control: the output has schema_version)" \
+    bash -c 'case "$1" in *schema_version*) ;; *) exit 1 ;; esac; case "$1" in *"$2"*|*"$3"*|*adc-SECRET-A*) exit 1 ;; esac' _ "$_S279_PS" "$_S279_K" "$_S279_TOK"
+
+# --- (17) the key is registered, documented and generated ---------------------------------------------
+_fx_schema
+check "§279(17a) --print-schema has SANDY_ANTIGRAVITY_AUTH: enum with choices auto, oauth, api_key, adc, default auto, since 2.13.0, passive tier (mutation: drop the metadata row or the SANDY_PASSIVE_KEYS entry)" \
+    python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+k = [x for x in d["config"]["passive_keys"] if x["name"] == "SANDY_ANTIGRAVITY_AUTH"]
+ok = len(k) == 1 and k[0]["type"] == "enum" and k[0]["choices"] == ["auto", "oauth", "api_key", "adc"] and k[0]["default"] == "auto" and k[0]["since"] == "2.13.0"
+priv = [x for x in d["config"]["privileged_keys"] if x["name"] == "SANDY_ANTIGRAVITY_AUTH"]
+sys.exit(0 if ok and not priv else 1)' "$_SCHEMA_CACHE"
+check "§279(17b) docs/guide/configuration.md has the key's row and the CLAUDE.md autogen passive list names it" \
+    bash -c 'r="${1%/sandy}"; grep -q "^| \`SANDY_ANTIGRAVITY_AUTH\` |" "$r/docs/guide/configuration.md" && grep -A1 "BEGIN AUTOGEN:passive-key-list" "$r/CLAUDE.md" | grep -qF "\`SANDY_ANTIGRAVITY_AUTH\`"' _ "$SANDY_SCRIPT"
+check "§279(17c) the generated files are current: regen-config-docs, regen-template and regen-doctor --check all pass" \
+    bash -c 'd="$(dirname "$1")/test"; "$d/regen-config-docs.sh" --check && "$d/regen-template.sh" --check && "$d/regen-doctor.sh" --check' _ "$SANDY_SCRIPT"
+
+rm -rf "$_S279_T"
+unset _S279_T _S279_L _S279_K _S279_TOK _S279_ADCJ _S279_ADCP _S279_NOTOOL_NODE _S279_NOTOOL _S279_SUM_L _S279_SUM_KEY _S279_SUM_ADC _S279_CASELIST \
+    _S279_PTY _S279_ARGS _S279_SUM _S279_DEFS _S279_A _S279_DL_C _S279_NP _S279_NT _S279_UNIT _S279_U _S279_UF _S279_INO _S279_UO _S279_U2 _S279_UO2 _S279_TMPL \
+    _S279_LOOP _S279_LO _S279_APPLY _S279_LEAK _S279_OUTS _S279_ENVF _S279_PS _S279_LG _S279_BA _S279_PANE _S279_P1 _S279_P2 _S279_P3 _S279_P3RC _S279_P4 _c
+unset -f _s279_launch _s279_pty _s279_kill_tree _s279_bounded _s279_settings _s279_fx _s279_go _s279_mp _s279_keys _s279_summary _s279_adc_src _s279_ran \
+    _s279_refused _s279_started _s279_copy_ok _s279_load _s279_vc _s279_9 _s279_unit _s279_lg _s279_carrier _s279_pane _s279_one_cred
 _a6_done
 echo ""
 

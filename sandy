@@ -195,6 +195,7 @@ SANDY_PASSIVE_KEYS=(
     SANDY_OPENCODE_AUTH
     GROK_MODEL
     SANDY_GROK_AUTH
+    SANDY_ANTIGRAVITY_AUTH
     MIRROR_MODEL
     SANDY_CLAUDE_AUTH
     SANDY_TOOL_AUDIT
@@ -293,7 +294,7 @@ _sandy_passive_value_privileged() {
         SANDY_CLAUDE_CONNECTORS)   [ "$2" = "1" ] && return 0 ;;  # exposes claude.ai ACCOUNT connectors (Gmail/Drive)
         SANDY_SUSPICIOUS)          [ "$2" = "0" ] && return 0 ;;  # downgrades a host-set hardened posture
         SANDY_CROSS_SESSION_INBOUND) [ "$2" = "accept" ] && return 0 ;;  # lets any same-uid process inject a turn
-        SANDY_CLAUDE_AUTH|SANDY_GEMINI_AUTH|SANDY_CODEX_AUTH|SANDY_OPENCODE_AUTH|SANDY_GROK_AUTH)
+        SANDY_CLAUDE_AUTH|SANDY_GEMINI_AUTH|SANDY_CODEX_AUTH|SANDY_OPENCODE_AUTH|SANDY_GROK_AUTH|SANDY_ANTIGRAVITY_AUTH)
             # Ordered: api_key or the baseline itself is free, anything else
             # brings an account credential in that the host did not choose.
             [ "$2" = "api_key" ] && return 1
@@ -1118,7 +1119,8 @@ _sandy_launch_apply_staged() {   # $1 = sandbox dir; applies THIS launch's id on
     local _f _t _i="$_sandy_launch_id"
     case "$_i" in ""|*[!A-Za-z0-9]*) return 0 ;; esac
     for _f in "$1"/claude/.*.sandy-launch."$_i" "$1"/claude/*.sandy-launch."$_i" "$1"/claude/hooks/*.sandy-launch."$_i" \
-              "$1"/gemini/*.sandy-launch."$_i" "$1"/codex/*.sandy-launch."$_i"; do
+              "$1"/gemini/*.sandy-launch."$_i" "$1"/codex/*.sandy-launch."$_i" \
+              "$1"/antigravity/gemini/antigravity-cli/*.sandy-launch."$_i"; do
         if [ ! -e "$_f" ] || [ -L "$_f" ]; then continue; fi
         _t="${_f%.sandy-launch.*}"
         if [ -d "$_f" ]; then rm -rf "$_t"; fi
@@ -6049,7 +6051,7 @@ SANDY_EXTRA_ENV|string|||0.12.0|stable|Comma-separated env-var names to forward 
 SANDY_AGENT_ARGS|string|||1.3.0|stable|Extra command-line arguments appended to the agent command (claude/codex/gemini/opencode) on EVERY launch — bare sandy, headless -p, the --start daemon, and sandy-ui alike. Whitespace-split into argv (no embedded-space/quoting support in v1) and forwarded through the same per-agent translation as command-line pass-through args, ordered AFTER sandy's own flags and BEFORE any command-line args. Privileged tier: free from host ~/.sandy/config, but from a workspace .sandy/config it triggers the per-workspace approval prompt (headless/non-TTY drops it). Never eval'd. Typical use: a fixed --mcp-config <path> or project feature flags. Applies to every selected agent (each pane in a multi-agent combo) unless overridden per agent by an operator file $SANDBOX_DIR/agent-args.<agent> (sandbox top level, agent-unwritable, privileged by location — no prompt); when both are present the sandbox file wins for that agent, values are never merged, and sandy prints a one-line notice.
 ANTHROPIC_API_KEY|secret|||0.1.0|stable|Anthropic API key for Claude Code. Not required when using Claude Max OAuth.
 CLAUDE_CODE_OAUTH_TOKEN|secret|||0.7.0|stable|Claude Code OAuth token (alternative to ANTHROPIC_API_KEY).
-GEMINI_API_KEY|secret|||0.9.0|stable|Google API key for Gemini CLI.
+GEMINI_API_KEY|secret|||0.9.0|stable|Google API key for Gemini CLI. Also the key Antigravity CLI uses under SANDY_ANTIGRAVITY_AUTH=auto (when no sign-in is saved in the sandbox) or api_key.
 OPENAI_API_KEY|secret|||0.10.0|stable|OpenAI API key for Codex CLI.
 REFLECTION_API_KEY|secret|||2.9.0|experimental|Reflection AI API key for the Mirror CLI (SANDY_AGENT=mirror, #463). Forwarded through the 0600 env-file, never argv; Mirror keeps it out of the commands it runs. Probe order: this variable, then a key saved in the sandbox (an interactive Mirror launch prompts and saves one), then the host ~/.mirror/reflection_api_key, seeded into the sandbox. A --start or headless launch with none of them is refused, since Mirror would wait on its key prompt with nobody attached.
 XAI_API_KEY|secret|||1.5.0|stable|xAI API key for Grok Build (docs.x.ai). Enables fully-headless auth (resolution: model.api_key > env_key > session token > XAI_API_KEY); alternative is an interactive 'grok login' OAuth session inside the container.
@@ -6090,6 +6092,7 @@ OPENCODE_MODEL|string|||0.12.0|stable|OpenCode model override (provider/model fo
 SANDY_OPENCODE_AUTH|enum:auto,api_key,oauth|auto||0.12.0|stable|OpenCode credential probe strategy. Ordered tier (2.9.0): from a workspace .sandy/config, api_key and the value the environment or host config resolved (default auto) are passive-safe; any other value is approval-gated, because it brings in an account credential the host did not choose.
 GROK_MODEL|string|||1.5.0|stable|Grok Build model override (passed as -m). Unset: sandy passes no -m and grok uses its own default model.
 SANDY_GROK_AUTH|enum:auto,api_key,oauth|auto||1.5.0|stable|Grok Build credential probe strategy. Ordered tier (2.9.0): from a workspace .sandy/config, api_key and the value the environment or host config resolved (default auto) are passive-safe; any other value is approval-gated, because it brings in an account credential the host did not choose.
+SANDY_ANTIGRAVITY_AUTH|enum:auto,oauth,api_key,adc|auto||2.13.0|experimental|Antigravity CLI credential selection (#611). auto: the sign-in saved in this sandbox (sandy --login antigravity), then GEMINI_API_KEY, then the host Google ADC file (~/.config/gcloud/application_default_credentials.json); exactly one is passed. oauth, api_key and adc force one. api_key forwards GEMINI_API_KEY through the private env-file and sets "modelProvider": "gemini" in agy's ~/.gemini/antigravity-cli/settings.json (agy ignores the key without it); every other mode removes that setting. adc mounts the ADC file read-only and sets AGY_ADC_AUTH=true. api_key with no key falls back to the host-chosen oauth or adc, else auto. An unknown value warns and acts as auto. Ordered tier: from a workspace .sandy/config, api_key and the value the environment or host config resolved (default auto) are passive-safe; any other value is approval-gated, because it brings in an account credential the host did not choose.
 MIRROR_MODEL|string|||2.9.0|experimental|Mirror CLI model override (passed as --model for that launch only; Mirror's own saved /model choice otherwise applies; default Beam-1.0-501B-A23B).
 SANDY_CLAUDE_AUTH|enum:auto,api_key,oauth,profile|auto||1.10.0|stable|Claude Code credential selection. auto (default): a long-lived CLAUDE_CODE_OAUTH_TOKEN wins, else the host OAuth credentials file is mounted and ANTHROPIC_API_KEY is SUPPRESSED (Claude Code resolves an env key ahead of the account credentials, so forwarding both either bills per-use or parks the session on the custom-API-key startup modal). api_key: forward ANTHROPIC_API_KEY and do NOT mount OAuth credentials -- a revocable project key instead of the account refresh token, and the only way to choose per-use billing on a host that has OAuth. oauth: mount OAuth and never forward the API key or a long-lived CLAUDE_CODE_OAUTH_TOKEN (2.8.0, #437): the account login is the only Claude credential in the box, which is also what claude.ai connectors need; with no account login on the host it falls back to the token, with a warning. profile (1.11.0): use an Anthropic Console profile written by `ant auth login` (the Claude Platform CLI) -- the ONLY way to reach a workspace-bound entitlement such as Claude Mythos. Sandy copies just the selected profile (ANTHROPIC_PROFILE, else the host active_config, else default) from $ANTHROPIC_CONFIG_DIR (default ~/.config/anthropic) into an ephemeral rw mount at ~/.config/anthropic and withholds the OAuth credentials file, CLAUDE_CODE_OAUTH_TOKEN and ANTHROPIC_API_KEY, because Claude Code ranks a user_oauth profile BELOW a /login credential and below every env credential -- measured on 2.1.263. Never probed by auto. Ordered tier (2.9.0): from a workspace .sandy/config, api_key and the value the environment or host config resolved (default auto) are passive-safe; any other value, including profile, is approval-gated, because it brings in an account credential the host did not choose (before 2.9.0 only oauth was gated, so a workspace auto silently replaced a host api_key with the account refresh token). api_key narrows only when there is a key: with no ANTHROPIC_API_KEY it falls back to the mode the environment or host config resolved when that is oauth or profile, and to auto otherwise, so a free workspace api_key can never end up wider than the host's choice.
 TELEGRAM_BOT_TOKEN|secret|||0.7.6|stable|Telegram bot token for the channel relay.
@@ -6871,7 +6874,7 @@ _sandy_emit_schema() {
     printf ','
     printf '{'; _json_kv name '"--exec"';          printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Open a shell (or run one command) inside this workspace running container, as the HOST uid. Exists because the hand-rolled form is wrong: docker resolves -u <name> against the image, where the user is uid 1001, while sandy bind-mounts a passwd carrying the host uid -- so docker exec -u sandy yields uid 1001, prints I have no name!, and writes to the workspace mount as the wrong owner. Finds a labelled daemon container first, then a foreground one by exact name. Sub-options: --workspace PATH, --dry-run (print the docker exec command, run nothing), -- CMD... (default /bin/bash)."'; printf '}'  # probe-unbounded: description text, not an exec
     printf ','
-    printf '{'; _json_kv name '"--login"';         printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Log an agent in so its credential persists in this workspace sandbox (#428). Supported: codex, via codex login --device-auth (the plain form waits on a localhost callback a host browser cannot reach). Runs inside the workspace running container when one mounts the sandbox codex home rw, else as a one-shot launch whose only pane runs the login with OPENAI_API_KEY withheld. Other agents get an error naming their own route. Needs a terminal. Sub-options: --workspace PATH, --dry-run (print the route, run nothing)."'; printf '}'
+    printf '{'; _json_kv name '"--login"';         printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Log an agent in so its credential persists in this workspace sandbox (#428). Supported: codex, via codex login --device-auth (the plain form waits on a localhost callback a host browser cannot reach), and antigravity (a one-shot launch whose pane runs agy, whose first screen is its sign-in; refused while a session runs). Codex runs inside the workspace running container when one mounts the sandbox codex home rw, else as a one-shot launch whose only pane runs the login with OPENAI_API_KEY withheld. Other agents get an error naming their own route. Needs a terminal. Sub-options: --workspace PATH, --dry-run (print the route, run nothing)."'; printf '}'
     printf ','
     printf '{'; _json_kv name '"--prune-orphans"'; printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Reap orphaned sandy_* networks (dead-owner, no attached container) and exit. Sub-options: --dry-run (list what would be reaped, remove nothing)."'; printf '}'
     printf ','
@@ -12941,21 +12944,20 @@ if [[ "${1:-}" == "--login" ]]; then
         shift
     done
     case "$_lg_agent" in
-        codex) ;;
+        codex|antigravity) ;;
         "")       error "--login needs an agent: sandy --login codex"; exit 1 ;;
         claude)   error "--login claude: not needed. Sandy reads Claude's credential from the host at every launch: log in with 'claude' (/login) on the host, or set SANDY_CLAUDE_AUTH/an API key."; exit 1 ;;
         mirror)   error "--login mirror: not needed. Set REFLECTION_API_KEY, or launch 'sandy --agent mirror' interactively and paste the key at Mirror's prompt; it is saved in this sandbox (~/.mirror is a rw sandbox mount)."; exit 1 ;;
-        antigravity) error "--login antigravity: not available yet. Antigravity support is still being built (#611); this sandy cannot launch it."; exit 1 ;;
         grok)     error "--login grok: not needed. Run 'grok login' inside a sandy session; ~/.grok is a rw sandbox mount, so it persists (or set XAI_API_KEY)."; exit 1 ;;
         gemini)   error "--login gemini: not supported. Set GEMINI_API_KEY, or run 'gcloud auth application-default login' on the host (Vertex AI); sandy reads them at each launch. A Google-account login (run 'gemini' on the host) works only for Gemini Code Assist Standard/Enterprise."; exit 1 ;;
         opencode) error "--login opencode: not supported. Set the provider's API key, or run 'opencode auth login' on the host; sandy mounts its auth.json."; exit 1 ;;
-        *)        error "--login: unknown agent '$_lg_agent' (supported: codex)"; exit 1 ;;
+        *)        error "--login: unknown agent '$_lg_agent' (supported: codex, antigravity)"; exit 1 ;;
     esac
 
-    # The device flow needs a person to open a URL and type a code, and the
-    # one-shot route is an interactive tmux launch. --dry-run only prints.
+    # The sign-in needs a person to open a URL and enter or paste a code, and
+    # the one-shot route is an interactive tmux launch. --dry-run only prints.
     if [ "$_lg_dry_run" != true ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
-        error "--login needs an interactive terminal (the device login shows a URL and a code to enter)."
+        error "--login needs an interactive terminal (the sign-in shows a URL, and a code to enter or paste)."
         exit 1
     fi
 
@@ -12979,6 +12981,23 @@ if [[ "${1:-}" == "--login" ]]; then
     elif [ "$_lg_dry_run" != true ]; then
         error "--login requires a reachable Docker daemon."
         exit 1
+    fi
+
+    # Antigravity (#611): one-shot route only. A running session may be in
+    # api_key or adc mode, where an exec'd agy would never show its sign-in, or
+    # a gemini session whose ~/.gemini is Gemini CLI's.
+    if [ "$_lg_agent" = antigravity ]; then
+        if [ -n "$_lg_container" ]; then
+            error "A sandy session is already running for $_lg_wd. Stop it ('sandy --stop' for a daemon, or exit the foreground session), then run 'sandy --login antigravity' again: the sign-in runs in a one-shot session of its own."
+            exit 1
+        fi
+        if [ "$_lg_dry_run" = true ]; then
+            printf 'SANDY_LOGIN_AGENT=antigravity %q --agent antigravity --workspace %q\n' "$0" "$_lg_wd"
+            printf '  (one-shot launch; its antigravity pane runs agy, whose first screen is its sign-in)\n'
+            exit 0
+        fi
+        info "No sandy session runs for $_lg_wd; starting a one-shot launch whose only job is Antigravity's sign-in (agy)."
+        SANDY_LOGIN_AGENT=antigravity exec "$0" --agent antigravity --workspace "$_lg_wd"
     fi
 
     if [ -n "$_lg_container" ]; then
@@ -13402,12 +13421,15 @@ Environment variables:
   SANDY_SKILL_PACKS  Comma-separated skill packs to install (e.g. "gstack")
   SANDY_AGENT        AI agent(s): "claude" (default), "gemini", "codex",
                      "opencode", "grok", "mirror" (single-agent only),
-                     "antigravity" (2.13.0, in progress: image and home only),
+                     "antigravity" (2.13.0, in progress: image, home and
+                     credentials; not launchable yet),
                      or comma-separated combo (max 4)
                      (e.g. "claude,gemini,codex"). "all" (= claude,gemini,
                      codex,opencode) is deprecated, removal in 3.0.0:
                      name the agents instead.
-  GEMINI_API_KEY     Google API key for Gemini CLI (SANDY_AGENT=gemini only)
+  GEMINI_API_KEY     Google API key for Gemini CLI (SANDY_AGENT=gemini), or
+                     for Antigravity under SANDY_ANTIGRAVITY_AUTH=auto
+                     (no saved sign-in) or api_key
   GEMINI_MODEL       Gemini model override (SANDY_AGENT=gemini only)
   OPENAI_API_KEY     OpenAI API key for Codex CLI
   CODEX_MODEL        Codex model override (SANDY_AGENT=codex only)
@@ -13472,6 +13494,12 @@ that started it, so a closed tab/dropped SSH/IDE quit does not end it):
                      workspace's sandbox (codex's device login): inside the
                      running session if there is one, else a one-shot
                      launch. Sub-options: --workspace PATH, --dry-run
+  --login antigravity
+                     Sign Antigravity (agy) in so the sign-in persists in
+                     this workspace's sandbox: a one-shot launch whose pane
+                     runs agy (its first screen is the sign-in); refused
+                     while a session runs. Sub-options: --workspace PATH,
+                     --dry-run
   --stop             Stop a running daemon session (full teardown: container,
                      proxy, networks, lock). Sub-options: --workspace PATH
   --ack-report       Acknowledge the session-end report a daemon session left
@@ -13743,12 +13771,12 @@ done
 # construction (it is no config key, so the allowlist drops it from every
 # .sandy/config). It only ever makes the launch do LESS -- the pane runs the
 # agent's own login instead of the agent -- but a stray value must still not
-# turn into a half-configured session, so anything but the one supported
-# agent, and any shape that is not a foreground interactive launch, refuses.
+# turn into a half-configured session, so anything but a supported agent
+# (codex, antigravity), and any shape that is not a foreground interactive launch, refuses.
 if [ -n "${SANDY_LOGIN_AGENT:-}" ]; then
     case "$SANDY_LOGIN_AGENT" in
-        codex) ;;
-        *) error "SANDY_LOGIN_AGENT='$SANDY_LOGIN_AGENT' is not supported (only codex). Use 'sandy --login <agent>'."; exit 1 ;;
+        codex|antigravity) ;;
+        *) error "SANDY_LOGIN_AGENT='$SANDY_LOGIN_AGENT' is not supported (only codex and antigravity). Use 'sandy --login <agent>'."; exit 1 ;;
     esac
     if [ "$_sandy_is_headless" = "true" ] || [ "$SANDY_START" = "true" ] || [ "${SANDY_DAEMON_SUPERVISOR:-0}" = "1" ] \
        || [ "$SANDY_REMOTE_CONTROL" = "true" ] || [ "${SANDY_PROVISION:-0}" = "1" ]; then
@@ -15191,7 +15219,8 @@ case "${SANDY_LAUNCH_ID:-}" in
     *)
         for _sl in "$HOME"/.claude/.*.sandy-launch."$SANDY_LAUNCH_ID" "$HOME"/.claude/*.sandy-launch."$SANDY_LAUNCH_ID" \
                    "$HOME"/.claude/hooks/*.sandy-launch."$SANDY_LAUNCH_ID" "$HOME"/.gemini/*.sandy-launch."$SANDY_LAUNCH_ID" \
-                   "$HOME"/.codex/*.sandy-launch."$SANDY_LAUNCH_ID"; do
+                   "$HOME"/.codex/*.sandy-launch."$SANDY_LAUNCH_ID" \
+                   "$HOME"/.gemini/antigravity-cli/*.sandy-launch."$SANDY_LAUNCH_ID"; do
             if [ ! -e "$_sl" ] || [ -L "$_sl" ]; then continue; fi
             _slt="${_sl%.sandy-launch.*}"
             if [ -d "$_sl" ]; then rm -rf "$_slt"; fi
@@ -16794,6 +16823,17 @@ build_gemini_cmd() {
     _sandy_wrap_cmd_exit_pause "Gemini CLI" "$cmd"
 }
 
+build_antigravity_cmd() {
+    # (#611, step 08) Only the sign-in pane of `sandy --login antigravity` so
+    # far. agy has no login subcommand: its TUI's first screen is the sign-in
+    # (paste-the-code OAuth, no listening port). Step 09 builds the agent command.
+    if [ "${SANDY_LOGIN_AGENT:-}" = "antigravity" ]; then
+        printf '%s' "echo '[sandy] Sign in to Antigravity: open the URL agy shows, sign in, and paste the code back. When agy shows its prompt the sign-in is saved in this sandbox; then exit agy.'; agy; _rc=\$?; echo ''; if [ -s \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ] && [ ! -L \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ]; then echo '[sandy] Antigravity sign-in saved to this sandbox. Press Enter to exit.'; else echo \"[sandy] No Antigravity sign-in was saved (agy exited with code \$_rc). Press Enter to exit.\"; fi; read -p ''"
+        return 0
+    fi
+    printf '%s' "echo '[sandy] ERROR: this sandy cannot run the antigravity agent yet (#611).' >&2; exit 1"
+}
+
 # Detect headless / one-shot mode — bypass tmux so output reaches the parent shell.
 # Triggered by -p / --print / --prompt in the forwarded args.
 _sandy_is_headless=false
@@ -16870,6 +16910,9 @@ _sandy_build_agent_cmd() {
         opencode) build_opencode_cmd ${_sandy_aa_pre[@]+"${_sandy_aa_pre[@]}"} "${@:2}" ;;
         grok)     build_grok_cmd     ${_sandy_aa_pre[@]+"${_sandy_aa_pre[@]}"} "${@:2}" ;;
         mirror)   build_mirror_cmd   ${_sandy_aa_pre[@]+"${_sandy_aa_pre[@]}"} "${@:2}" ;;
+        # No per-agent args lookup for antigravity yet (step 09 adds it, with the
+        # guarded _sandy_aa_pre form the other arms use), so nothing is prepended.
+        antigravity) build_antigravity_cmd "${@:2}" ;;
     esac
 }
 
@@ -19206,7 +19249,7 @@ _load_sandy_config() {
     # any workspace value is exported over them. Taken even when the file is
     # absent, so a missing .sandy/config cannot defer it to .sandy/.secrets.
     if [ "$tier" = "passive" ] && [ "${_SANDY_PASSIVE_BASE_TAKEN:-0}" != "1" ]; then
-        for _base_k in SANDY_AGENT SANDY_CLAUDE_AUTH SANDY_GEMINI_AUTH SANDY_CODEX_AUTH SANDY_OPENCODE_AUTH SANDY_GROK_AUTH SANDY_PIDS_LIMIT; do
+        for _base_k in SANDY_AGENT SANDY_CLAUDE_AUTH SANDY_GEMINI_AUTH SANDY_CODEX_AUTH SANDY_OPENCODE_AUTH SANDY_GROK_AUTH SANDY_ANTIGRAVITY_AUTH SANDY_PIDS_LIMIT; do
             printf -v "_SANDY_PASSIVE_BASE_${_base_k}" '%s' "${!_base_k:-}"
         done
         _SANDY_PASSIVE_BASE_TAKEN=1
@@ -20379,7 +20422,7 @@ fi
 # BEGIN antigravity incomplete (#611): only its image exists so far. The step
 # that makes the agent launchable removes this block.
 if _sandy_agent_has antigravity && [ "$SANDY_BUILD_ONLY" != true ]; then
-    echo "[sandy] ERROR: The antigravity agent is not complete in this sandy yet (#611; got SANDY_AGENT='$SANDY_AGENT'): sandy can build its image (sandy --agent antigravity --build-only) but does not launch it until its credentials and command are in place. Nothing was started." >&2
+    echo "[sandy] ERROR: The antigravity agent is not complete in this sandy yet (#611; got SANDY_AGENT='$SANDY_AGENT'): sandy can build its image (sandy --agent antigravity --build-only) but does not launch it, or run its sign-in (sandy --login antigravity), until its command is in place. Nothing was started." >&2
     _sandy_daemon_fatal
     exit 1
 fi
@@ -23209,7 +23252,8 @@ fi
 # no other launch, and no container of this sandbox, is using any of it.
 rm -rf "$SANDBOX_DIR/launch" "$SANDBOX_DIR"/claude/.*.sandy-launch.* "$SANDBOX_DIR"/claude/*.sandy-launch.* \
        "$SANDBOX_DIR"/claude/hooks/*.sandy-launch.* "$SANDBOX_DIR"/gemini/*.sandy-launch.* \
-       "$SANDBOX_DIR"/codex/*.sandy-launch.* 2>/dev/null || true
+       "$SANDBOX_DIR"/codex/*.sandy-launch.* \
+       "$SANDBOX_DIR"/antigravity/gemini/antigravity-cli/*.sandy-launch.* 2>/dev/null || true
 # macOS file locks a session that never reached its cleanup left set: the
 # workspace lock is held, so no session of this workspace is running, and the
 # record is stale. Cleared before any of sandy's own writes into the workspace,
@@ -26372,6 +26416,255 @@ load_mirror_credentials() {
     warn "No Reflection API key found (REFLECTION_API_KEY, this sandbox, or ~/.mirror on the host). Mirror will ask for one; it is saved in this sandbox."
 }
 
+# Antigravity credentials (#611, D11, D13). Exactly one credential reaches the
+# container: the sign-in saved in this sandbox (agy keeps it in its rw
+# ~/.gemini and uses it when nothing else is selected), GEMINI_API_KEY (agy
+# ignores the key unless its settings carry "modelProvider": "gemini"), or the
+# host's Google ADC file (AGY_ADC_AUTH=true). The spike measured that the
+# selected mode wins over a sign-in left in the home (operator decision,
+# option A: the sign-in file is not masked). Constants stay outside the agy
+# release source block (its line count is pinned).
+_SANDY_ANTIGRAVITY_TOKEN_REL="antigravity-cli/antigravity-oauth-token"   # under $SANDBOX_DIR/antigravity/gemini
+_SANDY_ANTIGRAVITY_SETTINGS_REL="antigravity-cli/settings.json"
+ANTIGRAVITY_SELECTED_AUTH=""
+ANTIGRAVITY_ADC_MOUNT=""
+
+# Removes a symbolic link at antigravity-cli and at its settings.json, one warn
+# each. The agent can plant them in its rw home; sandy never reads or writes
+# through one. Removes nothing else. Returns 0.
+_sandy_agy_unlink_planted() {
+    local _h="$SANDBOX_DIR/antigravity/gemini" _rel _p
+    for _rel in antigravity-cli "$_SANDY_ANTIGRAVITY_SETTINGS_REL"; do
+        _p="$_h/$_rel"
+        if [ -L "$_p" ]; then
+            rm -f -- "$_p"
+            warn "Removed a symbolic link at antigravity/gemini/$_rel: sandy manages modelProvider in antigravity-cli/settings.json and never reads or writes through a link planted in the agent-writable ~/.gemini."
+        fi
+    done
+    return 0
+}
+
+# One refusal line for _sandy_agy_settings_sync: $1 = cause, $2 = fix. Returns 1.
+_sandy_agy_settings_refuse() {
+    echo "[sandy] ERROR: antigravity/gemini/antigravity-cli/settings.json $1; sandy sets or removes its \"modelProvider\" so that agy uses exactly the credential sandy selected (SANDY_ANTIGRAVITY_AUTH). $2. Nothing was started." >&2
+    return 1
+}
+
+# _sandy_agy_settings_sync WANT   (WANT = gemini | none)
+# Makes the top-level "modelProvider" of antigravity-cli/settings.json "gemini"
+# (WANT=gemini) or absent (WANT=none), through the staged copy (#400): the
+# container renames it into place. 0 = done or nothing to do; 1 = refused (one
+# ERROR line; the caller writes .fatal and exits 1).
+_sandy_agy_settings_sync() {
+    local _want="$1" _h="$SANDBOX_DIR/antigravity/gemini"
+    local _d="$_h/antigravity-cli" _t="$_h/antigravity-cli/settings.json"
+    local _w="" _tmp="" _rc=0 _sc _err
+    if [ "$_want" = none ]; then
+        # Fast path, no tool needed: nothing to remove.
+        [ -f "$_t" ] && [ ! -L "$_t" ] && grep -q modelProvider "$_t" 2>/dev/null || return 0
+    else
+        if [ ! -e "$_d" ] && [ ! -L "$_d" ]; then
+            mkdir -- "$_d" 2>/dev/null || true
+        fi
+        if [ -L "$_d" ] || [ ! -d "$_d" ]; then
+            _sandy_agy_settings_refuse "is not reachable (antigravity-cli is not a directory)" "Remove $_d"
+            return 1
+        fi
+        if { [ -e "$_t" ] || [ -L "$_t" ]; } && { [ -L "$_t" ] || [ ! -f "$_t" ]; }; then
+            _sandy_agy_settings_refuse "is not a regular file" "Remove it"
+            return 1
+        fi
+    fi
+    _w="$(_sandy_stage_begin "$_t")" || { _sandy_agy_settings_refuse "cannot be staged" "Check the permissions of $_d"; return 1; }
+    _tmp="$_w.sandy-tmp.$$"
+    rm -f "$_tmp"
+    if command -v node >/dev/null 2>&1; then
+        node -e '
+            const fs = require("fs");
+            const w = process.argv[1], out = process.argv[2], want = process.argv[3];
+            let txt = "";
+            try { txt = fs.readFileSync(w, "utf8"); } catch (e) { txt = ""; }
+            let o = {};
+            if (txt.trim() !== "") {
+                try { o = JSON.parse(txt); } catch (e) { process.exit(3); }
+                if (!o || typeof o !== "object" || Array.isArray(o)) process.exit(3);
+            }
+            const has = Object.prototype.hasOwnProperty.call(o, "modelProvider");
+            if (want === "gemini") {
+                if (has && o.modelProvider === "gemini") process.exit(4);
+                o.modelProvider = "gemini";
+            } else {
+                if (!has) process.exit(4);
+                delete o.modelProvider;
+            }
+            fs.writeFileSync(out, JSON.stringify(o, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+        ' "$_w" "$_tmp" "$_want" >/dev/null 2>&1 || _rc=$?
+        case "$_rc" in
+            0) mv -f "$_tmp" "$_w" ;;
+            4) rm -f "$_tmp" ;;
+            3) rm -f "$_tmp" "$_w"
+               _sandy_agy_settings_refuse "is not a JSON object" "Fix or remove the file"; return 1 ;;
+            *) rm -f "$_tmp" "$_w"
+               _sandy_agy_settings_refuse "cannot be edited (node failed, code $_rc)" "Fix or remove the file"; return 1 ;;
+        esac
+    elif command -v jq >/dev/null 2>&1; then
+        if [ -s "$_w" ]; then
+            if ! jq -e 'type == "object"' "$_w" >/dev/null 2>&1; then
+                rm -f "$_w"
+                _sandy_agy_settings_refuse "is not a JSON object" "Fix or remove the file"; return 1
+            fi
+            if [ "$_want" = gemini ]; then
+                jq -e '.modelProvider == "gemini"' "$_w" >/dev/null 2>&1 && _rc=4
+            else
+                jq -e 'has("modelProvider") | not' "$_w" >/dev/null 2>&1 && _rc=4
+            fi
+            if [ "$_rc" != 4 ]; then
+                if [ "$_want" = gemini ]; then
+                    ( set -C; jq '.modelProvider = "gemini"' "$_w" > "$_tmp" ) 2>/dev/null || _rc=1
+                else
+                    ( set -C; jq 'del(.modelProvider)' "$_w" > "$_tmp" ) 2>/dev/null || _rc=1
+                fi
+            fi
+        else
+            ( set -C; printf '{"modelProvider":"gemini"}\n' > "$_tmp" ) 2>/dev/null || _rc=1
+        fi
+        case "$_rc" in
+            0) mv -f "$_tmp" "$_w" ;;
+            4) rm -f "$_tmp" ;;
+            *) rm -f "$_tmp" "$_w"
+               _sandy_agy_settings_refuse "cannot be edited (jq failed)" "Fix or remove the file"; return 1 ;;
+        esac
+    else
+        # No tool: the awk writer sets a key but cannot delete one.
+        _err="$_tmp.err"
+        rm -f "$_err"
+        if [ "$_want" = gemini ]; then
+            if [ ! -s "$_w" ]; then
+                ( set -C; printf '{"modelProvider":"gemini"}\n' > "$_tmp" ) 2>/dev/null || _rc=1
+            else
+                ( set -C; _sandy_json_set_top "$_w" 'modelProvider="gemini"' > "$_tmp" 2>"$_err" ) || _rc=$?
+            fi
+            rm -f "$_err"
+            case "$_rc" in
+                0) if [ -s "$_w" ] && cmp -s "$_tmp" "$_w"; then rm -f "$_tmp"; else mv -f "$_tmp" "$_w"; fi ;;
+                2) rm -f "$_tmp" "$_w"
+                   _sandy_agy_settings_refuse "is not a JSON object" "Fix or remove the file"; return 1 ;;
+                *) rm -f "$_tmp" "$_w"
+                   _sandy_agy_settings_refuse "cannot be edited" "Fix or remove the file"; return 1 ;;
+            esac
+        else
+            ( set -C; _sandy_json_set_top "$_w" 'modelProvider="gemini"' > "$_tmp" 2>"$_err" ) || _rc=$?
+            _sc=""
+            if [ "$_rc" = 0 ]; then
+                if cmp -s "$_tmp" "$_w" || grep -q '^OVERRIDE modelProvider' "$_err" 2>/dev/null; then _sc=top; else _sc=nested; fi
+            fi
+            rm -f "$_tmp" "$_err" "$_w"
+            [ "$_sc" != nested ] || return 0
+            _sandy_agy_settings_refuse "holds \"modelProvider\" and cannot be edited without node or jq on the host" "Install node or jq, or delete the \"modelProvider\" entry from $_t"
+            return 1
+        fi
+    fi
+    chmod 600 "$_w" 2>/dev/null || true
+    _sandy_stage_commit "$_t"
+    return 0
+}
+
+load_antigravity_credentials() {
+    local mode="${SANDY_ANTIGRAVITY_AUTH:-auto}" _v _base _h="$SANDBOX_DIR/antigravity/gemini"
+    local tok="$SANDBOX_DIR/antigravity/gemini/$_SANDY_ANTIGRAVITY_TOKEN_REL"
+    local adc="$HOME/.config/gcloud/application_default_credentials.json"
+    local has_login=0 sel="" _lnk _reason _key=0
+    ANTIGRAVITY_SELECTED_AUTH=""; ANTIGRAVITY_ADC_MOUNT=""
+    case "$mode" in
+        auto|oauth|api_key|adc) ;;
+        *)
+            _v="(value not shown)"
+            case "$mode" in *[!A-Za-z0-9._-]*|"") ;; *) [ "${#mode}" -le 40 ] && _v="$mode" ;; esac
+            warn "SANDY_ANTIGRAVITY_AUTH=$_v is not one of auto, oauth, api_key, adc; using auto."
+            mode=auto ;;
+    esac
+    [ -z "${GEMINI_API_KEY:-}" ] || _key=1
+    if [ "$mode" = api_key ] && [ "$_key" = 0 ]; then
+        _base="${_SANDY_PASSIVE_BASE_SANDY_ANTIGRAVITY_AUTH:-}"
+        case "$_base" in
+            oauth|adc)
+                warn "SANDY_ANTIGRAVITY_AUTH=api_key but GEMINI_API_KEY is not set; using '$_base', the mode your host config or environment chose."
+                mode="$_base" ;;
+            *)
+                warn "SANDY_ANTIGRAVITY_AUTH=api_key but GEMINI_API_KEY is not set; using auto."
+                mode=auto ;;
+        esac
+    fi
+    _sandy_agy_unlink_planted
+    if _lnk="$(_sandy_path_symlink_component "$_h" "$tok")"; then
+        warn "antigravity/gemini/$_lnk is a symbolic link; it is not counted as a sign-in."
+    elif [ -f "$tok" ] && [ -s "$tok" ]; then
+        has_login=1
+    fi
+    # A login session (sandy --login antigravity) passes nothing and is never
+    # refused: agy shows its sign-in. A leftover modelProvider would skip it.
+    if [ "${SANDY_LOGIN_AGENT:-}" = antigravity ]; then
+        info "Antigravity sign-in session: no credential is passed (GEMINI_API_KEY and ADC are withheld); agy shows its sign-in."
+        if [ "$has_login" = 1 ]; then
+            info "This sandbox already holds an Antigravity sign-in ($tok); agy will start signed in. To sign in again, remove that file first."
+        fi
+        if [ -n "${SANDY_ANTIGRAVITY_AUTH:-}" ] && [ "$SANDY_ANTIGRAVITY_AUTH" != oauth ]; then
+            info "SANDY_ANTIGRAVITY_AUTH is ignored by this sign-in session."
+        fi
+        _sandy_agy_settings_sync none || { _sandy_daemon_fatal; exit 1; }
+        return 0
+    fi
+    case "$mode" in
+        auto)
+            if [ "$has_login" = 1 ]; then sel=oauth
+            elif [ "$_key" = 1 ]; then sel=api_key
+            elif [ -f "$adc" ]; then sel=adc; fi ;;
+        oauth)   if [ "$has_login" = 1 ]; then sel=oauth; fi ;;
+        api_key) if [ "$_key" = 1 ]; then sel=api_key; fi ;;
+        adc)     if [ -f "$adc" ]; then sel=adc; fi ;;
+    esac
+    case "$sel" in
+        oauth)
+            info "Using the Antigravity sign-in saved in this sandbox (antigravity/gemini/$_SANDY_ANTIGRAVITY_TOKEN_REL)"
+            if [ "$_key" = 1 ]; then
+                if [ "$mode" = auto ]; then
+                    warn "GEMINI_API_KEY is set, but Antigravity uses this sandbox's sign-in, which comes first under SANDY_ANTIGRAVITY_AUTH=auto; agy does not get the key. Set SANDY_ANTIGRAVITY_AUTH=api_key to use the key, or =oauth to silence this."
+                else
+                    info "GEMINI_API_KEY is withheld from Antigravity (SANDY_ANTIGRAVITY_AUTH=oauth)."
+                fi
+            fi ;;
+        api_key)
+            info "Using GEMINI_API_KEY for Antigravity (modelProvider \"gemini\" in its settings; the key goes through the private env-file)"
+            if [ "$has_login" = 1 ]; then
+                info "This sandbox's Antigravity sign-in stays in its home, but agy does not use it while modelProvider is gemini."
+            fi ;;
+        adc)
+            ANTIGRAVITY_ADC_MOUNT="$adc"
+            info "Using Google Application Default Credentials for Antigravity (read-only mount, AGY_ADC_AUTH=true)"
+            if [ "$_key" = 1 ]; then
+                info "GEMINI_API_KEY is withheld from Antigravity (SANDY_ANTIGRAVITY_AUTH=adc)."
+            fi ;;
+        *)
+            case "$mode" in
+                oauth) _reason="SANDY_ANTIGRAVITY_AUTH=oauth but this sandbox holds no Antigravity sign-in ($tok): run 'sandy --login antigravity' on a terminal. GEMINI_API_KEY and ADC are not used in this mode." ;;
+                adc)   _reason="SANDY_ANTIGRAVITY_AUTH=adc but there is no host ~/.config/gcloud/application_default_credentials.json: run 'gcloud auth application-default login' on the host. The sandbox sign-in and GEMINI_API_KEY are not passed in this mode." ;;
+                *)     _reason="no Antigravity credential: run 'sandy --login antigravity' on a terminal (the sign-in is saved in this sandbox; looked for $tok), set GEMINI_API_KEY, or run 'gcloud auth application-default login' on the host." ;;
+            esac
+            _sandy_refuse_no_credential antigravity Antigravity "$_reason"
+            if [ "$mode" = adc ]; then
+                warn "$_reason agy gets no ADC this launch; it uses this sandbox's sign-in if it has one, or shows its sign-in."
+            else
+                warn "$_reason agy will show its sign-in; the sign-in is saved in this sandbox."
+            fi ;;
+    esac
+    ANTIGRAVITY_SELECTED_AUTH="$sel"
+    if [ "$sel" = api_key ]; then
+        _sandy_agy_settings_sync gemini || { _sandy_daemon_fatal; exit 1; }
+    else
+        _sandy_agy_settings_sync none || { _sandy_daemon_fatal; exit 1; }
+    fi
+}
+
 if [ "${_SANDY_AGENT_ALL_ALIAS:-0}" = 1 ]; then
     # Announced in README ## Deprecated (2.13.0, removal 3.0.0; #635). Once per
     # launch, here rather than at the resolver: the --start approval pre-pass
@@ -26403,6 +26696,10 @@ fi
 
 if _sandy_agent_has mirror; then
     load_mirror_credentials
+fi
+
+if _sandy_agent_has antigravity; then
+    load_antigravity_credentials
 fi
 
 if ! _sandy_agent_has claude; then
@@ -27177,6 +27474,13 @@ if _sandy_agent_has antigravity; then
     # Its own sandbox directories, never gemini/ (D10).
     RUN_FLAGS+=(-v "$SANDBOX_DIR/antigravity/gemini:/home/sandy/.gemini")
     RUN_FLAGS+=(-v "$SANDBOX_DIR/antigravity/config:/home/sandy/.config/antigravity")
+    if [ -n "${ANTIGRAVITY_ADC_MOUNT:-}" ]; then
+        # SANDY_ANTIGRAVITY_AUTH=adc (or auto resolved to it): the host's ADC
+        # file read-only, and AGY_ADC_AUTH so agy uses it over any sign-in.
+        RUN_FLAGS+=(-v "$ANTIGRAVITY_ADC_MOUNT:/home/sandy/.config/gcloud/application_default_credentials.json:ro")
+        RUN_FLAGS+=(-e "GOOGLE_APPLICATION_CREDENTIALS=/home/sandy/.config/gcloud/application_default_credentials.json")
+        RUN_FLAGS+=(-e "AGY_ADC_AUTH=true")
+    fi
 fi
 # Feature entries (#381; every entry identical since 2.6.0, #382).
 # SANDY_FEATURE_ENTRIES forwards the full list so the container-side
@@ -28872,6 +29176,21 @@ if _sandy_agent_has codex; then
         RUN_FLAGS+=(-e "SANDY_CODEX_AUTH=$SANDY_CODEX_AUTH")
     fi
 fi
+if _sandy_agent_has antigravity; then
+    # Antigravity (#611): the key is forwarded only when it is the one selected
+    # credential (agy ignores it without modelProvider, which sandy sets only
+    # then). The exception is a combo with opencode, which reads it from the
+    # environment; the opencode block below skips it so it is added once.
+    if [ "${ANTIGRAVITY_SELECTED_AUTH:-}" = api_key ]; then
+        _sandy_add_secret_env GEMINI_API_KEY "$GEMINI_API_KEY"
+    elif [ -n "${GEMINI_API_KEY:-}" ] && _sandy_agent_has opencode; then
+        _sandy_add_secret_env GEMINI_API_KEY "$GEMINI_API_KEY"
+        info "GEMINI_API_KEY reaches the container because opencode is in this combo and reads it from the environment; Antigravity does not use it (no modelProvider)."
+    fi
+    if [ "${SANDY_LOGIN_AGENT:-}" = antigravity ]; then
+        RUN_FLAGS+=(-e "SANDY_LOGIN_AGENT=antigravity")
+    fi
+fi
 if _sandy_agent_has opencode; then
     # Provider API keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY)
     # are already forwarded by the per-agent blocks above when the matching
@@ -28883,7 +29202,7 @@ if _sandy_agent_has opencode; then
     if ! _sandy_agent_has codex && [ -n "${OPENAI_API_KEY:-}" ]; then
         _sandy_add_secret_env OPENAI_API_KEY "$OPENAI_API_KEY"
     fi
-    if ! _sandy_agent_has gemini && [ -n "${GEMINI_API_KEY:-}" ]; then
+    if ! _sandy_agent_has gemini && ! _sandy_agent_has antigravity && [ -n "${GEMINI_API_KEY:-}" ]; then
         _sandy_add_secret_env GEMINI_API_KEY "$GEMINI_API_KEY"
     fi
     if [ -n "${OPENCODE_MODEL:-}" ]; then
