@@ -9729,8 +9729,8 @@ check "§106(9d) NEGATIVE: all env empty -> exactly the CLI arg, no stray empty 
 # bare "${_sandy_aa_pre[@]}". SEVEN uses for six arms since 2.9.0: the claude
 # arm has two branches (named sessions -> build_claude_agents_cmd, otherwise
 # build_claude_cmd), and each must be guarded.
-check "§106(9e) STATIC: all 6 dispatch arms (7 calls: claude has two branches) use the guarded empty-array idiom (bash-3.2 safety)" \
-    bash -c '[ "$(grep -c "sandy_aa_pre\[@\]+\"\${_sandy_aa_pre\[@\]}\"" "$1")" -eq 7 ]' -- "$_S106_C9_SCRIPT"
+check "§106(9e) STATIC: all 7 dispatch arms (8 calls: claude has two branches) use the guarded empty-array idiom (bash-3.2 safety)" \
+    bash -c '[ "$(grep -c "sandy_aa_pre\[@\]+\"\${_sandy_aa_pre\[@\]}\"" "$1")" -eq 8 ]' -- "$_S106_C9_SCRIPT"
 
 # --- (10) NEGATIVE: no docker-run mount ever references agent-args.* -------
 # (a) the guard itself, exactly as written in the plan (pipefail-free child).
@@ -9769,9 +9769,9 @@ check "§106(10a4) ...and if it exists it is the #363 composed directory mounted
 # one -- makes the whole feature inert while every other §106 check still
 # passes; the adversarial review confirmed 23/23 green with the seam removed.
 # Assert the count AND each agent by name, so a rename is caught too.
-check "§106(10c) SEAM: exactly six SANDY_AGENT_ARGS_<AGENT> -e forwards exist (mutation: deleting them all makes the feature inert with every other check still green)" \
-    bash -c '[ "$(grep -c "RUN_FLAGS+=(-e \"SANDY_AGENT_ARGS_" "$1" || true)" -eq 6 ]' -- "$_S106_SANDY"
-for _s106_ag in CLAUDE GEMINI CODEX OPENCODE GROK MIRROR; do
+check "§106(10c) SEAM: exactly seven SANDY_AGENT_ARGS_<AGENT> -e forwards exist (mutation: deleting them all makes the feature inert with every other check still green)" \
+    bash -c '[ "$(grep -c "RUN_FLAGS+=(-e \"SANDY_AGENT_ARGS_" "$1" || true)" -eq 7 ]' -- "$_S106_SANDY"
+for _s106_ag in CLAUDE GEMINI CODEX OPENCODE GROK MIRROR ANTIGRAVITY; do
     check "§106(10c) SEAM: SANDY_AGENT_ARGS_$_s106_ag is forwarded into the container (mutation: dropping just this one silently disables that agent only)" \
         grep -qF "RUN_FLAGS+=(-e \"SANDY_AGENT_ARGS_$_s106_ag=" "$_S106_SANDY"
 done
@@ -9873,7 +9873,7 @@ check "§106(13a) --print-state: agent_args_files present + correct shape in BOT
 import json,sys
 full=json.loads(sys.argv[1])
 light=json.loads(sys.argv[2])
-want={\"claude\":True,\"gemini\":False,\"codex\":False,\"opencode\":False,\"grok\":False,\"mirror\":False}
+want={\"claude\":True,\"gemini\":False,\"codex\":False,\"opencode\":False,\"grok\":False,\"mirror\":False,\"antigravity\":False}
 for d in (full, light):
     sb=[s for s in d[\"sandboxes\"] if s.get(\"name\")==\"demo-aa112233\"]
     assert sb, \"fixture sandbox missing from --print-state output\"
@@ -38513,7 +38513,7 @@ echo ""
 
 # ============================================================
 echo ""
-section "§277: antigravity is a known agent whose image follows Google's release manifest: --build-only builds sandy-antigravity through the build gate (own hash file, cleared by --rebuild); the generated Dockerfiles set AGY_CLI_DISABLE_AUTO_UPDATE and install the release the manifest names for the build architecture, failing on an unreachable or malformed manifest, a download outside Google's bucket, a sha512 or version mismatch, an unknown architecture or an empty version; a newer manifest version rebuilds through the gate and an unreachable one does not; --print-schema lists it, all does not include it, and every launch naming it refuses until the agent is complete (#611)"
+section "§277: antigravity is a known agent whose image follows Google's release manifest: --build-only builds sandy-antigravity through the build gate (own hash file, cleared by --rebuild); the generated Dockerfiles set AGY_CLI_DISABLE_AUTO_UPDATE and install the release the manifest names for the build architecture, failing on an unreachable or malformed manifest, a download outside Google's bucket, a sha512 or version mismatch, an unknown architecture or an empty version; a newer manifest version rebuilds through the gate and an unreachable one does not; --print-schema lists it, all does not include it, and a launch with no Antigravity credential that nobody can answer is refused by step 08's credential check (#611)"
 # ============================================================
 _fx_a6
 _fx_schema
@@ -38850,18 +38850,18 @@ check "§277(19) antigravity and claude,antigravity validate; antigravityx is re
     bash -c '[ "$1" = OK ] && [ "$2" = OK ] && case "$3" in *"Invalid agent '"'"'antigravityx'"'"'"*"mirror, antigravity, or comma-separated"*) exit 0 ;; esac; exit 1' _ \
     "$(_s277_sel antigravity)" "$(_s277_sel claude,antigravity)" "$(_s277_sel antigravityx)"
 
-# --- (20) every launch naming it refuses ----------------------------------------
+# --- (20) a launch with no credential that nobody can answer is refused (step 08) ---
+# Step 06's "not complete yet" refusal is gone (step 09): the needle must never appear.
 _S277_NEEDLE="The antigravity agent is not complete in this sandy yet"
-# _s277_refused CASE [RC]: prints what is wrong, nothing when the launch was refused cleanly.
-_s277_refused() {
+# _s277_credrefused CASE [RC]: prints what is wrong, nothing when the launch was refused
+# by step 08's credential check (names sandy --login antigravity), with no agent run.
+_s277_credrefused() {
     local c="$1" o="$_A6_DIR/$1/out"
     [ "${_A6_RC:-}" = "${2:-1}" ] || echo "rc is ${_A6_RC:-none}, not ${2:-1}"
     [ -s "$o" ] || echo "no output: the probe did not run"
-    grep -qF -- "$_S277_NEEDLE" "$o" 2>/dev/null || echo "no refusal message"
+    grep -qF -- "sandy --login antigravity" "$o" 2>/dev/null || echo "no credential refusal naming sandy --login antigravity"
+    ! grep -qF -- "$_S277_NEEDLE" "$o" 2>/dev/null || echo "the not-complete-yet refusal fired"
     [ -z "$(_a6_agent_args "$c")" ] || echo "an agent container was run"
-    if grep -q '^docker build' "$_A6_DIR/$c/events.log" 2>/dev/null; then echo "an image was built"; fi
-    [ ! -e "$_A6_DIR/$c/sh/Dockerfile.antigravity" ] || echo "Dockerfile.antigravity was written"
-    [ ! -e "$(_a6_sandbox "$c")" ] || echo "a sandbox directory was made"
     return 0
 }
 _a6_bg r-env _a6_launch r-env SANDY_AGENT=antigravity -- -p fixture
@@ -38870,17 +38870,17 @@ _a6_bg r-combo _a6_launch r-combo SANDY_AGENT=claude,antigravity ANTHROPIC_API_K
 _a6_bg r-int _a6_launch r-int -- --agent antigravity
 _a6_bg r-sup _a6_launch r-sup SANDY_AGENT=antigravity SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_A6_DIR/r-sup/d.log" A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/r-sup/ws"
 _a6_join r-env
-check "§277(20a) SANDY_AGENT=antigravity -p is refused before any Dockerfile, image or sandbox (mutation: delete the antigravity incomplete block; rc ${_A6_RC:-none})" \
-    test -z "$(_s277_refused r-env)"
+check "§277(20a) SANDY_AGENT=antigravity -p with no credential is refused by step 08's credential check, naming sandy --login antigravity (mutation: drop _sandy_refuse_no_credential; rc ${_A6_RC:-none})" \
+    test -z "$(_s277_credrefused r-env)"
 _a6_join r-flag
-check "§277(20b) --agent antigravity -p is refused (rc ${_A6_RC:-none})" test -z "$(_s277_refused r-flag)"
+check "§277(20b) --agent antigravity -p with no credential is refused by step 08's credential check (rc ${_A6_RC:-none})" test -z "$(_s277_credrefused r-flag)"
 _a6_join r-combo
-check "§277(20c) claude,antigravity is refused, and claude does not start (rc ${_A6_RC:-none})" test -z "$(_s277_refused r-combo)"
+check "§277(20c) claude,antigravity -p with no antigravity credential is refused by step 08's credential check, and claude does not start (rc ${_A6_RC:-none})" test -z "$(_s277_credrefused r-combo)"
 _a6_join r-int
-check "§277(20d) an interactive --agent antigravity is refused (rc ${_A6_RC:-none})" test -z "$(_s277_refused r-int)"
+check "§277(20d) a non-terminal interactive --agent antigravity with no credential is refused by step 08's credential check (rc ${_A6_RC:-none})" test -z "$(_s277_credrefused r-int)"
 _a6_join r-sup
-check "§277(20e) a --start supervisor refuses and writes the .fatal marker (mutation: drop _sandy_daemon_fatal; rc ${_A6_RC:-none})" \
-    bash -c '[ -z "$1" ] && [ -e "$2/d.log.fatal" ]' _ "$(_s277_refused r-sup)" "$_A6_DIR/r-sup"
+check "§277(20e) a --start supervisor with no credential refuses (step 08) and writes the .fatal marker (mutation: drop _sandy_daemon_fatal; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && [ -e "$2/d.log.fatal" ]' _ "$(_s277_credrefused r-sup)" "$_A6_DIR/r-sup"
 _s277_kill_tree() {
     local k
     for k in $(pgrep -P "$1" 2>/dev/null || true); do _s277_kill_tree "$k"; done
@@ -38907,8 +38907,8 @@ _s277_bounded() {
     fi
 }
 _s277_bounded 60 r-cli SANDY_AGENT=antigravity -- --start --workspace "$_A6_DIR/r-cli/ws"
-check "§277(20f) the real --start client exits 6 and prints the refusal, with no agent run (mutation: drop _sandy_daemon_fatal -> hung-60s; rc ${_A6_RC:-none})" \
-    test -z "$(_s277_refused r-cli 6)"
+check "§277(20f) the real --start client with no credential exits 6 and prints step 08's refusal, with no agent run (mutation: drop _sandy_daemon_fatal -> hung-60s; rc ${_A6_RC:-none})" \
+    test -z "$(_s277_credrefused r-cli 6)"
 
 # --- (21) the image is recognised ----------------------------------------------
 _S277_LST="$(sed -n '/^_sandy_dead_owner_containers_list() {/,/^}/p' "$SANDY_SCRIPT")"
@@ -38942,7 +38942,7 @@ rm -rf "$_S277_T"
 unset _S277_T _S277_REL _S277_BASE _S277_PREFIX _S277_FN _S277_DA _S277_DF _S277_RUNL _S277_CMD _S277_RC _S277_9A _S277_N _S277_NEST _u _S277_GURL _S277_GSHA _S277_FNS \
     _S277_O12 _S277_O13 _S277_BAD14 _S277_O _S277_O15A _S277_O15B _S277_WENV _S277_SCH _S277_ALL _S277_SEL _S277_NEEDLE _S277_LST _S277_PS _S277_LG _S277_LG_RC _S277_HELP _c _f
 unset -f _s277_sha _s277_mktar _s277_url _s277_manifest _s277_good _s277_run _s277_failed _s277_curl_is _s277_env_both _s277_env_ok _s277_blk _s277_blk_same \
-    _s277_inst_ok _s277_nofetch _s277_src_ok _s277_chk _s277_built _s277_hash _s277_u _s277_full_ok _s277_sawurl _s277_sel _s277_refused _s277_kill_tree _s277_bounded _s277_lst
+    _s277_inst_ok _s277_nofetch _s277_src_ok _s277_chk _s277_built _s277_hash _s277_u _s277_full_ok _s277_sawurl _s277_sel _s277_credrefused _s277_kill_tree _s277_bounded _s277_lst
 _a6_done
 echo ""
 
@@ -38950,16 +38950,14 @@ section "§278: antigravity has its own sandbox home, apart from Gemini CLI's: a
 # ============================================================
 _fx_a6
 # Every launch runs behind the A6 stubs: no Docker, tmux or network. The
-# antigravity launches that must reach docker run use a copy of sandy without
-# step 06's "not complete yet" block (that block is still in force, so no real
-# launch can get there); the refusal launches use the real sandy.
+# launches use the real sandy (step 06's "not complete yet" block is gone since
+# step 09, so no copy is needed).
 _S278_T="$(cd "$(mktemp -d)" && pwd -P)"
-_S278_L="$_S278_T/sandy-launchable"
-sed '/^# BEGIN antigravity incomplete/,/^# END antigravity incomplete/d' "$SANDY_SCRIPT" > "$_S278_L"
+_S278_L="$SANDY_SCRIPT"
 _S278_NEEDLE1='both keep their state in ~/.gemini'
 _S278_NEEDLE2='Run them in separate sessions'
 _S278_INC='not complete in this sandy yet'
-# _s278_launch CASE [VAR=value ...] [-- sandy-args ...]: _a6_launch on the copy.
+# _s278_launch CASE [VAR=value ...] [-- sandy-args ...]: _a6_launch on the real sandy, with an ADC fixture.
 _s278_launch() {
     local _s278_saved="$_A6_SCRIPT"
     # Step 08: an antigravity launch with no credential is refused on a non-terminal
@@ -39042,20 +39040,15 @@ _s278_seed() {
     [ "$_A6_RC" = 0 ] || echo "seed launch of $c failed: rc $_A6_RC" >> "$_A6_DIR/$c.seedfail"
 }
 
-# --- (0) the launchable copy is the real sandy minus exactly step 06's block ---------
-_s278_copy_ok() {
-    local n d
-    grep -qF -- "The antigravity agent is not complete in this sandy yet" "$SANDY_SCRIPT" || { echo "real sandy lacks the needle"; return 0; }
-    [ "$(grep -c '^# BEGIN antigravity incomplete\|^# END antigravity incomplete' "$SANDY_SCRIPT")" = 2 ] || echo "real sandy lacks a marker"
-    ! grep -q 'antigravity incomplete\|not complete in this sandy yet' "$_S278_L" || echo "the copy still holds part of the block"
-    n="$(awk '/^# BEGIN antigravity incomplete/ {on=1} on {c++} /^# END antigravity incomplete/ {on=0} END {print c+0}' "$SANDY_SCRIPT")"
-    d="$(diff "$SANDY_SCRIPT" "$_S278_L" || true)"
-    ! printf '%s\n' "$d" | grep -q '^>' || echo "the copy adds lines"
-    [ "$(printf '%s\n' "$d" | grep -c '^<')" = "$n" ] && [ "$n" -gt 0 ] || echo "diff removes $(printf '%s\n' "$d" | grep -c '^<') lines, the block has $n"
-    bash -n "$_S278_L" || echo "the copy does not parse"
+# --- (0) step 06's block is gone from the real sandy ----------------------------------
+_s278_block_gone() {
+    ! grep -q '# BEGIN antigravity incomplete' "$SANDY_SCRIPT" || echo "the BEGIN marker is back"
+    ! grep -q '# END antigravity incomplete' "$SANDY_SCRIPT" || echo "the END marker is back"
+    ! grep -qF -- "not complete in this sandy yet" "$SANDY_SCRIPT" || echo "the refusal message is back"
+    [ -s "$SANDY_SCRIPT" ] || echo "no sandy to read"
 }
-check "§278(0a) the launchable copy is the real sandy minus exactly step 06's block (mutation: a sed that matches nothing leaves the block in and every copy launch refuses)" \
-    test -z "$(_s278_copy_ok)"
+check "§278(0a) the real sandy holds neither '# BEGIN antigravity incomplete', '# END antigravity incomplete' nor 'not complete in this sandy yet', so §278's launches reach docker run (mutation: re-add the block -> this fails and every launch below refuses)" \
+    test -z "$(_s278_block_gone)"
 
 # --- launches, side by side ----------------------------------------------------
 _a6_bg a-alone _s278_launch a-alone A6_NET=1 -- --agent antigravity -p fixture
@@ -39194,7 +39187,7 @@ _a6_bg d-int _a6_launch d-int -- --agent gemini,antigravity
 _a6_bg d-build _a6_launch d-build A6_NET=1 -- --agent gemini,antigravity --build-only
 _a6_bg d-sup _a6_launch d-sup SANDY_AGENT=gemini,antigravity SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_A6_DIR/d-sup/d.log" A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/d-sup/ws"
 _a6_bg n-gc _a6_launch n-gc SANDY_AGENT=gemini,claude GEMINI_API_KEY=gm-fixture-a6 ANTHROPIC_API_KEY=sk-fixture-a6 A6_NET=1 -- -p fixture
-_a6_bg n-ca _a6_launch n-ca SANDY_AGENT=claude,antigravity ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+_a6_bg n-ca _s278_launch n-ca A6_NET=1 SANDY_AGENT=claude,antigravity ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
 for _s278_c in "d-ga:4a: gemini,antigravity via --agent" "d-ag:4b: antigravity,gemini (reversed) via the environment" "d-three:4c: claude,gemini,antigravity" \
                "d-four:4d: antigravity,codex,gemini,grok" "d-cfg:4e: the host config holding gemini,antigravity" "d-int:4f: an interactive launch" "d-build:4g: --build-only"; do
     _a6_join "${_s278_c%%:*}"
@@ -39219,11 +39212,13 @@ _s278_gc_ok() {
 check "§278(6a) gemini,claude is not refused: it runs (the control for (4); rc ${_A6_RC:-none})" test -z "$(_s278_gc_ok)"
 _a6_join n-ca
 _s278_ca_ok() {
-    [ "${_A6_RC:-}" = 1 ] || echo "rc is ${_A6_RC:-none}, not 1"
-    grep -qF -- "$_S278_INC" "$_A6_DIR/n-ca/out" || echo "no not-complete-yet refusal"
+    local args; args="$(_a6_agent_args n-ca)"
+    [ "${_A6_RC:-}" = 0 ] || echo "rc is ${_A6_RC:-none}, not 0"
+    [ -n "$args" ] || echo "no agent run"
+    _a6_pair "$args" -v "$(_a6_sandbox n-ca)/antigravity/gemini:/home/sandy/.gemini" || echo "antigravity's home is not mounted"
     ! grep -qF -- "$_S278_NEEDLE1" "$_A6_DIR/n-ca/out" || echo "the combo refusal fired for claude,antigravity"
 }
-check "§278(6b) claude,antigravity still gets step 06's not-complete-yet refusal, not the combo one (rc ${_A6_RC:-none})" test -z "$(_s278_ca_ok)"
+check "§278(6b) claude,antigravity is not refused by the gemini rule: it runs with antigravity's home mounted (rc ${_A6_RC:-none})" test -z "$(_s278_ca_ok)"
 
 # --- (7) a sandbox made before this step ----------------------------------------------------
 _s278_old() {   # CASE AGENT-ENV...: seed with the real sandy (claude,gemini), age it, relaunch through the copy
@@ -39420,7 +39415,7 @@ rm -rf "$_S278_T"
 unset _S278_T _S278_L _S278_NEEDLE1 _S278_NEEDLE2 _S278_INC _S278_AGY_H _S278_AGY_C _S278_ARGS _S278_SB _S278_MNT _S278_BLK _S278_BLK_EXP \
     _S278_PARTNER_claude _S278_PARTNER_codex _S278_PARTNER_opencode _S278_PARTNER_grok _S278_CLS _S278_MIN _S278_CLS_OUT _S278_AH _S278_AC \
     _S278_RSB _S278_GSB _S278_FSB _S278_RSY _S278_RS _S278_RS_WANT _S278_SPEC _S278_MK _S278_M _S278_MK1 _S278_MK2 _S278_MK3 _S278_MK4 _S278_I1 _S278_I2 _s278_c
-unset -f _s278_launch _s278_pairs _s278_dst_src _s278_manifest _s278_refused _s278_kill_tree _s278_bounded _s278_seed _s278_copy_ok _s278_mounts_ok \
+unset -f _s278_launch _s278_pairs _s278_dst_src _s278_manifest _s278_refused _s278_kill_tree _s278_bounded _s278_seed _s278_block_gone _s278_mounts_ok \
     _s278_nogemini _s278_resolves_ok _s278_dirs_ok _s278_block _s278_combo_ok _s278_gctl _s278_gc_ok _s278_ca_ok _s278_old _s278_o_ok _s278_o_dirs _s278_top \
     _s278_plant _s278_plant_run _s278_link_refused _s278_rsy _s278_row _s278_contract_ok _s278_mkd _s278_mk_a_ok
 _a6_done
@@ -39430,12 +39425,10 @@ section "§279: antigravity gets exactly one credential, chosen in order (the sa
 # ============================================================
 _fx_a6
 # Every launch runs behind the A6 stubs: no Docker, tmux or network. The launches
-# that must reach docker run use a copy of sandy without step 06's "not complete
-# yet" block (still in force: no real launch can get there); (16) uses the real one.
+# use the real sandy (step 06's "not complete yet" block is gone since step 09, so
+# no copy is needed; the tracked file is executable, and the --start client execs $0).
 _S279_T="$(cd "$(mktemp -d)" && pwd -P)"
-_S279_L="$_S279_T/sandy-launchable"
-sed '/^# BEGIN antigravity incomplete/,/^# END antigravity incomplete/d' "$SANDY_SCRIPT" > "$_S279_L"
-chmod +x "$_S279_L"   # the --start client execs its own path
+_S279_L="$SANDY_SCRIPT"
 _S279_K="gm-SECRET-K-a6"
 _S279_TOK="agy-token-SECRET-T"
 _S279_ADCJ='{"type":"authorized_user","refresh_token":"adc-SECRET-A"}'
@@ -39631,20 +39624,15 @@ _s279_started() {
     return 0
 }
 
-# --- (0) the launchable copy is the real sandy minus exactly step 06's block ---------
-_s279_copy_ok() {
-    local n d
-    grep -qF -- "The antigravity agent is not complete in this sandy yet" "$SANDY_SCRIPT" || { echo "real sandy lacks the needle"; return 0; }
-    [ "$(grep -c '^# BEGIN antigravity incomplete\|^# END antigravity incomplete' "$SANDY_SCRIPT")" = 2 ] || echo "real sandy lacks a marker"
-    ! grep -q 'antigravity incomplete\|not complete in this sandy yet' "$_S279_L" || echo "the copy still holds part of the block"
-    n="$(awk '/^# BEGIN antigravity incomplete/ {on=1} on {c++} /^# END antigravity incomplete/ {on=0} END {print c+0}' "$SANDY_SCRIPT")"
-    d="$(diff "$SANDY_SCRIPT" "$_S279_L" || true)"
-    ! printf '%s\n' "$d" | grep -q '^>' || echo "the copy adds lines"
-    [ "$(printf '%s\n' "$d" | grep -c '^<')" = "$n" ] && [ "$n" -gt 0 ] || echo "diff removes $(printf '%s\n' "$d" | grep -c '^<') lines, the block has $n"
-    bash -n "$_S279_L" || echo "the copy does not parse"
+# --- (0) step 06's block is gone from the real sandy ---------------------------------
+_s279_block_gone() {
+    ! grep -q '# BEGIN antigravity incomplete' "$SANDY_SCRIPT" || echo "the BEGIN marker is back"
+    ! grep -q '# END antigravity incomplete' "$SANDY_SCRIPT" || echo "the END marker is back"
+    ! grep -qF -- "not complete in this sandy yet" "$SANDY_SCRIPT" || echo "the refusal message is back"
+    [ -s "$SANDY_SCRIPT" ] || echo "no sandy to read"
 }
-check "§279(0) the launchable copy is the real sandy minus exactly step 06's block (mutation: a sed that matches nothing leaves the block in and every copy launch refuses)" \
-    test -z "$(_s279_copy_ok)"
+check "§279(0) the real sandy holds neither marker nor the needle 'not complete in this sandy yet' (mutation: re-add the block -> this fails and the launches below refuse)" \
+    test -z "$(_s279_block_gone)"
 
 # --- launches, side by side ------------------------------------------------------
 _a6_bg la _s279_go la "login" GEMINI_API_KEY=$_S279_K "${_S279_ARGS[@]}"
@@ -39966,7 +39954,7 @@ check "§279(14c) the control: a login session with no sign-in, key or ADC on a 
     test -z "$(_s279_started g14c)"
 
 # --- (15) the sign-in pane -----------------------------------------------------------------------
-_S279_BA="$(sed -n '/^build_antigravity_cmd() {/,/^}$/p; /^_sandy_build_agent_cmd() {/,/^}$/p' "$_S279_TMPL")"
+_S279_BA="$(sed -n '/^build_antigravity_cmd() {/,/^}$/p; /^_sandy_build_agent_cmd() {/,/^}$/p; /^_sandy_translate_args() {/,/^}$/p; /^_sandy_wrap_cmd_exit_pause() {/,/^}$/p' "$_S279_TMPL")"
 mkdir -p "$_S279_T/agybin" "$_S279_T/agybin2" "$_S279_T/ph1" "$_S279_T/ph2"
 cat > "$_S279_T/agybin/agy" <<'STUB'
 #!/bin/sh
@@ -39984,20 +39972,27 @@ _S279_P1="$(printf '\n' | env -i PATH="$_S279_T/agybin:$PATH" HOME="$_S279_T/ph1
 _S279_P2="$(printf '\n' | env -i PATH="$_S279_T/agybin2:$PATH" HOME="$_S279_T/ph2" bash -c "$_S279_PANE" 2>&1 || true)"
 check "§279(15b) run with a stub agy: one that saves the token reports 'sign-in saved'; one that saves nothing and exits 3 reports 'No Antigravity sign-in was saved (agy exited with code 3)' (got: $_S279_P1 / $_S279_P2)" \
     bash -c 'case "$1" in *"sign-in saved"*) ;; *) exit 1 ;; esac; case "$1" in *"No Antigravity sign-in was saved"*) exit 1 ;; esac; case "$2" in *"No Antigravity sign-in was saved (agy exited with code 3)"*) ;; *) exit 1 ;; esac; exit 0' _ "$_S279_P1" "$_S279_P2"
-_S279_P3RC=0; ( env -i PATH="$PATH" B="$_S279_BA" bash -c 'eval "$B"; c="$(build_antigravity_cmd)"; bash -c "$c"' >"$_S279_T/p3.out" 2>&1 ) || _S279_P3RC=$?
-check "§279(15c) without SANDY_LOGIN_AGENT the pane prints an error and exits 1: 'cannot run the antigravity agent yet' (rc $_S279_P3RC)" \
-    bash -c '[ "$1" = 1 ] && grep -qF "cannot run the antigravity agent yet" "$2"' _ "$_S279_P3RC" "$_S279_T/p3.out"
+_S279_P3RC=0; _S279_P3="$(env -i PATH="$PATH" B="$_S279_BA" bash -c 'eval "$B"; _sandy_is_headless=false; build_antigravity_cmd' 2>&1)" || _S279_P3RC=$?
+check "§279(15c) without SANDY_LOGIN_AGENT the pane is the agent command: it starts 'agy ' and holds no 'Sign in to Antigravity' (rc $_S279_P3RC; got: $_S279_P3)" \
+    bash -c '[ "$1" = 0 ] && case "$2" in "agy "*) ;; *) exit 1 ;; esac; case "$2" in *"Sign in to Antigravity"*) exit 1 ;; esac; exit 0' _ "$_S279_P3RC" "$_S279_P3"
 _S279_P4="$(env -i PATH="$PATH" B="$_S279_BA" SANDY_LOGIN_AGENT=antigravity bash -c 'eval "$B"; _sandy_is_headless=false; _sandy_build_agent_cmd antigravity' 2>&1 || true)"
 check "§279(15d) _sandy_build_agent_cmd antigravity dispatches to the builder: a non-empty pane command with agy (mutation: drop the dispatch arm; got: $_S279_P4)" \
     bash -c 'case "$1" in *"agy;"*) exit 0 ;; esac; exit 1' _ "$_S279_P4"
 
-# --- (16) step 06's refusal stays until step 09 ------------------------------------------------------
+# --- (16) the real sandy runs what the copy ran ------------------------------------------------------
 _a6_launch v16a A6_NET=1 SANDY_AGENT=antigravity GEMINI_API_KEY=$_S279_K -- -p fixture
-check "§279(16a) the real sandy refuses a launch of antigravity even with a key: rc 1, 'not complete in this sandy yet', naming the sign-in too, no agent run (mutation: delete step 06's block; rc ${_A6_RC:-none})" \
-    bash -c '[ "$1" = 1 ] && grep -qF "not complete in this sandy yet" "$2/v16a/out" && grep -qF "or run its sign-in (sandy --login antigravity)" "$2/v16a/out" && [ -z "$3" ]' _ "${_A6_RC:-none}" "$_A6_DIR" "$(_a6_agent_args v16a)"
+_s279_v16_ok() {   # CASE ENV-PAIR: rc 0, an agent run carrying -e ENV-PAIR, the needle absent
+    local args; args="$(_a6_agent_args "$1")"
+    [ "${_A6_RC:-}" = 0 ] || echo "rc is ${_A6_RC:-none}, not 0"
+    [ -n "$args" ] || echo "no agent run"
+    _a6_pair "$args" -e "$2" || echo "no -e $2 on the argv"
+    ! grep -qF -- "not complete in this sandy yet" "$_A6_DIR/$1/out" || echo "the not-complete-yet refusal fired"
+}
+check "§279(16a) the real sandy now starts a headless antigravity run with a key: rc 0, an agent run with -e SANDY_AGENT=antigravity, no not-complete-yet refusal (mutation: re-add step 06's block; rc ${_A6_RC:-none})" \
+    test -z "$(_s279_v16_ok v16a SANDY_AGENT=antigravity)"
 _a6_launch v16b A6_NET=1 SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
-check "§279(16b) ... and so is the login session sandy --login antigravity starts (rc ${_A6_RC:-none})" \
-    bash -c '[ "$1" = 1 ] && grep -qF "not complete in this sandy yet" "$2/v16b/out" && [ -z "$3" ]' _ "${_A6_RC:-none}" "$_A6_DIR" "$(_a6_agent_args v16b)"
+check "§279(16b) ... and the login session runs on the real sandy: an agent run with -e SANDY_LOGIN_AGENT=antigravity (rc ${_A6_RC:-none})" \
+    test -z "$(_s279_v16_ok v16b SANDY_LOGIN_AGENT=antigravity)"
 
 # --- (4) one credential per case, over every launch above ----------------------------
 _s279_one_cred() {   # prints what is wrong, nothing when every case carries at most one credential
@@ -40047,7 +40042,626 @@ unset _S279_T _S279_L _S279_K _S279_TOK _S279_ADCJ _S279_ADCP _S279_NOTOOL_NODE 
     _S279_PTY _S279_ARGS _S279_SUM _S279_DEFS _S279_A _S279_DL_C _S279_NP _S279_NT _S279_UNIT _S279_U _S279_UF _S279_INO _S279_UO _S279_U2 _S279_UO2 _S279_TMPL \
     _S279_LOOP _S279_LO _S279_APPLY _S279_LEAK _S279_OUTS _S279_ENVF _S279_PS _S279_LG _S279_BA _S279_PANE _S279_P1 _S279_P2 _S279_P3 _S279_P3RC _S279_P4 _c
 unset -f _s279_launch _s279_pty _s279_kill_tree _s279_bounded _s279_settings _s279_fx _s279_go _s279_mp _s279_keys _s279_summary _s279_adc_src _s279_ran \
-    _s279_refused _s279_started _s279_copy_ok _s279_load _s279_vc _s279_9 _s279_unit _s279_lg _s279_carrier _s279_pane _s279_one_cred
+    _s279_refused _s279_started _s279_v16_ok _s279_block_gone _s279_load _s279_vc _s279_9 _s279_unit _s279_lg _s279_carrier _s279_pane _s279_one_cred
+_a6_done
+echo ""
+
+section "§280: antigravity's agent command: interactive agy carries --dangerously-skip-permissions (SANDY_SKIP_PERMISSIONS), --model (ANTIGRAVITY_MODEL, quoted, never a leading '-'), --effort (SANDY_EFFORT) and --continue when the sandbox holds a conversation (not for --new, headless or a user conversation flag); -p runs one-shot with the prompt intact and keeps agy's exit code, adding a stderr NOTE when it exits 0 without the bypass; user and agent-args tokens all pass, after sandy's; sandy's own value yields to the user's with a note; the image build fails when agy no longer lists a flag sandy uses; step 06's refusal is gone, so terminal, headless, non-terminal, --start and combo launches with a credential reach docker run (#611)"
+# ============================================================
+_fx_a6
+_fx_schema
+unset ANTIGRAVITY_MODEL
+# What is fake here: the agy binary (a stub that records its argv), the A6 docker/tmux
+# stubs, the fixture help texts and the pty standing in for a terminal. What is real:
+# the builder and dispatcher extracted from the generated template, run under
+# env -i + set -euo pipefail and executed through bash -c as the pane runs them, the
+# host blocks, the generated Dockerfiles and the real sandy behind the stubs.
+_S280_T="$(cd "$(mktemp -d)" && pwd -P)"
+_S280_TMPL="${SANDY_SCRIPT%/sandy}/templates/user-setup.sh.tmpl"
+mkdir -p "$_S280_T/bin" "$_S280_T/gen"
+cat > "$_S280_T/bin/agy" <<'STUB'
+#!/bin/sh
+: > "$D/argv"
+for a in "$@"; do printf '[%s]\n' "$a" >> "$D/argv"; done
+echo "OUT:stdout"
+exit "${AGY_STUB_RC:-0}"
+STUB
+chmod +x "$_S280_T/bin/agy"
+_S280_FN="$(sed -n '/^_sandy_translate_args() {/,/^}$/p; /^_sandy_wrap_cmd_exit_pause() {/,/^}$/p; /^build_antigravity_cmd() {/,/^}$/p; /^_sandy_build_agent_cmd() {/,/^}$/p' "$_S280_TMPL")"
+_S280_N=0
+_S280_PRE=""
+_S280_ENTRY=""
+# _s280_run [VAR=val ...] [-- args ...]: builds the pane command (build_antigravity_cmd, or
+# _sandy_build_agent_cmd when _S280_ENTRY says so) and runs it with the stub agy first on PATH.
+# Sets _S280_D; leaves cmd, build.err (what the builder printed on stderr), stdout, stderr,
+# rc and argv (one [element] per line) there.
+_s280_run() {
+    local envs=()
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+    [ $# -eq 0 ] || shift
+    _S280_N=$((_S280_N + 1)); _S280_D="$_S280_T/r$_S280_N"
+    mkdir -p "$_S280_D/home"
+    [ -z "$_S280_PRE" ] || "$_S280_PRE"
+    env -i PATH="$_S280_T/bin:$PATH" HOME="$_S280_D/home" D="$_S280_D" FN="$_S280_FN" ENTRY="${_S280_ENTRY:-build_antigravity_cmd}" \
+        ${envs[@]+"${envs[@]}"} bash -c '
+        set -euo pipefail
+        eval "$FN"
+        _sandy_is_headless=false
+        for _a in "$@"; do case "$_a" in -p|--print|--prompt) _sandy_is_headless=true ;; esac; done
+        c="$("$ENTRY" "$@" 2>"$D/build.err")"
+        printf "%s" "$c" > "$D/cmd"
+        set +e
+        bash -c "$c" >"$D/stdout" 2>"$D/stderr" </dev/null
+        echo "$?" > "$D/rc"
+    ' _ "$@" >/dev/null 2>&1 || true
+    return 0
+}
+_s280_conv() { mkdir -p "$_S280_D/home/.gemini/antigravity-cli/conversations"; : > "$_S280_D/home/.gemini/antigravity-cli/conversations/x.db"; }
+_s280_convlink() {
+    mkdir -p "$_S280_D/home/.gemini/antigravity-cli/conversations"; : > "$_S280_D/real.db"
+    ln -s "$_S280_D/real.db" "$_S280_D/home/.gemini/antigravity-cli/conversations/x.db"
+}
+_s280_want() { local a; for a in "$@"; do printf '[%s]\n' "$a"; done; }
+# D [ELEM...]: the probe ran in directory D (the stub wrote its argv) and agy got exactly ELEM...
+_s280_argv_is() {
+    local d="$1"; shift
+    [ -f "$d/rc" ] && [ -f "$d/argv" ] || { echo "the probe did not run in $d"; return 1; }
+    [ "$(cat "$d/argv")" = "$(_s280_want "$@")" ]
+}
+_s280_got() { [ -f "$1/argv" ] && tr '\n' ' ' < "$1/argv" || echo "(no argv)"; }
+_S280_BP="--dangerously-skip-permissions"
+
+# --- (1) interactive: the TUI form -------------------------------------------------------------
+_s280_run --
+_S280_D1="$_S280_D"
+_s280_run SANDY_DAEMON=1 --
+_S280_D1D="$_S280_D"
+_s280_c1() {
+    _s280_argv_is "$_S280_D1" "$_S280_BP" || return 1
+    _s280_argv_is "$_S280_D1D" "$_S280_BP" || return 1
+    case "$(cat "$_S280_D1/cmd")" in "agy "*"; read -p ''") ;; *) return 1 ;; esac
+    [ "$(cat "$_S280_D1/cmd")" = "$(cat "$_S280_D1D/cmd")" ]
+}
+check "§280(1) default env, no args, no conversation: agy gets exactly [$_S280_BP]; the pane string starts 'agy ' and ends with the exit pause; the daemon pane (SANDY_DAEMON=1) is the same string (mutation: add a trailer or drop the bypass; got: $(_s280_got "$_S280_D1"))" _s280_c1
+
+# --- (2) the permission mapping ----------------------------------------------------------------
+_s280_run SANDY_SKIP_PERMISSIONS=false --
+_S280_D2A="$_S280_D"
+_s280_run -- "$_S280_BP"
+_S280_D2B="$_S280_D"
+_s280_run SANDY_SKIP_PERMISSIONS=false -- "$_S280_BP"
+_S280_D2C="$_S280_D"
+check "§280(2a) SANDY_SKIP_PERMISSIONS=false: agy gets no flag (mutation: always add the bypass; got: $(_s280_got "$_S280_D2A"))" _s280_argv_is "$_S280_D2A"
+check "§280(2b) a user --dangerously-skip-permissions appears exactly once, with the default and with skip=false (mutation: no duplicate scan; got: $(_s280_got "$_S280_D2B") / $(_s280_got "$_S280_D2C"))" \
+    bash -c '[ "$1" = "$2" ] && [ "$3" = "$2" ]' _ "$(cat "$_S280_D2B/argv" 2>/dev/null || echo none)" "$(_s280_want "$_S280_BP")" "$(cat "$_S280_D2C/argv" 2>/dev/null || echo none)"
+
+# --- (3) quoting at the sink (§128) -------------------------------------------------------------
+_S280_PW="$_S280_T/PWNED"
+_S280_MODELS=('m1' "a b'c\"d" "x;touch $_S280_PW;x" '$(touch '"$_S280_PW"')' $'line1\nline2')
+_S280_I=0
+for _s280_m in "${_S280_MODELS[@]}"; do
+    _S280_I=$((_S280_I + 1))
+    _s280_run "ANTIGRAVITY_MODEL=$_s280_m" --
+    check "§280(3.$_S280_I) ANTIGRAVITY_MODEL value #$_S280_I (a plain name, a space and quotes, ';' injection, \$() injection, a newline) is one byte-equal argv element after --model (mutation: drop the %q; got: $(_s280_got "$_S280_D"))" \
+        _s280_argv_is "$_S280_D" "$_S280_BP" --model "$_s280_m"
+done
+_s280_run -- "a b"
+check "§280(3.6) a user arg 'a b' is one element (got: $(_s280_got "$_S280_D"))" _s280_argv_is "$_S280_D" "$_S280_BP" "a b"
+check "§280(3.7) no injection ran: the PWNED file was never created (mutation: drop the %q)" test ! -e "$_S280_PW"
+
+# --- (4) effort ---------------------------------------------------------------------------------
+for _s280_l in low medium high xhigh max; do
+    _s280_run "SANDY_EFFORT=$_s280_l" --
+    check "§280(4.$_s280_l) SANDY_EFFORT=$_s280_l reaches agy as --effort $_s280_l (mutation: map it elsewhere; got: $(_s280_got "$_S280_D"))" \
+        _s280_argv_is "$_S280_D" "$_S280_BP" --effort "$_s280_l"
+done
+_s280_run SANDY_EFFORT= --
+check "§280(4a) no SANDY_EFFORT: no --effort (got: $(_s280_got "$_S280_D"))" _s280_argv_is "$_S280_D" "$_S280_BP"
+_s280_run SANDY_EFFORT=ultra --
+_s280_c4() {
+    _s280_argv_is "$_S280_D" "$_S280_BP" || return 1
+    grep -qF -- ultra "$_S280_D/build.err" && grep -qF -- "low, medium, high, xhigh, max" "$_S280_D/build.err"
+}
+check "§280(4b) SANDY_EFFORT=ultra passes no flag and warns, naming ultra and the valid levels (mutation: pass any value through; got: $(_s280_got "$_S280_D"); warned: $(cat "$_S280_D/build.err" 2>/dev/null | tr '\n' ' '))" _s280_c4
+
+# --- (5) headless: -p PROMPT one-shot, prompt intact ---------------------------------------------
+_S280_PROMPT="it's \"q\" \$(x) \`b\` ; rm -rf x"
+_S280_PRE=_s280_conv
+_s280_run -- -p "$_S280_PROMPT"
+_S280_PRE=""
+_s280_c5() {
+    _s280_argv_is "$_S280_D" "$_S280_BP" -p "$_S280_PROMPT" || return 1
+    [ "$(cat "$_S280_D/rc")" = 0 ] && [ "$(cat "$_S280_D/stdout")" = "OUT:stdout" ]
+}
+check "§280(5) -p with a conversation present: agy gets exactly [$_S280_BP] [-p] [prompt] (no --continue), the prompt byte-equal, stdout is agy's alone, rc 0 (mutation: add --continue to a headless run; got: $(_s280_got "$_S280_D"))" _s280_c5
+
+# --- (6) continue ---------------------------------------------------------------------------------
+_S280_PRE=_s280_conv
+_s280_run --
+_S280_D6A="$_S280_D"
+_s280_run SANDY_NEW_SESSION=true --
+_S280_D6C="$_S280_D"
+_S280_PRE=_s280_convlink
+_s280_run --
+_S280_D6E="$_S280_D"
+_S280_PRE=""
+_s280_run --
+_S280_D6B="$_S280_D"
+check "§280(6a) a conversation .db in the sandbox: --continue follows sandy's flags (mutation: never add --continue; got: $(_s280_got "$_S280_D6A"))" _s280_argv_is "$_S280_D6A" "$_S280_BP" --continue
+check "§280(6b) no conversation: no --continue (mutation: always add it; got: $(_s280_got "$_S280_D6B"))" _s280_argv_is "$_S280_D6B" "$_S280_BP"
+check "§280(6c) --new (SANDY_NEW_SESSION=true) starts fresh even with a conversation (mutation: ignore --new; got: $(_s280_got "$_S280_D6C"))" _s280_argv_is "$_S280_D6C" "$_S280_BP"
+check "§280(6e) a symlinked .db does not count (mutation: count symlinks; got: $(_s280_got "$_S280_D6E"))" _s280_argv_is "$_S280_D6E" "$_S280_BP"
+_S280_I=0
+for _s280_spec in "-c" "--continue" "--resume" "-r id" "--conversation id" "--conversation=id"; do
+    _S280_I=$((_S280_I + 1))
+    _S280_PRE=_s280_conv
+    # shellcheck disable=SC2086
+    _s280_run -- $_s280_spec
+    _S280_PRE=""
+    # shellcheck disable=SC2086
+    check "§280(6d.$_S280_I) a user '$_s280_spec' suppresses sandy's --continue and is passed as given (got: $(_s280_got "$_S280_D"))" _s280_argv_is "$_S280_D" "$_S280_BP" $_s280_spec
+done
+
+# --- (7) user and agent-args tokens, none dropped (the #490 class) ---------------------------------
+_S280_ENTRY=_sandy_build_agent_cmd
+_s280_run SANDY_AGENT_ARGS_ANTIGRAVITY='--add-dir /a --output-format json' SANDY_AGENT_ARGS_CODEX=--zz ANTIGRAVITY_MODEL=m -- antigravity --mystery 'x y' -c
+_S280_D7="$_S280_D"
+_S280_ENTRY=""
+check "§280(7) through the dispatcher: sandy's flags, then the agent args, then the command line, all passed, nothing of codex's (mutations: delete the translate arm; drop the args lookup arm; got: $(_s280_got "$_S280_D7"))" \
+    _s280_argv_is "$_S280_D7" "$_S280_BP" --model m --add-dir /a --output-format json --mystery "x y" -c
+
+# --- (8) the user's value wins, loudly -------------------------------------------------------------
+_s280_run ANTIGRAVITY_MODEL=m -- --model u
+_S280_D8A="$_S280_D"
+_s280_run SANDY_EFFORT=high -- --effort=low
+_S280_D8B="$_S280_D"
+_s280_c8() {
+    _s280_argv_is "$_S280_D8A" "$_S280_BP" --model u || return 1
+    grep -qF ANTIGRAVITY_MODEL "$_S280_D8A/build.err" || return 1
+    _s280_argv_is "$_S280_D8B" "$_S280_BP" --effort=low || return 1
+    grep -qF SANDY_EFFORT "$_S280_D8B/build.err"
+}
+check "§280(8) ANTIGRAVITY_MODEL yields to a user --model and SANDY_EFFORT to a user --effort=low, each with a note naming the key (mutation: no duplicate scan; got: $(_s280_got "$_S280_D8A") / $(_s280_got "$_S280_D8B"))" _s280_c8
+
+# --- (9) a quiet-denial exit 0 is not presented as success -----------------------------------------
+_s280_run SANDY_SKIP_PERMISSIONS=false -- -p q
+_S280_D9A="$_S280_D"
+_s280_run -- -p q
+_S280_D9B="$_S280_D"
+_s280_run SANDY_SKIP_PERMISSIONS=false -- -p q "$_S280_BP"
+_S280_D9C="$_S280_D"
+_s280_run AGY_STUB_RC=3 -- -p q
+_S280_D9D="$_S280_D"
+_s280_run AGY_STUB_RC=1 SANDY_SKIP_PERMISSIONS=false -- -p q
+_S280_D9E="$_S280_D"
+_S280_NOTE="[sandy] NOTE: agy -p exited 0 without the permission bypass"
+_s280_c9a() {
+    [ -f "$_S280_D9A/rc" ] && [ "$(cat "$_S280_D9A/rc")" = 0 ] || return 1
+    [ "$(cat "$_S280_D9A/stdout")" = "OUT:stdout" ] || return 1
+    [ "$(wc -l < "$_S280_D9A/stderr" | tr -d ' ')" = 1 ] || return 1
+    case "$(cat "$_S280_D9A/stderr")" in "$_S280_NOTE"*) return 0 ;; esac
+    return 1
+}
+_s280_c9b() { [ -f "$_S280_D9B/rc" ] && [ "$(cat "$_S280_D9B/rc")" = 0 ] && [ ! -s "$_S280_D9B/stderr" ]; }
+_s280_c9c() { [ -f "$_S280_D9C/rc" ] && [ "$(cat "$_S280_D9C/rc")" = 0 ] && [ ! -s "$_S280_D9C/stderr" ] && _s280_argv_is "$_S280_D9C" -p q "$_S280_BP"; }
+_s280_c9d() {
+    [ -f "$_S280_D9D/rc" ] && [ "$(cat "$_S280_D9D/rc")" = 3 ] || return 1
+    grep -qF "exited 3" "$_S280_D9D/stderr" || return 1
+    ! grep -qF "NOTE" "$_S280_D9D/stderr"
+}
+_s280_c9e() { [ -f "$_S280_D9E/rc" ] && [ "$(cat "$_S280_D9E/rc")" = 1 ] && [ ! -s "$_S280_D9E/stderr" ]; }
+check "§280(9a) skip=false, -p, agy exits 0: rc 0, stdout exactly agy's, and ONE stderr line starting '$_S280_NOTE' (mutations: remove the NOTE; send it to stdout; got stderr: $(cat "$_S280_D9A/stderr" 2>/dev/null | tr '\n' '|'))" _s280_c9a
+check "§280(9b) with the bypass in force there is no NOTE (mutation: NOTE under the bypass)" _s280_c9b
+check "§280(9c) skip=false but the user passes the bypass: no NOTE, and the bypass appears once, after -p q as given (got: $(_s280_got "$_S280_D9C"))" _s280_c9c
+check "§280(9d) agy exits 3: the run exits 3 (mutation: drop exit \"\$_sandy_agy_rc\"), the hint says 'exited 3', and no NOTE" _s280_c9d
+check "§280(9e) agy exits 1 without the bypass: rc 1, no NOTE, no hint" _s280_c9e
+
+# --- (10) agent_wrapper -----------------------------------------------------------------------------
+_S280_ENTRY=_sandy_build_agent_cmd
+_s280_run SANDY_AGENT_WRAPPER_ANTIGRAVITY=/opt/sandy/features/f/w -- antigravity
+_S280_D10A="$_S280_D"
+_s280_run SANDY_AGENT_WRAPPER_ANTIGRAVITY=/opt/sandy/features/f/w -- antigravity -p q
+_S280_D10B="$_S280_D"
+_s280_run SANDY_AGENT_WRAPPER_ANTIGRAVITY=/tmp/x/w -- antigravity
+_S280_D10C="$_S280_D"
+_S280_ENTRY=""
+_s280_c10() {
+    [ -f "$_S280_D10A/cmd" ] && [ -f "$_S280_D10B/cmd" ] && [ -f "$_S280_D10C/cmd" ] || return 1
+    case "$(cat "$_S280_D10A/cmd")" in "/opt/sandy/features/f/w agy "*) ;; *) return 1 ;; esac
+    case "$(cat "$_S280_D10B/cmd")" in "agy "*) ;; *) return 1 ;; esac
+    case "$(cat "$_S280_D10C/cmd")" in "agy "*) ;; *) return 1 ;; esac
+}
+check "§280(10) an agent_wrapper under the features root prefixes the interactive pane ('<wrapper> agy '), not a -p run, and a path outside the root is ignored (mutation: drop the wrapper arm; got: $(cat "$_S280_D10A/cmd" 2>/dev/null | cut -c1-60))" _s280_c10
+
+# --- (11) the login pane is unchanged ----------------------------------------------------------------
+_s280_run SANDY_LOGIN_AGENT=antigravity --
+_S280_D11="$_S280_D"
+_s280_c11() {
+    [ -f "$_S280_D11/cmd" ] || return 1
+    local c; c="$(cat "$_S280_D11/cmd")"
+    case "$c" in *"agy;"*) ;; *) return 1 ;; esac
+    case "$c" in *"Sign in to Antigravity"*) ;; *) return 1 ;; esac
+    case "$c" in *"$_S280_BP"*) return 1 ;; esac
+    return 0
+}
+check "§280(11) SANDY_LOGIN_AGENT=antigravity: the pane runs 'agy;' under the sign-in banner, with no bypass flag (mutation: apply the agent command to a login session)" _s280_c11
+
+# --- (12) the guarded dispatch -------------------------------------------------------------------------
+_S280_ENTRY=_sandy_build_agent_cmd
+_s280_run -- antigravity x
+_S280_D12="$_S280_D"
+_S280_ENTRY=""
+check "§280(12) with every SANDY_AGENT_ARGS_* unset the dispatcher gives agy exactly [$_S280_BP] [x] (mutation: an unguarded \${_sandy_aa_pre[@]}; got: $(_s280_got "$_S280_D12"))" _s280_argv_is "$_S280_D12" "$_S280_BP" x
+
+# --- (13) host-side per-agent args --------------------------------------------------------------------
+_S280_FILTER="$(sed -n '/^# BEGIN agent-args filter/,/^# END agent-args filter/p' "$SANDY_SCRIPT")"
+_S280_PERAGENT="$(sed -n '/^# BEGIN per-agent args (agent-args.<agent>)/,/^# END per-agent args/p' "$SANDY_SCRIPT")"
+cat > "$_S280_T/aa-run.sh" <<'AARUN'
+warn(){ echo "WARN: $*"; }
+info(){ echo "INFO: $*"; }
+IFS=',' read -ra _SANDY_AGENTS <<< "${S280_AGENTS:-claude}"
+_sandy_fm_agent_args_for() { :; }
+_sandy_aa_compose_table() { :; }
+_sandy_aa_compose() { _SANDY_AA_OUT_TOKENS=""; _SANDY_AA_OUT_MOUNT=0; _SANDY_AA_OUT_JSON=""; }
+eval "$1"
+eval "$2"
+printf 'ANTIGRAVITY=%s\n' "$SANDY_AGENT_ARGS_ANTIGRAVITY"
+printf 'CODEX=%s\n' "$SANDY_AGENT_ARGS_CODEX"
+AARUN
+_s280_aa() {   # SANDBOX_DIR SANDY_AGENT_ARGS AGENTS [forged-ANTIGRAVITY]
+    SANDBOX_DIR="$1" SANDY_AGENT_ARGS="$2" S280_AGENTS="$3" SANDY_AGENT_ARGS_ANTIGRAVITY="${4:-}" \
+        bash "$_S280_T/aa-run.sh" "$_S280_FILTER" "$_S280_PERAGENT" 2>&1 || true
+}
+mkdir -p "$_S280_T/aa1" "$_S280_T/aa2" "$_S280_T/aa3"
+printf '%s' '--y' > "$_S280_T/aa2/agent-args.antigravity"
+_S280_AA1="$(_s280_aa "$_S280_T/aa1" "--x" antigravity)"
+_S280_AA2="$(_s280_aa "$_S280_T/aa2" "--x" antigravity)"
+_S280_AA3="$(_s280_aa "$_S280_T/aa3" "" codex INJECTED)"
+check "§280(13a) SANDY_AGENT_ARGS=--x with agents=antigravity resolves SANDY_AGENT_ARGS_ANTIGRAVITY=--x (mutation: drop the init or the case arm; got: $_S280_AA1)" \
+    bash -c 'printf "%s\n" "$1" | grep -qx "ANTIGRAVITY=--x"' _ "$_S280_AA1"
+check "§280(13b) an agent-args.antigravity file wins over SANDY_AGENT_ARGS and a notice says so (got: $_S280_AA2)" \
+    bash -c 'printf "%s\n" "$1" | grep -qx "ANTIGRAVITY=--y" && printf "%s\n" "$1" | grep -q "overrides SANDY_AGENT_ARGS for antigravity"' _ "$_S280_AA2"
+check "§280(13c) a forged SANDY_AGENT_ARGS_ANTIGRAVITY from the environment is overwritten when antigravity is not selected (got: $_S280_AA3)" \
+    bash -c 'printf "%s\n" "$1" | grep -qx "ANTIGRAVITY=" && ! printf "%s\n" "$1" | grep -q INJECTED' _ "$_S280_AA3"
+
+# --- (14) forwarding and validation on a real launch ----------------------------------------------------
+# The real sandy behind the A6 stubs; each case's $HOME holds a host ADC file so step 08
+# selects a credential and nothing is refused for lacking one.
+_s280_launch() {   # CASE [VAR=value ...] [-- sandy-args ...]
+    mkdir -p "$_A6_DIR/$1/.config/gcloud"
+    printf '{}\n' > "$_A6_DIR/$1/.config/gcloud/application_default_credentials.json"
+    _a6_launch "$1" A6_NET=1 "${@:2}"
+}
+_s280_sup() {   # CASE [VAR=value ...]: a --start supervisor, ended by the stub at the detached run
+    local c="$1"; shift
+    _s280_launch "$c" SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_A6_DIR/$c/d.log" A6_TERM_ON_DETACH=1 "$@" -- --start --workspace "$_A6_DIR/$c/ws"
+}
+_s280_has() {   # ARGS-FILE ELEMENT: the argv holds exactly this element
+    [ -f "$1" ] && awk -v a="$2" '$0==a {ok=1} END {exit ok?0:1}' "$1"
+}
+_s280_haspfx() {   # ARGS-FILE PREFIX: some element starts with PREFIX
+    [ -f "$1" ] && awk -v a="$2" 'index($0,a)==1 {ok=1} END {exit ok?0:1}' "$1"
+}
+_a6_bg k-a _s280_launch k-a SANDY_AGENT=antigravity "ANTIGRAVITY_MODEL=a b" SANDY_EFFORT=high SANDY_AGENT_ARGS=--add-dir -- -p fixture
+_a6_bg k-b _s280_launch k-b SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 ANTIGRAVITY_MODEL=z -- -p fixture
+_a6_bg k-c _s280_launch k-c SANDY_AGENT=antigravity ANTIGRAVITY_MODEL=--dangerously-skip-permissions -- -p fixture
+_a6_bg k-d _s280_sup k-d SANDY_AGENT=antigravity ANTIGRAVITY_MODEL=--dangerously-skip-permissions
+_a6_bg k-e _s280_launch k-e SANDY_AGENT=antigravity SANDY_MODEL=gm -- -p fixture
+_a6_join k-a
+_s280_k14a() {
+    local a; a="$(_a6_agent_args k-a)"
+    [ "${_A6_RC:-}" = 0 ] || echo "rc is ${_A6_RC:-none}"
+    [ -n "$a" ] || { echo "no agent run"; return 0; }
+    _a6_pair "$a" -e "ANTIGRAVITY_MODEL=a b" || echo "no -e ANTIGRAVITY_MODEL=a b"
+    _a6_pair "$a" -e "SANDY_EFFORT=high" || echo "no -e SANDY_EFFORT=high"
+    _a6_pair "$a" -e "SANDY_AGENT_ARGS_ANTIGRAVITY=--add-dir" || echo "no -e SANDY_AGENT_ARGS_ANTIGRAVITY=--add-dir"
+    _a6_pair "$a" -e "SANDY_AGENT_WRAPPER_ANTIGRAVITY=" || echo "no empty -e SANDY_AGENT_WRAPPER_ANTIGRAVITY="
+    grep -qF "Launching Antigravity CLI sandbox" "$_A6_DIR/k-a/out" || echo "no 'Launching Antigravity CLI sandbox' banner"
+}
+check "§280(14a) a real antigravity -p launch forwards ANTIGRAVITY_MODEL (one element, with its space), SANDY_EFFORT, SANDY_AGENT_ARGS_ANTIGRAVITY and an empty but present SANDY_AGENT_WRAPPER_ANTIGRAVITY, and says Launching Antigravity CLI sandbox (mutations: drop the -e; remove the banner arm; rc ${_A6_RC:-none})" \
+    test -z "$(_s280_k14a)"
+_a6_join k-b
+check "§280(14b) control: a claude launch with ANTIGRAVITY_MODEL set forwards no ANTIGRAVITY_MODEL (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -n "$2" ] && ! awk "index(\$0, \"ANTIGRAVITY_MODEL=\")==1 {f=1} END {exit f?0:1}" "$2"' _ "${_A6_RC:-none}" "$(_a6_agent_args k-b)"
+_a6_join k-c
+check "§280(14c) ANTIGRAVITY_MODEL=--dangerously-skip-permissions is refused: rc 1, 'Invalid ANTIGRAVITY_MODEL', no agent run (mutation: drop the host validation; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 1 ] && grep -qF "Invalid ANTIGRAVITY_MODEL" "$2/k-c/out" && [ -z "$3" ]' _ "${_A6_RC:-none}" "$_A6_DIR" "$(_a6_agent_args k-c)"
+_a6_join k-d
+check "§280(14d) the same value under a --start supervisor: rc 1 and the .fatal marker (mutation: drop _sandy_daemon_fatal; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 1 ] && [ -e "$2/k-d/d.log.fatal" ] && grep -qF "Invalid ANTIGRAVITY_MODEL" "$2/k-d/out"' _ "${_A6_RC:-none}" "$_A6_DIR"
+_a6_join k-e
+_s280_k14e() {
+    local a; a="$(_a6_agent_args k-e)"
+    [ "${_A6_RC:-}" = 0 ] || echo "rc is ${_A6_RC:-none}"
+    [ -n "$a" ] || { echo "no agent run"; return 0; }
+    grep -qF "SANDY_MODEL is Claude Code's model key and is not passed to agy" "$_A6_DIR/k-e/out" || echo "no info line"
+    ! _s280_haspfx "$a" "ANTIGRAVITY_MODEL=" || echo "an ANTIGRAVITY_MODEL pair was forwarded"
+}
+check "§280(14e) SANDY_MODEL with antigravity and no claude is never a fallback: one info line, no ANTIGRAVITY_MODEL forwarded (mutation: fall back to SANDY_MODEL)" test -z "$(_s280_k14e)"
+
+# --- (15) step 06's refusal is gone: the newly allowed launches reach docker run ---------------------------
+check "§280(15a) the real sandy holds neither '# BEGIN antigravity incomplete', '# END antigravity incomplete' nor 'not complete in this sandy yet' (mutation: re-add the block)" \
+    bash -c '! grep -q "antigravity incomplete" "$1" && ! grep -qF "not complete in this sandy yet" "$1" && [ -s "$1" ]' _ "$SANDY_SCRIPT"
+_S280_PTY="$_A6_DIR/s280-ptydrive.py"
+cat > "$_S280_PTY" <<'PY'
+import os, pty, sys, select, time, signal
+argv = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    try: os.execvp(argv[0], argv)
+    finally: os._exit(127)
+buf = b''; deadline = time.time() + 90
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if fd in r:
+        try: d = os.read(fd, 4096)
+        except OSError: break
+        if not d: break
+        buf += d
+else:
+    os.kill(pid, signal.SIGKILL)
+_, st = os.waitpid(pid, 0)
+rc = os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st)
+sys.stdout.write(buf.decode('utf-8', 'replace'))
+sys.stdout.write('\nPTYDRIVE_RC=%d\n' % rc)
+PY
+_s280_pty() {   # CASE [VAR=value ...] -- args: the real sandy on a pty
+    local c="$_A6_DIR/$1" envs args; shift
+    envs=(); args=(-p fixture)
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+    if [ $# -gt 0 ]; then shift; args=("$@"); fi
+    rm -rf "$c/runs"; mkdir -p "$c/ws" "$c/sh" "$c/runs" "$c/.config/gcloud"; : > "$c/events.log"
+    printf '{}\n' > "$c/.config/gcloud/application_default_credentials.json"
+    (
+        for _v in $(compgen -e); do
+            case "$_v" in
+                SANDY_*|ANTHROPIC_*|CLAUDE_*|OPENAI_*|GEMINI_*|GOOGLE_*|XAI_*|REFLECTION_*|CODEX_*|OPENCODE_*|GROK_*|MIRROR_*|CMUX_*|TELEGRAM_*|DISCORD_*) unset "$_v" ;;
+            esac
+        done
+        unset GH_TOKEN GITHUB_TOKEN GH_HOST XDG_CONFIG_HOME SSH_AUTH_SOCK
+        cd "$c/ws" && env PATH="$_A6_DIR/bin:$PATH" HOME="$c" SANDY_HOME="$c/sh" \
+            A6_LOG="$c" A6_WS="$c/ws" A6_CWS=/home/sandy/ws A6_OS=Linux SANDY_EGRESS=off SANDY_OFFLINE=1 A6_NET=1 \
+            ${envs[@]+"${envs[@]}"} python3 "$_S280_PTY" bash "$SANDY_SCRIPT" ${args[@]+"${args[@]}"} </dev/null >"$c/out" 2>&1
+    ) || true
+    _A6_RC="$(sed -n 's/^PTYDRIVE_RC=\([0-9][0-9]*\).*/\1/p' "$c/out")"
+    [ -n "$_A6_RC" ] || _A6_RC=lost
+}
+_a6_bg p-term _s280_pty p-term -- --agent antigravity
+_a6_bg p-login _s280_pty p-login SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
+_a6_bg n-int _s280_launch n-int -- --agent antigravity
+_a6_bg n-sup _s280_sup n-sup SANDY_AGENT=antigravity ANTIGRAVITY_MODEL=m
+_a6_bg n-combo _s280_launch n-combo SANDY_AGENT=claude,antigravity ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+_a6_bg n-csup _s280_sup n-csup SANDY_AGENT=antigravity,codex OPENAI_API_KEY=sk-fixture-a6
+_a6_bg n-gem _s280_launch n-gem SANDY_AGENT=gemini,antigravity -- -p fixture
+_s280_ran_ok() {   # CASE ENV-PAIR: rc 0, an agent run carrying -e ENV-PAIR, nothing refused
+    local a; a="$(_a6_agent_args "$1")"
+    [ "${_A6_RC:-}" = 0 ] || echo "rc is ${_A6_RC:-none}"
+    [ -n "$a" ] || { echo "no agent run"; return 0; }
+    _a6_pair "$a" -e "$2" || echo "no -e $2"
+    ! grep -qF "not complete in this sandy yet" "$_A6_DIR/$1/out" || echo "step 06's refusal fired"
+    ! grep -qF "Refusing to start" "$_A6_DIR/$1/out" || echo "refused"
+}
+_a6_join p-term
+check "§280(15b) a terminal launch of --agent antigravity runs: an agent run with -e SANDY_AGENT=antigravity (mutation: re-add step 06's block; rc ${_A6_RC:-none})" test -z "$(_s280_ran_ok p-term SANDY_AGENT=antigravity)"
+_a6_join p-login
+check "§280(15c) the login session on a terminal runs: an agent run carrying -e SANDY_LOGIN_AGENT=antigravity (rc ${_A6_RC:-none})" test -z "$(_s280_ran_ok p-login SANDY_LOGIN_AGENT=antigravity)"
+_a6_join n-int
+_s280_n15d() {
+    local a; a="$(_a6_agent_args n-int)"
+    _s280_ran_ok n-int SANDY_AGENT=antigravity
+    [ -z "$a" ] || ! _s280_has "$a" -p || echo "a -p reached the container args"
+}
+check "§280(15d) a non-terminal interactive launch with a credential runs: rc 0, an agent run, no -p in the container args (mutation: re-add the non-terminal clause; rc ${_A6_RC:-none})" test -z "$(_s280_n15d)"
+_a6_join n-sup
+_s280_n15e() {
+    local a sb; a="$(_a6_agent_args n-sup)"; sb="$(_a6_sandbox n-sup)"
+    [ -n "$a" ] || { echo "no detached run (rc ${_A6_RC:-none})"; return 0; }
+    _s280_has "$a" -d || echo "the run is not detached"
+    _a6_pair "$a" -e SANDY_DAEMON=1 || echo "no -e SANDY_DAEMON=1"
+    _a6_pair "$a" -e SANDY_AGENT=antigravity || echo "no -e SANDY_AGENT=antigravity"
+    _a6_pair "$a" -v "$sb/antigravity/gemini:/home/sandy/.gemini" || echo "no antigravity home mount"
+    _a6_pair "$a" -e ANTIGRAVITY_MODEL=m || echo "no -e ANTIGRAVITY_MODEL=m"
+    [ ! -e "$_A6_DIR/n-sup/d.log.fatal" ] || echo "a .fatal marker was written"
+}
+check "§280(15e) a --start supervisor with a credential reaches the detached docker run: -d, -e SANDY_DAEMON=1, -e SANDY_AGENT=antigravity, the antigravity home and ANTIGRAVITY_MODEL, no .fatal (mutation: re-add the daemon clause)" test -z "$(_s280_n15e)"
+_a6_join n-combo
+_s280_n15f() {
+    local a sb; a="$(_a6_agent_args n-combo)"; sb="$(_a6_sandbox n-combo)"
+    _s280_ran_ok n-combo SANDY_AGENT=claude,antigravity
+    [ -z "$a" ] && return 0
+    _s280_has "$a" sandy-full || echo "image is not sandy-full"
+    _a6_pair "$a" -v "$sb/claude:/home/sandy/.claude" || echo "claude home not mounted"
+    _a6_pair "$a" -v "$sb/antigravity/gemini:/home/sandy/.gemini" || echo "antigravity home not mounted"
+}
+check "§280(15f) a headless claude,antigravity combo runs on sandy-full with both homes mounted and SANDY_AGENT=claude,antigravity (mutation: re-add the combo clause; rc ${_A6_RC:-none})" test -z "$(_s280_n15f)"
+_a6_join n-csup
+_s280_n15g() {
+    local a; a="$(_a6_agent_args n-csup)"
+    [ -n "$a" ] || { echo "no detached run (rc ${_A6_RC:-none})"; return 0; }
+    _s280_has "$a" -d || echo "the run is not detached"
+    _a6_pair "$a" -e SANDY_DAEMON=1 || echo "no -e SANDY_DAEMON=1"
+    _s280_has "$a" sandy-full || echo "image is not sandy-full"
+    [ ! -e "$_A6_DIR/n-csup/d.log.fatal" ] || echo "a .fatal marker was written"
+}
+check "§280(15g) a --start combo antigravity,codex reaches a detached docker run on sandy-full with -e SANDY_DAEMON=1 (mutation: re-add a daemon or combo clause)" test -z "$(_s280_n15g)"
+_S280_ENTRY=_sandy_build_agent_cmd
+_s280_run SANDY_AGENT=claude,antigravity -- antigravity
+_S280_D15H="$_S280_D"
+_S280_ENTRY=""
+check "§280(15h) a combo pane's antigravity command is the same agy form as the single-agent pane (got: $(cat "$_S280_D15H/cmd" 2>/dev/null | cut -c1-80))" \
+    bash -c '[ -f "$1" ] && [ -f "$2" ] && [ "$(cat "$1")" = "$(cat "$2")" ]' _ "$_S280_D15H/cmd" "$_S280_D1/cmd"
+_a6_join n-gem
+check "§280(15i) control: gemini,antigravity is still refused with step 07's message (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 1 ] && grep -qF "both keep their state in ~/.gemini" "$2/n-gem/out" && [ -z "$3" ]' _ "${_A6_RC:-none}" "$_A6_DIR" "$(_a6_agent_args n-gem)"
+
+# --- (16) flag drift fails the image build ---------------------------------------------------------------------
+_S280_REL="$(sed -n '/^# BEGIN agy release source$/,/^# END agy release source$/p' "$SANDY_SCRIPT")"
+_S280_REQ="$(sed -n '/^# BEGIN agy required flags$/,/^# END agy required flags$/p' "$SANDY_SCRIPT")"
+for _f in generate_dockerfile_antigravity generate_dockerfile_full; do
+    _S280_GFN="$(sed -n "/^$_f() {/,/^}/p" "$SANDY_SCRIPT")"
+    env -i PATH="$PATH" SANDY_HOME="$_S280_T/gen" BASE_IMAGE_NAME=sandy-base REL="$_S280_REL" REQ="$_S280_REQ" FN="$_S280_GFN" F="$_f" \
+        bash -c 'eval "$REL"; eval "$REQ"; eval "$FN"; "$F"' >/dev/null 2>&1 || true
+done
+_S280_DA="$_S280_T/gen/Dockerfile.antigravity.new"
+_S280_DF="$_S280_T/gen/Dockerfile.full.new"
+# The flag-check RUN's shell command, its continuation lines joined.
+_s280_flagrun() {
+    awk 'index($0, "# agy flags sandy relies on") == 1 {on=1; next}
+         on && !run && index($0, "RUN ") == 1 {run=1; sub(/^RUN /, "")}
+         run { if (sub(/\\$/, "")) { printf "%s", $0 } else { print; exit } }' "$1"
+}
+_S280_RA="$(_s280_flagrun "$_S280_DA")"
+_S280_RF="$(_s280_flagrun "$_S280_DF")"
+_s280_c16a() {
+    local f vl rl
+    [ -n "$_S280_RA" ] && [ "$_S280_RA" = "$_S280_RF" ] || { echo "the RUN is empty or differs between the two Dockerfiles"; return 1; }
+    for f in "$_S280_DA" "$_S280_DF"; do
+        [ "$(grep -c '^RUN .*agy --help' "$f")" = 1 ] || { echo "$f: not exactly one RUN with agy --help"; return 1; }
+        vl="$(grep -n -m1 'agy --version reports no version' "$f" | cut -d: -f1)"
+        rl="$(grep -n -m1 '^RUN .*agy --help' "$f" | cut -d: -f1)"
+        [ -n "$vl" ] && [ -n "$rl" ] && [ "$rl" -gt "$vl" ] || { echo "$f: the flag check is not after the version RUN"; return 1; }
+        [ "$(grep -c 'agy flags sandy relies on' "$f")" = 1 ] || { echo "$f: anchor comment count"; return 1; }
+    done
+    case "$_S280_RA" in */opt/antigravity/.version*) echo "the RUN mentions the version file"; return 1 ;; esac
+    return 0
+}
+check "§280(16a) each generated Dockerfile has exactly one RUN that runs agy --help, after the version RUN, identical in both, and without /opt/antigravity/.version (mutation: the RUN in one generator only; got: $(_s280_c16a 2>&1 | head -n 1))" _s280_c16a
+mkdir -p "$_S280_T/bin2"
+cat > "$_S280_T/bin2/agy" <<'STUB'
+#!/bin/sh
+case "$1" in
+    --version) echo "agy 1.5.26" ;;
+    --help) [ -z "${HELP:-}" ] || cat "$HELP"; exit "${HELP_RC:-0}" ;;
+esac
+STUB
+chmod +x "$_S280_T/bin2/agy"
+cat > "$_S280_T/help-ok" <<'HELP'
+Usage: agy [options] [prompt]
+
+Options:
+  -p, --print, --prompt <text>   Print the response and exit
+      --output-format <fmt>      Output format
+      --print-timeout <secs>     Timeout for print mode
+      --model <name>             Model to use
+      --effort <level>           Effort: low, medium, high, xhigh, max
+      --mode <mode>              Mode
+      --dangerously-skip-permissions
+                                 Skip permission prompts
+      --settings <file>          Settings file
+      --add-dir <dir>            Additional directory
+  -c, --continue                 Continue the last conversation
+  -r, --conversation, --resume   Resume a conversation
+HELP
+grep -v -- '--effort <level>' "$_S280_T/help-ok" > "$_S280_T/help-noeffort"
+printf '      --effort-level <level>     Effort level\n' >> "$_S280_T/help-noeffort"
+grep -v -e 'dangerously-skip-permissions' -e 'Skip permission prompts' -e '--continue' "$_S280_T/help-ok" > "$_S280_T/help-nobp"
+: > "$_S280_T/help-empty"
+_s280_runflag() {   # HELP-FILE [RC]: the generated RUN under sh with the fixture help; prints rc, then stderr
+    local rc=0 err
+    err="$(env -i PATH="$_S280_T/bin2:$PATH" HELP="$1" HELP_RC="${2:-0}" sh -c "$_S280_RA" 2>&1 >/dev/null)" || rc=$?
+    printf 'rc=%s\n%s\n' "$rc" "$err"
+}
+_S280_F16B="$(_s280_runflag "$_S280_T/help-ok")"
+_S280_F16C="$(_s280_runflag "$_S280_T/help-noeffort")"
+_S280_F16D="$(_s280_runflag "$_S280_T/help-nobp")"
+_S280_F16E="$(_s280_runflag "$_S280_T/help-empty" 1)"
+check "§280(16b) the generated RUN under sh passes a 1.5.26-shaped help text (rc 0, silent; got: $_S280_F16B)" test "$_S280_F16B" = "$(printf 'rc=0\n')"
+check "§280(16c) help lacking --effort (it lists --effort-level) fails the build and names --effort: a whole-token match (mutations: a substring grep; a non-fatal RUN; got: $_S280_F16C)" \
+    bash -c 'case "$1" in "rc=0"*) exit 1 ;; "rc="*) ;; *) exit 1 ;; esac; case "$1" in *"sandy: Antigravity CLI"*"to it: --effort. "*) exit 0 ;; esac; exit 1' _ "$_S280_F16C"
+check "§280(16d) help lacking --dangerously-skip-permissions and --continue fails the build and names both, and only them (got: $_S280_F16D)" \
+    bash -c 'case "$1" in "rc=0"*) exit 1 ;; esac; case "$1" in *"to it: --dangerously-skip-permissions --continue. "*) exit 0 ;; esac; exit 1' _ "$_S280_F16D"
+check "§280(16e) an empty help (agy exited 1 printing nothing) fails the build saying it printed nothing (got: $_S280_F16E)" \
+    bash -c 'case "$1" in "rc=0"*) exit 1 ;; "rc="*) ;; *) exit 1 ;; esac; case "$1" in *"agy --help printed nothing"*) exit 0 ;; esac; exit 1' _ "$_S280_F16E"
+
+# --- (17) every flag sandy emits is checked -------------------------------------------------------------------------
+_S280_REQW="$(env -i bash -c 'eval "$1"; printf %s "$_SANDY_AGY_REQUIRED_FLAGS"' _ "$_S280_REQ")"
+_S280_PRE=_s280_conv
+_s280_run SANDY_EFFORT=high ANTIGRAVITY_MODEL=m --
+_S280_D17A="$_S280_D"
+_S280_PRE=""
+_s280_run -- -p q
+_S280_D17B="$_S280_D"
+_s280_c17() {
+    local f n=0 all
+    [ -f "$_S280_D17A/argv" ] && [ -f "$_S280_D17B/argv" ] || { echo "probe did not run"; return 1; }
+    all="$(grep -h '^\[-' "$_S280_D17A/argv" "$_S280_D17B/argv" | sed -e 's/^\[//' -e 's/\]$//' | sort -u)"
+    for f in $all; do
+        n=$((n + 1))
+        case " $_S280_REQW " in *" $f "*) ;; *) echo "agy flag $f is emitted but not in _SANDY_AGY_REQUIRED_FLAGS"; return 1 ;; esac
+    done
+    # the probe must have exercised every flag the builder adds
+    [ "$n" -ge 5 ] || { echo "only $n flags exercised ($all)"; return 1; }
+    return 0
+}
+check "§280(17) every '-' flag the builder adds (bypass, --model, --effort, --continue, and -p) is a word of _SANDY_AGY_REQUIRED_FLAGS ('$_S280_REQW'; mutation: drop a word from the constant; $(_s280_c17 2>&1 | head -n 1))" _s280_c17
+
+# --- (18) SANDY_EFFORT applies to antigravity ------------------------------------------------------------------------
+_S280_VAL="$(awk '/^# Validate SANDY_EFFORT/{f=1} f{print} f&&/^fi$/{exit}' "$SANDY_SCRIPT")"
+_S280_HAS="$(grep -m1 '^_sandy_agent_has() {' "$SANDY_SCRIPT" || true)"
+_s280_val() {   # AGENTS EFFORT -> "rc=<n> effort=<v>" plus messages
+    bash -c 'error() { echo "ERR $*"; }; info() { echo "INFO $*"; }; eval "$3"; SANDY_AGENT="$1"; SANDY_EFFORT="$2"; ( eval "$4"; echo "rc=0 effort=$SANDY_EFFORT" ) || echo "rc=$?"' _ "$1" "$2" "$_S280_HAS" "$_S280_VAL" 2>&1 || true
+}
+_S280_E1="$(_s280_val antigravity high)"
+_S280_E2="$(_s280_val opencode high)"
+check "§280(18a) an antigravity-only launch KEEPS SANDY_EFFORT=high and prints no 'ignored' line (mutation: leave antigravity out of the condition; got: $_S280_E1)" \
+    bash -c 'printf "%s\n" "$1" | grep -qx "rc=0 effort=high" && ! printf "%s\n" "$1" | grep -q ignored' _ "$_S280_E1"
+check "§280(18b) control: an opencode-only launch still clears it and says so (got: $_S280_E2)" \
+    bash -c 'printf "%s\n" "$1" | grep -qx "rc=0 effort=" && printf "%s\n" "$1" | grep -q "INFO SANDY_EFFORT=high ignored"' _ "$_S280_E2"
+
+# --- (19) introspection -------------------------------------------------------------------------------------------------
+_S280_SCH="$(python3 -I - "$_SCHEMA_CACHE" <<'PY' 2>&1 || true
+import json, sys
+d = json.load(open(sys.argv[1]))
+pk = {k["name"]: k for k in d["config"]["passive_keys"]}
+m = pk["ANTIGRAVITY_MODEL"]
+assert m["type"] == "string" and m["pattern"] == "^[^-]" and m["since"] == "2.13.0" and m["stability"] == "experimental", m
+assert "SANDY_EFFORT" in pk and "antigravity" in pk["SANDY_EFFORT"]["description"], "SANDY_EFFORT"
+priv = {k["name"]: k for k in d["config"]["privileged_keys"]}
+assert "antigravity" in priv["SANDY_SKIP_PERMISSIONS"]["description"], "SANDY_SKIP_PERMISSIONS"
+assert "antigravity" in priv["SANDY_AGENT_ARGS"]["description"], "SANDY_AGENT_ARGS"
+fl = {f["name"]: f for f in d["cli_flags"]}
+assert "antigravity" in fl["--new"]["description"] and "antigravity" in fl["--resume"]["description"], "cli_flags"
+assert d["schema_version"] == 4
+print("ok")
+PY
+)"
+check "§280(19a) --print-schema: ANTIGRAVITY_MODEL is a passive string key (pattern ^[^-], since 2.13.0, experimental); the SANDY_EFFORT, SANDY_SKIP_PERMISSIONS, SANDY_AGENT_ARGS, --new and --resume descriptions name antigravity; schema_version stays 4 (got: $_S280_SCH)" test "$_S280_SCH" = ok
+mkdir -p "$_S280_T/psh/sandboxes/yes-aa112233" "$_S280_T/psh/sandboxes/no-bb223344" "$_S280_T/psbin"
+printf '{"workspace_path":"/ws/yes"}\n' > "$_S280_T/psh/sandboxes/yes-aa112233/WORKSPACE.json"
+printf '{"workspace_path":"/ws/no"}\n' > "$_S280_T/psh/sandboxes/no-bb223344/WORKSPACE.json"
+touch "$_S280_T/psh/sandboxes/yes-aa112233/agent-args.antigravity"
+printf '#!/usr/bin/env bash\ncase "$1" in info) exit 0 ;; ps) exit 0 ;; image) exit 1 ;; *) exit 0 ;; esac\n' > "$_S280_T/psbin/docker"
+chmod +x "$_S280_T/psbin/docker"
+_S280_PSF="$(PATH="$_S280_T/psbin:$PATH" SANDY_HOME="$_S280_T/psh" bash "$SANDY_SCRIPT" --print-state 2>"$_S280_T/ps-err-full" || true)"
+_S280_PSL="$(PATH="$_S280_T/psbin:$PATH" SANDY_HOME="$_S280_T/psh" bash "$SANDY_SCRIPT" --print-state light 2>"$_S280_T/ps-err-light" || true)"
+_S280_PSR="$(python3 -I - "$_S280_PSF" "$_S280_PSL" <<'PY' 2>&1 || true
+import json, sys
+for raw in sys.argv[1:3]:
+    d = json.loads(raw)
+    sb = {s["name"]: s for s in d["sandboxes"]}
+    assert sb["yes-aa112233"]["agent_args_files"]["antigravity"] is True, sb["yes-aa112233"]["agent_args_files"]
+    assert sb["no-bb223344"]["agent_args_files"]["antigravity"] is False, sb["no-bb223344"]["agent_args_files"]
+print("ok")
+PY
+)"
+check "§280(19b) --print-state agent_args_files.antigravity is true with the file and false without, in both modes (mutation: drop antigravity from the loop; got: $_S280_PSR)" test "$_S280_PSR" = ok
+check "§280(19c) --print-state wrote 0 bytes to stderr in both modes" bash -c '[ ! -s "$1" ] && [ ! -s "$2" ]' _ "$_S280_T/ps-err-full" "$_S280_T/ps-err-light"
+
+# --- (20) generated files are current ------------------------------------------------------------------------------------
+_S280_DIR="${SANDY_SCRIPT%/sandy}/test"
+check "§280(20a) test/regen-config-docs.sh --check passes" bash "$_S280_DIR/regen-config-docs.sh" --check
+check "§280(20b) test/regen-template.sh --check passes" bash "$_S280_DIR/regen-template.sh" --check
+check "§280(20c) test/regen-doctor.sh --check passes" bash "$_S280_DIR/regen-doctor.sh" --check
+
+rm -rf "$_S280_T"
+unset _S280_T _S280_TMPL _S280_FN _S280_N _S280_PRE _S280_ENTRY _S280_D _S280_BP _S280_D1 _S280_D1D _S280_D2A _S280_D2B _S280_D2C _S280_PW _S280_MODELS _S280_I \
+    _S280_PROMPT _S280_D6A _S280_D6B _S280_D6C _S280_D6E _S280_D7 _S280_D8A _S280_D8B _S280_D9A _S280_D9B _S280_D9C _S280_D9D _S280_D9E _S280_NOTE \
+    _S280_D10A _S280_D10B _S280_D10C _S280_D11 _S280_D12 _S280_FILTER _S280_PERAGENT _S280_AA1 _S280_AA2 _S280_AA3 _S280_PTY _S280_D15H \
+    _S280_REL _S280_REQ _S280_GFN _S280_DA _S280_DF _S280_RA _S280_RF _S280_F16B _S280_F16C _S280_F16D _S280_F16E _S280_REQW _S280_D17A _S280_D17B \
+    _S280_VAL _S280_HAS _S280_E1 _S280_E2 _S280_SCH _S280_PSF _S280_PSL _S280_PSR _S280_DIR _s280_m _s280_l _s280_spec
+unset -f _s280_run _s280_conv _s280_convlink _s280_want _s280_argv_is _s280_got _s280_c1 _s280_c4 _s280_c5 _s280_c8 _s280_c9a _s280_c9b _s280_c9c _s280_c9d _s280_c9e \
+    _s280_c10 _s280_c11 _s280_aa _s280_launch _s280_sup _s280_has _s280_haspfx _s280_k14a _s280_k14e _s280_pty _s280_ran_ok _s280_n15d _s280_n15e _s280_n15f _s280_n15g \
+    _s280_flagrun _s280_c16a _s280_runflag _s280_c17 _s280_val
 _a6_done
 echo ""
 

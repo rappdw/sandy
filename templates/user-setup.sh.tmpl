@@ -955,6 +955,11 @@ _sandy_translate_args() {
                     *)                   out+=" $(printf '%q' "$arg")" ;;
                 esac
                 ;;
+            antigravity)
+                # agy takes sandy's surface natively: -p/--print/--prompt, -c/--continue
+                # and --resume are its own flags, so every token passes through.
+                out+=" $(printf '%q' "$arg")"
+                ;;
             mirror)
                 # Headless is a subcommand (`mirror exec PROMPT`, chosen by
                 # build_mirror_cmd), so -p/--print/--prompt is dropped and the
@@ -1656,14 +1661,75 @@ build_gemini_cmd() {
 }
 
 build_antigravity_cmd() {
-    # (#611, step 08) Only the sign-in pane of `sandy --login antigravity` so
-    # far. agy has no login subcommand: its TUI's first screen is the sign-in
-    # (paste-the-code OAuth, no listening port). Step 09 builds the agent command.
+    # Sign-in pane of `sandy --login antigravity` (step 08). agy has no login
+    # subcommand: its TUI's first screen is the sign-in (paste-the-code OAuth,
+    # no listening port).
     if [ "${SANDY_LOGIN_AGENT:-}" = "antigravity" ]; then
         printf '%s' "echo '[sandy] Sign in to Antigravity: open the URL agy shows, sign in, and paste the code back. When agy shows its prompt the sign-in is saved in this sandbox; then exit agy.'; agy; _rc=\$?; echo ''; if [ -s \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ] && [ ! -L \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ]; then echo '[sandy] Antigravity sign-in saved to this sandbox. Press Enter to exit.'; else echo \"[sandy] No Antigravity sign-in was saved (agy exited with code \$_rc). Press Enter to exit.\"; fi; read -p ''"
         return 0
     fi
-    printf '%s' "echo '[sandy] ERROR: this sandy cannot run the antigravity agent yet (#611).' >&2; exit 1"
+    # The agent command (#611). Scan our own "$@" (not _sandy_is_headless: the
+    # builder is also run on its own) for what the user already decided.
+    local _ag_headless=false _ag_umodel=false _ag_ueffort=false _ag_ubypass=false _ag_cont_ok=true _ag_a
+    for _ag_a in "$@"; do
+        case "$_ag_a" in
+            -p|--print|--prompt) _ag_headless=true ;;
+            --model|--model=*) _ag_umodel=true ;;
+            --effort|--effort=*) _ag_ueffort=true ;;
+            "--dangerously-skip-permissions") _ag_ubypass=true ;;
+            -c|--continue|-r|--resume|--resume=*|--conversation|--conversation=*) _ag_cont_ok=false ;;
+        esac
+    done
+    local cmd="agy" _ag_bypass=false _ag_lvl _ag_c
+    # The bypass: sandy's, or the user's (never emitted twice).
+    if [ "${SANDY_SKIP_PERMISSIONS:-true}" = "true" ]; then
+        _ag_bypass=true
+        [ "$_ag_ubypass" = "true" ] || cmd+=" --dangerously-skip-permissions"
+    fi
+    [ "$_ag_ubypass" = "true" ] && _ag_bypass=true
+    if [ -n "${ANTIGRAVITY_MODEL:-}" ]; then
+        if [ "$_ag_umodel" = "true" ]; then
+            echo "[sandy] ANTIGRAVITY_MODEL is not passed to agy: the agent args already carry --model." >&2
+        else
+            case "$ANTIGRAVITY_MODEL" in
+                -*) echo "[sandy] WARN: ANTIGRAVITY_MODEL starts with '-'; not passed to agy." >&2 ;;
+                *)  cmd+=" --model $(printf '%q' "$ANTIGRAVITY_MODEL")" ;;
+            esac
+        fi
+    fi
+    _ag_lvl="${SANDY_EFFORT:-}"
+    case "$_ag_lvl" in
+        "") ;;
+        low|medium|high|xhigh|max)
+            if [ "$_ag_ueffort" = "true" ]; then
+                echo "[sandy] SANDY_EFFORT is not passed to agy: the agent args already carry --effort." >&2
+            else
+                cmd+=" --effort $(printf '%q' "$_ag_lvl")"
+            fi ;;
+        *) echo "[sandy] WARN: SANDY_EFFORT=$_ag_lvl is not an effort level agy accepts (low, medium, high, xhigh, max); agy runs at its own default." >&2 ;;
+    esac
+    # Auto-continue: only for an interactive run, when this sandbox already
+    # holds an agy conversation (a regular, non-link .db file).
+    if [ "$_ag_headless" = "false" ] && [ "${SANDY_NEW_SESSION:-false}" != "true" ] && [ "$_ag_cont_ok" = "true" ]; then
+        for _ag_c in "$HOME"/.gemini/antigravity-cli/conversations/*.db; do
+            if [ -f "$_ag_c" ] && [ ! -L "$_ag_c" ]; then cmd+=" --continue"; break; fi
+        done
+    fi
+    cmd+="$(_sandy_translate_args antigravity "$@")"
+    if [ "$_ag_headless" = "true" ]; then
+        # One-shot: keep agy's exit code. In a one-shot run agy denies an action
+        # that needs approval without failing, so without the bypass an exit 0
+        # does not mean every action ran: say so on stderr.
+        cmd+="; _sandy_agy_rc=\$?"
+        if [ "$_ag_bypass" != "true" ]; then
+            cmd+="; if [ \"\$_sandy_agy_rc\" -eq 0 ]; then printf '%s\\n' $(printf '%q' "[sandy] NOTE: agy -p exited 0 without the permission bypass: in a one-shot run agy denies an action that needs approval without failing, so exit 0 does not mean every action ran. Check its output, or run with SANDY_SKIP_PERMISSIONS=true.") >&2; fi"
+        fi
+        cmd+="; if [ \"\$_sandy_agy_rc\" -eq 3 ]; then printf '%s\\n' $(printf '%q' "[sandy] agy -p exited 3, an API or model error (for example an invalid GEMINI_API_KEY, or a model agy does not offer: check ANTIGRAVITY_MODEL); see agy's message above.") >&2; fi"
+        cmd+="; exit \"\$_sandy_agy_rc\""
+        printf '%s' "$cmd"
+        return 0
+    fi
+    _sandy_wrap_cmd_exit_pause "Antigravity CLI" "$cmd"
 }
 
 # Detect headless / one-shot mode — bypass tmux so output reaches the parent shell.
@@ -1682,7 +1748,7 @@ _sandy_build_agent_cmd() {
     # file — see sandy's "per-agent args" block) are PREPENDED onto this
     # pane's OWN "${@:2}" before dispatch, one lookup per call so each pane in
     # a multi-agent combo only ever sees its own agent's tokens. Explicit
-    # 6-arm case (no ${var^^}, no indirection — bash-3.2-safe, matches house
+    # 7-arm case (no ${var^^}, no indirection — bash-3.2-safe, matches house
     # style). Prepend-before-dispatch (not appended, not injected elsewhere)
     # reproduces the exact ordering the old top-level `set --` prepend gave:
     # sandy flags → config/file tokens → CLI pass-through args — which matters
@@ -1698,6 +1764,7 @@ _sandy_build_agent_cmd() {
         opencode) _sandy_aa_val="${SANDY_AGENT_ARGS_OPENCODE:-}" ;;
         grok)     _sandy_aa_val="${SANDY_AGENT_ARGS_GROK:-}" ;;
         mirror)   _sandy_aa_val="${SANDY_AGENT_ARGS_MIRROR:-}" ;;
+        antigravity) _sandy_aa_val="${SANDY_AGENT_ARGS_ANTIGRAVITY:-}" ;;
     esac
     # agent_wrapper: the host resolved at most one path per agent (empty when
     # none, or when this launch is not wrapped). _sandy_wrap_cmd_exit_pause
@@ -1711,6 +1778,7 @@ _sandy_build_agent_cmd() {
         opencode) _SANDY_AW_PATH="${SANDY_AGENT_WRAPPER_OPENCODE:-}" ;;
         grok)     _SANDY_AW_PATH="${SANDY_AGENT_WRAPPER_GROK:-}" ;;
         mirror)   _SANDY_AW_PATH="${SANDY_AGENT_WRAPPER_MIRROR:-}" ;;
+        antigravity) _SANDY_AW_PATH="${SANDY_AGENT_WRAPPER_ANTIGRAVITY:-}" ;;
     esac
     case "$_SANDY_AW_PATH" in
         ""|/opt/sandy/features/?*/?*) ;;
@@ -1742,9 +1810,7 @@ _sandy_build_agent_cmd() {
         opencode) build_opencode_cmd ${_sandy_aa_pre[@]+"${_sandy_aa_pre[@]}"} "${@:2}" ;;
         grok)     build_grok_cmd     ${_sandy_aa_pre[@]+"${_sandy_aa_pre[@]}"} "${@:2}" ;;
         mirror)   build_mirror_cmd   ${_sandy_aa_pre[@]+"${_sandy_aa_pre[@]}"} "${@:2}" ;;
-        # No per-agent args lookup for antigravity yet (step 09 adds it, with the
-        # guarded _sandy_aa_pre form the other arms use), so nothing is prepended.
-        antigravity) build_antigravity_cmd "${@:2}" ;;
+        antigravity) build_antigravity_cmd ${_sandy_aa_pre[@]+"${_sandy_aa_pre[@]}"} "${@:2}" ;;
     esac
 }
 

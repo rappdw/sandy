@@ -21,7 +21,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 06 | Antigravity: the agent name and a pinned, verified image layer | #611 | — | done |
 | 07 | Antigravity: its own home in the sandbox, apart from Gemini CLI's | #611 | 06 | done |
 | 08 | Antigravity: credentials, `--login`, and refusal when there is none | #611 | 04, 07 | done |
-| 09 | Antigravity: the agent command (interactive, headless, model, effort, permissions) | #611 | 08 | todo |
+| 09 | Antigravity: the agent command (interactive, headless, model, effort, permissions) | #611 | 08 | done |
 | 10 | Antigravity: first-run screens seeded, workspace config protected | #611 | 09 | todo |
 | 11 | Antigravity: combos, pane identity and egress hosts | #611 | 10 | todo |
 | 12 | Antigravity: the agent guide, and a host acceptance harness | #611 | 11 | todo |
