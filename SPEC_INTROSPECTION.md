@@ -334,7 +334,7 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
       "feature_entries": {"notify": {"state": "started", "restarts": 0, "last_exit_code": null, "last_restart_at": null, "executable_present": true, "path": "/opt/sandy/features/notify/relay", "state_dir": "/Users/drapp/.sandy/sandboxes/zork-3dfda686/feature-state/notify"}},
       "agents": ["claude"],
       "image": {"name": "sandy-claude-code", "id": "sha256:def...", "project_layer": false},
-      "agent_args_files": {"claude": false, "gemini": false, "codex": false, "opencode": false, "grok": false, "mirror": false},
+      "agent_args_files": {"claude": false, "gemini": false, "codex": false, "opencode": false, "grok": false, "mirror": false, "antigravity": false},
       "features": ["notify"],
       "feature_problems": [],
       "agent_args": {},
@@ -655,7 +655,7 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
 
 > **`agent_args_files`** (per sandbox, added additively in `1.8.0`,
 > #210 — no `schema_version` bump). One fixed JSON object with all
-> agent names (`claude`, `gemini`, `codex`, `opencode`, `grok`, and since 2.9.0 `mirror`) as
+> agent names (`claude`, `gemini`, `codex`, `opencode`, `grok`, since 2.9.0 `mirror`, and since 2.13.0 `antigravity`) as
 > literal boolean keys, regardless of what `SANDY_AGENT` the sandbox was last
 > launched with — this fast-path dispatch cannot read a workspace's
 > `SANDY_AGENT`, and the fixed key set means a consumer never sees a varying
@@ -1126,7 +1126,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 
 ## Schema versioning
 
-- **`2.13.0` (#611):** additive, so `schema_version` stays `4`. `--print-schema`'s `agents[]` gains an `antigravity` object (image `sandy-antigravity`, `features: []`, `stability: "experimental"`, `credentials.probe_order` `["sandbox_oauth_token","GEMINI_API_KEY","host_adc"]`; the entry names may still change before 2.13.0 ships), and `--print-state`'s `installed_images` can name `sandy-antigravity`. The agent is not launchable yet. Also additive (credentials step): the config key `SANDY_ANTIGRAVITY_AUTH` (`enum:auto,oauth,api_key,adc`, default `auto`, `experimental`, passive, ordered) appears in `config.passive_keys` with the `GEMINI_API_KEY` description extended, and the `--login` `cli_flags` description now names `antigravity`. No field is removed or reshaped, and `all` does not include it.
+- **`2.13.0` (#611):** additive, so `schema_version` stays `4`. `--print-schema`'s `agents[]` gains an `antigravity` object (image `sandy-antigravity`, `features: []`, `stability: "experimental"`, `credentials.probe_order` `["sandbox_oauth_token","GEMINI_API_KEY","host_adc"]`; the entry names may still change before 2.13.0 ships), and `--print-state`'s `installed_images` can name `sandy-antigravity`. The agent launches (experimental). Also additive (credentials step): the config key `SANDY_ANTIGRAVITY_AUTH` (`enum:auto,oauth,api_key,adc`, default `auto`, `experimental`, passive, ordered) appears in `config.passive_keys` with the `GEMINI_API_KEY` description extended, and the `--login` `cli_flags` description now names `antigravity`. No field is removed or reshaped, and `all` does not include it. Also additive (agent command step): the passive config key `ANTIGRAVITY_MODEL` (`string`, pattern `^[^-]`, `experimental`) appears in `config.passive_keys`; the descriptions of `SANDY_EFFORT`, `SANDY_SKIP_PERMISSIONS` and `SANDY_AGENT_ARGS` and of the `--new` and `--resume` `cli_flags` name antigravity; and `--print-state`'s `agent_args_files` gains an `antigravity` boolean, always present.
 - **`2.13.0` (#635):** `SANDY_AGENT`'s `description` in `--print-schema` says the `all` alias is deprecated (removal in 3.0.0). No field is added, removed or reshaped, and `SANDY_AGENT`'s `stability` stays `stable` (the key is not deprecated, one of its values is), so `schema_version` stays `4`. The alias was never an `agents[]` entry or an enum value.
 - **2.12.1 (#614):** the --prune-orphans cli_flags description names its one sub-option, --dry-run. No field added or removed, so schema_version stays 4.
 - **`2.10.0`:** additive, so `schema_version` stays `4`. No field is removed or reshaped. Every `--print-schema` `agents[]` object gains `stability` (`stable` | `experimental` | `deprecated`; see the note under `--print-schema`), and `gemini` reports `deprecated`. Three config keys move from `stability: stable` to `deprecated`: `GEMINI_MODEL`, `SANDY_GEMINI_AUTH` and `SANDY_GEMINI_EXTENSIONS`. README's `## Deprecated` table announces them and the `gemini` agent under the 2.10.0 rule that allows an announcement in a minor when removal is scheduled no earlier than the next major (`2.10.0 (removal: 3.0.0)`; `decisions/2026-11-20-deprecation-in-a-minor.md`). `GEMINI_API_KEY` is not deprecated.
