@@ -2776,12 +2776,12 @@ d=json.load(open(sys.argv[1]))
 for k in d[\"config\"][\"privileged_keys\"]:
     assert k.get(\"passive_approval_required\") is True, k[\"name\"]
 " "$1"' -- "$_SCHEMA_JSON"
-check "schema lists all six agents (claude,gemini,codex,opencode,grok,mirror)" \
+check "schema lists all seven agents (claude,gemini,codex,opencode,grok,mirror,antigravity)" \
     bash -c 'python3 -c "
 import json,sys
 d=json.load(open(sys.argv[1]))
 names=[a[\"name\"] for a in d[\"agents\"]]
-assert set(names)=={\"claude\",\"gemini\",\"codex\",\"opencode\",\"grok\",\"mirror\"}
+assert set(names)=={\"claude\",\"gemini\",\"codex\",\"opencode\",\"grok\",\"mirror\",\"antigravity\"}
 " "$1"' -- "$_SCHEMA_JSON"
 check "schema cli_flags includes --print-schema" \
     bash -c 'python3 -c "
@@ -4157,8 +4157,8 @@ check "schema commit derivation keeps a real hash" \
 # All five agent update checks use ordered compare, not string !=.
 check "no agent update check uses string != (downgrade-nag class)" \
     bash -c '! grep -q "\[ \"\$latest\" != \"\$inst\" \]" "$1"' -- "$_SBX_SCRIPT"
-check "agent update checks use _ver_lt (5 sites)" \
-    bash -c '[ "$(grep -c "_ver_lt \"\$inst\" \"\$latest\"" "$1")" = 5 ]' -- "$_SBX_SCRIPT"
+check "agent update checks use _ver_lt (6 sites)" \
+    bash -c '[ "$(grep -c "_ver_lt \"\$inst\" \"\$latest\"" "$1")" = 6 ]' -- "$_SBX_SCRIPT"
 # -vvv dump redacts secret values.
 check "-vvv RUN_FLAGS print redacts credential-shaped values" \
     grep -qF 'printf '"'"'  %s=<redacted>' "$_SBX_SCRIPT"
@@ -24585,18 +24585,18 @@ section "§201: an agent that installed but cannot run fails the build, and an i
 # against stub docker/curl.
 _S201_T="$(cd "$(mktemp -d)" && pwd -P)"
 mkdir -p "$_S201_T/sh" "$_S201_T/bin"
-for _f in generate_dockerfile generate_dockerfile_gemini generate_dockerfile_codex generate_dockerfile_grok generate_dockerfile_opencode generate_dockerfile_full; do
+for _f in generate_dockerfile generate_dockerfile_gemini generate_dockerfile_codex generate_dockerfile_grok generate_dockerfile_opencode generate_dockerfile_antigravity generate_dockerfile_full; do
     _S201_FN="$(sed -n "/^$_f() {/,/^}/p" "$SANDY_SCRIPT")"
     env -i PATH="$PATH" SANDY_HOME="$_S201_T/sh" BASE_IMAGE_NAME=sandy-base FN="$_S201_FN" F="$_f" bash -c 'eval "$FN"; "$F"' >/dev/null 2>&1 || true
 done
 # Every logical RUN line that writes an agent version file, one per line.
 _S201_RUNS="$(cat "$_S201_T"/sh/Dockerfile*.new 2>/dev/null | awk '{ if (sub(/\\$/, "")) { buf = buf $0 " "; next } line = buf $0; buf = ""; if (line ~ /^RUN / && line ~ /\/opt\/[a-z-]+\/\.version/) print substr(line, 5) }')"
 _S201_N="$(printf '%s\n' "$_S201_RUNS" | grep -c . || true)"
-check "§201(A-pre) found the 10 agent install steps across the six agent Dockerfiles (got $_S201_N; a rename would make every (A) check vacuous)" \
-    test "$_S201_N" -eq 10
+check "§201(A-pre) found the 12 agent install steps across the seven agent Dockerfiles (got $_S201_N; a rename would make every (A) check vacuous)" \
+    test "$_S201_N" -eq 12
 # Stubs: package managers and file moves succeed; each agent binary works or
 # fails by S201_MODE, the way a missing platform package fails.
-for _b in claude codex opencode grok; do
+for _b in claude codex opencode grok agy; do
     printf '#!/bin/sh\nif [ "$S201_MODE" = good ]; then echo "%s 1.2.3"; else echo "Error: Missing optional dependency" >&2; exit 1; fi\n' "$_b" > "$_S201_T/bin/$_b"
 done
 cat > "$_S201_T/bin/npm" <<'EOF'
@@ -24625,10 +24625,10 @@ while IFS= read -r _r; do
 done <<EOF
 $_S201_RUNS
 EOF
-check "§201(A1) CONTROL: with a working agent, every install step succeeds and writes its version (${_S201_GOOD}/10;${_S201_FAILS:- ok})" \
-    test "$_S201_GOOD" -eq 10
-check "§201(A2) with an agent that installed but cannot run, every install step FAILS the build and says why (${_S201_BAD}/10;${_S201_FAILS:- ok})" \
-    test "$_S201_BAD" -eq 10
+check "§201(A1) CONTROL: with a working agent, every install step succeeds and writes its version (${_S201_GOOD}/12;${_S201_FAILS:- ok})" \
+    test "$_S201_GOOD" -eq 12
+check "§201(A2) with an agent that installed but cannot run, every install step FAILS the build and says why (${_S201_BAD}/12;${_S201_FAILS:- ok})" \
+    test "$_S201_BAD" -eq 12
 
 # (B) The real update checks. Stub docker answers the version probe from
 # S201_CAT_RC/S201_CAT_OUT and the emptiness probe from S201_TEST_RC; stub
@@ -38508,6 +38508,441 @@ check "§276(10) README ## Deprecated has exactly one SANDY_AGENT=all row, namin
     _s276_row_ok "$(dirname "$SANDY_SCRIPT")/README.md"
 unset _S276_DEP _S276_CRED _S276_LINE _S276_TOK _S276_RC7A _S276_IERR _S276_SCH _s276_cmd _s276_rc
 unset -f _s276_n _s276_ok _s276_row_ok
+_a6_done
+echo ""
+
+# ============================================================
+echo ""
+section "§277: antigravity is a known agent whose image follows Google's release manifest: --build-only builds sandy-antigravity through the build gate (own hash file, cleared by --rebuild); the generated Dockerfiles set AGY_CLI_DISABLE_AUTO_UPDATE and install the release the manifest names for the build architecture, failing on an unreachable or malformed manifest, a download outside Google's bucket, a sha512 or version mismatch, an unknown architecture or an empty version; a newer manifest version rebuilds through the gate and an unreachable one does not; --print-schema lists it, all does not include it, and every launch naming it refuses until the agent is complete (#611)"
+# ============================================================
+_fx_a6
+_fx_schema
+# Every launch below runs the real sandy behind the A6 stubs; no check reaches
+# the network. The generated install RUN is executed with sh under a stub
+# dpkg/curl that serve fixture manifests and tarballs from $_S277_T.
+_S277_T="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$_S277_T/bin" "$_S277_T/dl" "$_S277_T/gen" "$_S277_T/wbin" "$_S277_T/psbin" "$_S277_T/root/usr/local/bin" "$_S277_T/mk"
+_S277_REL="$(sed -n '/^# BEGIN agy release source$/,/^# END agy release source$/p' "$SANDY_SCRIPT")"
+_S277_BASE="$(env -i bash -c 'eval "$1"; printf %s "$_SANDY_AGY_MANIFEST_BASE"' _ "$_S277_REL")"
+_S277_PREFIX="$(env -i bash -c 'eval "$1"; printf %s "$_SANDY_AGY_DOWNLOAD_PREFIX"' _ "$_S277_REL")"
+for _f in generate_dockerfile_antigravity generate_dockerfile_full; do
+    _S277_FN="$(sed -n "/^$_f() {/,/^}/p" "$SANDY_SCRIPT")"
+    env -i PATH="$PATH" SANDY_HOME="$_S277_T/gen" BASE_IMAGE_NAME=sandy-base REL="$_S277_REL" FN="$_S277_FN" F="$_f" bash -c 'eval "$REL"; eval "$FN"; "$F"' >/dev/null 2>&1 || true
+done
+_S277_DA="$_S277_T/gen/Dockerfile.antigravity.new"
+_S277_DF="$_S277_T/gen/Dockerfile.full.new"
+
+# --- stubs for the generated RUN --------------------------------------------
+printf '#!/bin/sh\nprintf "%%s\\n" "$S277_ARCH"\n' > "$_S277_T/bin/dpkg"
+cat > "$_S277_T/bin/curl" <<'EOF'
+#!/bin/sh
+out=""; url=""
+while [ $# -gt 0 ]; do
+    case "$1" in -o) out="$2"; shift ;; http*) url="$1" ;; esac
+    shift
+done
+printf '%s\n' "$url" >> "$S277_T/curl.log"
+case "$url" in
+    */manifests/*.json) f="$S277_T/m-${url##*/}" ;;
+    *) ver="$(printf '%s' "$url" | sed -n 's#.*/antigravity-cli/\([^-/]*\)-.*#\1#p')"; f="$S277_T/dl/$ver/${url##*/}" ;;
+esac
+[ -f "$f" ] || exit 22
+cp "$f" "$out"
+EOF
+chmod +x "$_S277_T/bin/dpkg" "$_S277_T/bin/curl"
+if ! command -v sha512sum >/dev/null 2>&1; then
+    printf '#!/bin/sh\nexec shasum -a 512 "$@"\n' > "$_S277_T/bin/sha512sum"; chmod +x "$_S277_T/bin/sha512sum"
+fi
+_s277_sha() { { sha512sum "$1" 2>/dev/null || shasum -a 512 "$1"; } | cut -d' ' -f1; }
+# _s277_mktar VER TAG PRINTVER [MEMBER]: dl/VER/cli_linux_TAG.tar.gz holding one
+# 0755 MEMBER (default antigravity) that prints "agy-<arch> PRINTVER".
+_s277_mktar() {
+    local d="$_S277_T/mk/$1-$2" arch
+    case "$2" in x64) arch=amd64 ;; *) arch=arm64 ;; esac
+    rm -rf "$d"; mkdir -p "$d" "$_S277_T/dl/$1"
+    printf '#!/bin/sh\necho "agy-%s %s"\n' "$arch" "$3" > "$d/${4:-antigravity}"
+    chmod 755 "$d/${4:-antigravity}"
+    COPYFILE_DISABLE=1 tar -czf "$_S277_T/dl/$1/cli_linux_$2.tar.gz" -C "$d" "${4:-antigravity}"
+}
+_s277_mktar 9.9.9 x64 9.9.9; _s277_mktar 9.9.9 arm64 9.9.9
+_s277_mktar 9.9.10 x64 9.9.10
+_s277_mktar 9.9.11 x64 9.9.12
+_s277_mktar 9.9.13 x64 9.9.13 other
+# Google's manifests are pretty-printed, one key per line.
+_s277_url() { printf '%s%s-1/%s/%s' "$_S277_PREFIX" "$1" "$2" "$3"; }   # VER DIR FILE
+_s277_manifest() {   # PLAT VER URL SHA
+    printf '{\n  "version": "%s",\n  "url": "%s",\n  "sha512": "%s"\n}\n' "$2" "$3" "$4" > "$_S277_T/m-$1.json"
+}
+_s277_good() {   # PLAT VER TAG: a manifest naming the fixture tarball
+    local f="cli_linux_$3.tar.gz" d=linux-x64
+    [ "$3" = x64 ] || d=linux-arm
+    _s277_manifest "$1" "$2" "$(_s277_url "$2" "$d" "$f")" "$(_s277_sha "$_S277_T/dl/$2/$f")"
+}
+_S277_RUNL="$(awk '{ if (sub(/\\$/, "")) { buf = buf $0 " "; next } line = buf $0; buf = ""; if (line ~ /^RUN / && index(line, "dpkg --print-architecture")) print substr(line, 5) }' "$_S277_DA")"
+_S277_CMD="$(printf '%s' "$_S277_RUNL" | sed "s#/usr/local/bin/#$_S277_T/root/usr/local/bin/#g")"
+_S277_RC=lost
+# _s277_run ARCH: the generated download RUN under sh; stderr in $_S277_T/err.
+_s277_run() {
+    rm -rf "$_S277_T/root"; mkdir -p "$_S277_T/root/usr/local/bin"; : > "$_S277_T/curl.log"
+    _S277_RC=0
+    env S277_ARCH="$1" S277_T="$_S277_T" PATH="$_S277_T/bin:$_S277_T/root/usr/local/bin:$PATH" \
+        sh -c "$_S277_CMD" >"$_S277_T/stdout" 2>"$_S277_T/err" || _S277_RC=$?
+}
+# _s277_failed [NEEDLE]: prints what is wrong, nothing when the run failed as it should.
+_s277_failed() {
+    [ "$_S277_RC" != 0 ] || echo "rc is 0"
+    [ "$_S277_RC" != lost ] || echo "the probe did not run"
+    grep -q '^sandy: ' "$_S277_T/err" || echo "no 'sandy: ' line (stderr: $(head -c 300 "$_S277_T/err" | tr '\n' ' ' | cat -v))"
+    [ -z "${1:-}" ] || grep -qF -- "$1" "$_S277_T/err" || echo "no '$1' in the message"
+    # The version check runs after the install step, inside the same RUN; a failed
+    # RUN layer is discarded, so only (9g) tolerates the file being there.
+    [ -n "${S277_AGY_OK:-}" ] || [ ! -e "$_S277_T/root/usr/local/bin/agy" ] || echo "agy was installed"
+    return 0
+}
+_s277_curl_is() { [ "$(cat "$_S277_T/curl.log")" = "$1" ]; }
+
+# --- (5), (6) the generated text ---------------------------------------------
+_s277_env_both() { _s277_env_ok "$_S277_DA" && _s277_env_ok "$_S277_DF"; }
+_s277_env_ok() {   # $1 = Dockerfile: one ENV line, before the first download RUN
+    local e r
+    [ "$(grep -cx 'ENV AGY_CLI_DISABLE_AUTO_UPDATE=true' "$1")" = 1 ] || return 1
+    e="$(grep -nx 'ENV AGY_CLI_DISABLE_AUTO_UPDATE=true' "$1" | cut -d: -f1)"
+    r="$(grep -n -m1 'dpkg --print-architecture' "$1" | cut -d: -f1)"
+    [ -n "$r" ] && [ "$e" -lt "$r" ]
+}
+_s277_blk() { awk 'index($0, "# Antigravity CLI (agy):") == 1 {on=1} on {print} on && index($0, "agy --version reports no version") {exit}' "$1"; }
+_s277_blk_same() {   # both blocks present and equal, no use of Google's installer script
+    local a b
+    a="$(_s277_blk "$_S277_DA")"; b="$(_s277_blk "$_S277_DF")"
+    [ -n "$a" ] && [ "$a" = "$b" ] && ! grep -q 'antigravity.google/cli/install.sh' "$_S277_DA" "$_S277_DF"
+}
+check "§277(5) both generated Dockerfiles set ENV AGY_CLI_DISABLE_AUTO_UPDATE=true once, before the install RUN (mutations: drop it from the full generator; move it below the RUN)" \
+    _s277_env_both
+check "§277(6) the agy block is the same in Dockerfile.antigravity and Dockerfile.full, and neither uses Google's installer script (mutation: edit the block in one generator only)" \
+    _s277_blk_same
+
+# --- (7)-(10) the generated download RUN, executed ---------------------------
+_s277_inst_ok() {   # ARCH PLAT WANT: installed from the manifest of PLAT; agy prints WANT
+    local want got mode
+    _s277_run "$1"
+    [ "$_S277_RC" = 0 ] || { echo "rc $_S277_RC: $(cat "$_S277_T/err")"; return 1; }
+    want="$_S277_BASE/$2.json"$'\n'"$(sed -n 's/.*"url": "\([^"]*\)".*/\1/p' "$_S277_T/m-$2.json")"
+    _s277_curl_is "$want" || { echo "curl.log: $(cat "$_S277_T/curl.log")"; return 1; }
+    got="$("$_S277_T/root/usr/local/bin/agy" 2>&1 || true)"
+    [ "$got" = "$3" ] || { echo "agy printed '$got', want '$3'"; return 1; }
+    mode="$(ls -ld "$_S277_T/root/usr/local/bin/agy" | cut -c1-10)"
+    [ "$mode" = -rwxr-xr-x ] || { echo "mode $mode"; return 1; }
+}
+rm -f "$_S277_T"/m-*.json
+_s277_good linux_amd64 9.9.9 x64
+check "§277(7a) amd64: the build reads the linux_amd64 manifest, downloads the tarball it names, installs it as agy (0755); the control for (8) and (9) (mutation: swap the amd64/arm64 platform assignments)" \
+    _s277_inst_ok amd64 linux_amd64 "agy-amd64 9.9.9"
+rm -f "$_S277_T"/m-*.json
+_s277_good linux_arm64 9.9.9 arm64
+check "§277(7b) arm64: the linux_arm64 manifest and its tarball (mutation: swap the platform assignments)" \
+    _s277_inst_ok arm64 linux_arm64 "agy-arm64 9.9.9"
+rm -f "$_S277_T"/m-*.json
+_s277_good linux_amd64 9.9.10 x64
+check "§277(7c) the same generated text installs whatever version the manifest names: 9.9.10 here, 9.9.9 in (7a) (mutation: pin a version, URL or sha512 in the RUN)" \
+    _s277_inst_ok amd64 linux_amd64 "agy-amd64 9.9.10"
+
+rm -f "$_S277_T"/m-*.json
+_s277_manifest linux_amd64 9.9.9 "$(_s277_url 9.9.9 linux-x64 cli_linux_x64.tar.gz)" "$(_s277_sha "$_S277_T/dl/9.9.9/cli_linux_arm64.tar.gz")"
+_s277_run amd64
+check "§277(8a) a tarball whose sha512 is not the manifest's fails the build with a sandy: message naming sha512 and installs nothing; (7a) is the control (mutation: replace the sha comparison with a no-op; rc $_S277_RC)" \
+    test -z "$(_s277_failed sha512)"
+
+rm -f "$_S277_T"/m-*.json
+_s277_run amd64
+_S277_9A="$(_s277_failed "$_S277_BASE/linux_amd64.json")"
+check "§277(9a) an unreachable manifest fails the build, naming the manifest URL, and downloads nothing (rc $_S277_RC)" \
+    bash -c '[ -z "$1" ] && [ "$(cat "$2/curl.log")" = "$3/linux_amd64.json" ]' _ "$_S277_9A" "$_S277_T" "$_S277_BASE"
+_S277_GURL="$(_s277_url 9.9.9 linux-x64 cli_linux_x64.tar.gz)"; _S277_GSHA="$(_s277_sha "$_S277_T/dl/9.9.9/cli_linux_x64.tar.gz")"
+# _s277_nofetch NEEDLE: the run failed with NEEDLE and only the manifest was fetched.
+_s277_nofetch() { _s277_failed "$1"; _s277_curl_is "$_S277_BASE/linux_amd64.json" || echo "curl.log: $(cat "$_S277_T/curl.log")"; return 0; }
+rm -f "$_S277_T"/m-*.json; printf 'not json\n' > "$_S277_T/m-linux_amd64.json"
+_s277_run amd64
+check "§277(9b) a manifest that is not JSON fails the build before any download (rc $_S277_RC)" test -z "$(_s277_nofetch 'no valid version')"
+_s277_manifest linux_amd64 latest "$_S277_GURL" "$_S277_GSHA"; _s277_run amd64
+check "§277(9c) a manifest version that is not X.Y.Z fails before any download (mutation: drop the version validation; rc $_S277_RC)" test -z "$(_s277_nofetch 'no valid version')"
+_s277_manifest linux_amd64 9.9.9 "$_S277_GURL" "${_S277_GSHA%?}"; _s277_run amd64
+check "§277(9d) a sha512 of 127 hex characters fails before any download (mutation: drop the sha512 validation; rc $_S277_RC)" test -z "$(_s277_nofetch 'no valid sha512')"
+_s277_manifest linux_amd64 9.9.9 "http://${_S277_GURL#https://}" "$_S277_GSHA"; _s277_run amd64
+check "§277(9e) a plain-http download URL is refused before it is fetched (mutation: drop the URL case, or widen it; rc $_S277_RC)" test -z "$(_s277_nofetch 'outside')"
+_s277_manifest linux_amd64 9.9.9 "https://example.invalid/antigravity-cli/9.9.9-1/linux-x64/cli_linux_x64.tar.gz" "$_S277_GSHA"; _s277_run amd64
+check "§277(9f) a download URL outside Google's bucket is refused before it is fetched (rc $_S277_RC)" test -z "$(_s277_nofetch 'outside')"
+# A URL that starts with the bucket prefix but leaves it once curl normalises the path.
+_S277_N=0
+for _u in "../../attacker-bucket/cli_linux_x64.tar.gz" "%2e%2e/%2e%2e/evil/x.tar.gz" "9.9.9-1//linux-x64/cli_linux_x64.tar.gz" \
+          "9.9.9-1/linux-x64/cli_linux_x64.tar.gz?x=1.tar.gz" "9.9.9-1/./linux-x64/cli_linux_x64.tar.gz" "9.9.9-1/linux-x64/..%2f..%2fx.tar.gz"; do
+    _S277_N=$((_S277_N + 1))
+    _s277_manifest linux_amd64 9.9.9 "${_S277_PREFIX}$_u" "$_S277_GSHA"; _s277_run amd64
+    check "§277(9j$_S277_N) a download URL under the bucket prefix that escapes it (${_u}) is refused with a sandy: message before any fetch (mutation: go back to the plain prefix* pattern; rc $_S277_RC)" \
+        test -z "$(_s277_nofetch 'plain path')"
+done
+rm -f "$_S277_T"/m-*.json
+_S277_NEST="9.9.9-5842117080252416/linux-x64/cli_linux_x64.tar.gz"
+_s277_manifest linux_amd64 9.9.9 "${_S277_PREFIX}$_S277_NEST" "$_S277_GSHA"
+check "§277(9k) a legitimate nested path under the prefix still installs; the control for (9j) (mutation: refuse every path)" \
+    _s277_inst_ok amd64 linux_amd64 "agy-amd64 9.9.9"
+rm -f "$_S277_T"/m-*.json
+_s277_good linux_amd64 9.9.11 x64; _s277_run amd64
+check "§277(9g) a binary whose --version is not the manifest's version fails the build, naming both (mutation: drop the equality check; rc $_S277_RC)" \
+    test -z "$(S277_AGY_OK=1 _s277_failed 'reports version 9.9.12')"
+rm -f "$_S277_T"/m-*.json
+_s277_good linux_amd64 9.9.13 x64; _s277_run amd64
+check "§277(9h) a tarball without an antigravity member fails the build (rc $_S277_RC)" test -z "$(_s277_failed 'holds no antigravity binary')"
+rm -f "$_S277_T"/m-*.json
+_s277_good linux_amd64 9.9.9 x64; _s277_run riscv64
+check "§277(9i) an architecture other than amd64 and arm64 fails the build naming it, before any fetch (mutation: let the arch case fall through; rc $_S277_RC)" \
+    bash -c '[ -z "$1" ] && [ ! -s "$2/curl.log" ]' _ "$(_s277_failed riscv64)" "$_S277_T"
+
+_s277_src_ok() {
+    [ "$(printf '%s\n' "$_S277_REL" | grep -c '^_SANDY_AGY_')" = 2 ] || return 1
+    case "$_S277_BASE" in https://*/manifests) ;; *) return 1 ;; esac
+    [ "$_S277_PREFIX" = "https://storage.googleapis.com/antigravity-public/antigravity-cli/" ] || return 1
+    grep -qF "_m=\"$_S277_BASE/" "$_S277_DA"
+}
+check "§277(10) the release source is exactly two constants (an https manifest base ending /manifests, Google's bucket prefix) and the generated RUN reads its manifest from that base (mutation: add a pin variable beside them)" \
+    _s277_src_ok
+
+# --- (12)-(15) the real update check against fake docker/curl ------------------
+_S277_FNS="$(sed -n '/^_ver_lt() {/,/^}/p; /^_sandy_agent_version_empty() {/,/^}/p; /^_check_antigravity_update() {/,/^}/p' "$SANDY_SCRIPT")"
+# _s277_chk [NAME=VALUE ...] -> "rc|info|warn|target|urls". S277_INST is the
+# installed version, S277_LATEST the manifest version (pretty-printed like Google's).
+_s277_chk() {
+    : > "$_S277_T/urls"
+    env -i PATH="$PATH" FNS="$_S277_FNS" REL="$_S277_REL" S277_ULOG="$_S277_T/urls" S277_CAT_RC=0 S277_INST="" S277_TEST_RC=1 S277_LATEST="" S277_CURL_RC=0 S277_UNAME=x86_64 "$@" bash -c '
+        _i=""; _w=""; info() { _i="$_i$*;"; }; warn() { _w="$_w$*;"; }
+        IMAGE_NAME=sandy-test; _SANDY_AGENT_BUILD_TARGET=""
+        docker() { case "$*" in *"--entrypoint cat"*) printf "%s" "$S277_INST"; return "$S277_CAT_RC" ;; *"--entrypoint test"*) return "$S277_TEST_RC" ;; esac; return 0; }
+        curl() { local a; for a; do case "$a" in http*) printf "%s;" "$a" >> "$S277_ULOG" ;; esac; done; [ "$S277_CURL_RC" = 0 ] || return "$S277_CURL_RC"; [ -z "$S277_LATEST" ] || printf "{\n  \"version\": \"%s\",\n  \"url\": \"u\",\n  \"sha512\": \"s\"\n}\n" "$S277_LATEST"; }
+        uname() { if [ "${1:-}" = -m ]; then printf "%s\n" "$S277_UNAME"; else command uname "$@"; fi; }
+        eval "$REL"; eval "$FNS"
+        rc=0; _check_antigravity_update || rc=$?
+        printf "%s|%s|%s|%s|%s" "$rc" "$_i" "$_w" "$_SANDY_AGENT_BUILD_TARGET" "$(cat "$S277_ULOG")"' 2>&1 | tr '\033' '^'
+}
+_S277_O12="$(_s277_chk S277_INST= S277_TEST_RC=1)"
+check "§277(12) an image whose antigravity version file is empty is rebuilt, with a warning naming it (mutation: skip _sandy_agent_version_empty; got: $_S277_O12)" \
+    bash -c 'case "$1" in "0||"*"Antigravity CLI"*"reports no version"*) exit 0 ;; esac; exit 1' _ "$_S277_O12"
+_S277_O13="$(_s277_chk S277_INST=1.5.26 S277_LATEST=9.9.9)"
+check "§277(13) a newer manifest version is reported, queued as antigravity@VERSION and asks for a rebuild; the manifest read is the linux_amd64 one (mutation: return 1 on a newer release; got: $_S277_O13)" \
+    bash -c 'case "$1" in "0|Antigravity CLI update available: 1.5.26 → 9.9.9;||antigravity@9.9.9|"*"/manifests/linux_amd64.json;") exit 0 ;; esac; exit 1' _ "$_S277_O13"
+_S277_BAD14=""
+for _c in "S277_INST=1.5.26 S277_LATEST=1.5.26" "S277_INST=2.0.0 S277_LATEST=1.5.26" "S277_INST=1.5.26 S277_CURL_RC=7" "S277_INST=1.5.26 S277_LATEST=9.9.9"$'\033[31m' "S277_INST= S277_TEST_RC=0 S277_LATEST=9.9.9"; do
+    # shellcheck disable=SC2086
+    _S277_O="$(_s277_chk $_c)"
+    case "$_S277_O" in "1||||"*) ;; *) _S277_BAD14="$_S277_BAD14 [$_c => $_S277_O]" ;; esac
+done
+check "§277(14) no rebuild, no message and an empty target when the manifest is not newer, is unreachable, carries junk (an escape sequence after the version), or the installed version cannot be read; (13) is the control (mutation: drop the X.Y.Z guard;${_S277_BAD14:- ok})" \
+    test -z "$_S277_BAD14"
+_S277_O15A="$(_s277_chk S277_INST=1.5.26 S277_LATEST=9.9.9 S277_UNAME=aarch64)"
+_S277_O15B="$(_s277_chk S277_INST=1.5.26 S277_LATEST=9.9.9 S277_UNAME=ppc64le)"
+check "§277(15) the host architecture picks the manifest: aarch64 reads linux_arm64; an unknown architecture asks nothing and rebuilds nothing (got: $_S277_O15A / $_S277_O15B)" \
+    bash -c 'case "$1" in "0|"*"/manifests/linux_arm64.json;") ;; *) exit 1 ;; esac; case "$2" in "1||||") exit 0 ;; esac; exit 1' _ "$_S277_O15A" "$_S277_O15B"
+
+# --- real launches: build gate, hash file, --rebuild, combo image -------------
+_s277_built() { sed -n 's/^docker build .* -t \([^ ]*\) .*/\1/p' "$_A6_DIR/$1/events.log"; }
+# wbin: wrappers answering the antigravity version probe and the manifest read;
+# everything else goes to the A6 stubs.
+cat > "$_S277_T/wbin/docker" <<'EOF'
+#!/bin/sh
+case "$*" in
+    *"--entrypoint cat"*"/opt/antigravity/.version"*) printf '%s' "$S277_INST"; exit 0 ;;
+esac
+exec "$S277_A6BIN/docker" "$@"
+EOF
+cat > "$_S277_T/wbin/curl" <<'EOF'
+#!/bin/sh
+case "$*" in
+    */manifests/linux_*)
+        printf 'curl %s\n' "$*" >> "$A6_LOG/events.log"
+        printf '{\n  "version": "%s",\n  "url": "u",\n  "sha512": "s"\n}\n' "$S277_LATEST"
+        exit 0 ;;
+esac
+exec "$S277_A6BIN/curl" "$@"
+EOF
+chmod +x "$_S277_T/wbin/docker" "$_S277_T/wbin/curl"
+_S277_WENV=("PATH=$_S277_T/wbin:$_A6_DIR/bin:$PATH" "S277_A6BIN=$_A6_DIR/bin")
+# _s277_hash CASE: antigravity, then claude, then antigravity again (own hash file).
+_s277_hash() {
+    _a6_launch "$1" A6_NET=1 -- --agent antigravity --build-only
+    _a6_launch "$1" A6_NET=1 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 -- --build-only
+    _a6_launch "$1" A6_NET=1 -- --agent antigravity --build-only
+}
+# _s277_u CASE ENV...: build antigravity, then launch again with ENV.
+_s277_u() {
+    local c="$1"; shift
+    _a6_launch "$c" A6_NET=1 -- --agent antigravity --build-only
+    _a6_launch "$c" "$@" -- --agent antigravity --build-only
+}
+_a6_bg b-net _a6_launch b-net A6_NET=1 -- --agent antigravity --build-only
+_a6_bg b-nonet _a6_launch b-nonet -- --agent antigravity --build-only
+_a6_bg b-hash _s277_hash b-hash
+mkdir -p "$_A6_DIR/b-rb/sh"; printf 'x\n' > "$_A6_DIR/b-rb/sh/.build_hash_antigravity"
+_a6_bg b-rb _a6_launch b-rb -- --agent antigravity --rebuild --build-only
+_a6_bg b-full _a6_launch b-full A6_NET=1 ANTHROPIC_API_KEY=sk-fixture-a6 -- --agent claude,antigravity --build-only
+_a6_bg u-new _s277_u u-new A6_NET=1 SANDY_OFFLINE=0 S277_INST=1.5.26 S277_LATEST=9.9.9 ${_S277_WENV[@]+"${_S277_WENV[@]}"}
+_a6_bg u-same _s277_u u-same A6_NET=1 SANDY_OFFLINE=0 S277_INST=1.5.26 S277_LATEST=1.5.26 ${_S277_WENV[@]+"${_S277_WENV[@]}"}
+_a6_bg u-gate _s277_u u-gate SANDY_OFFLINE=0 S277_INST=1.5.26 S277_LATEST=9.9.9 ${_S277_WENV[@]+"${_S277_WENV[@]}"}
+_a6_bg u-off _s277_u u-off A6_NET=1 S277_INST=1.5.26 S277_LATEST=9.9.9 ${_S277_WENV[@]+"${_S277_WENV[@]}"}
+
+_a6_join b-net
+check "§277(1a) --build-only --agent antigravity with the network gate open builds sandy-antigravity from Dockerfile.antigravity and records .build_hash_antigravity, not .build_hash (mutations: map its hash file to .build_hash; drop the build; rc ${_A6_RC:-none}; built: $(_s277_built b-net | tr '\n' ' '))" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "sandy-base sandy-antigravity " ] && grep -q "^docker build .* -f .*/b-net/sh/Dockerfile.antigravity " "$3/events.log" && [ -s "$3/sh/.build_hash_antigravity" ] && [ ! -e "$3/sh/.build_hash" ]' _ "${_A6_RC:-none}" "$(_s277_built b-net | tr '\n' ' ')" "$_A6_DIR/b-net"
+_a6_join b-nonet
+check "§277(1b) the same launch with the network gate closed builds nothing (the build gate holds it back) and records no hash (mutation: build without _sandy_build_allowed; rc ${_A6_RC:-none}; built: $(_s277_built b-nonet | tr '\n' ' '))" \
+    bash -c '[ "$1" = 0 ] && ! grep -q "sandy-antigravity" <<<"$2" && grep -qF "skipping the agent image rebuild" "$3/out" && [ ! -e "$3/sh/.build_hash_antigravity" ]' _ "${_A6_RC:-none}" "$(_s277_built b-nonet | tr '\n' ' ')" "$_A6_DIR/b-nonet"
+_a6_join b-hash
+check "§277(2) antigravity keeps its own hash file: after a claude build, a second antigravity build finds its image up to date (mutation: map antigravity to .build_hash; rc ${_A6_RC:-none}; built: $(_s277_built b-hash | tr '\n' ' '))" \
+    bash -c '[ "$1" = 0 ] && [ -z "$2" ] && grep -qF "Sandbox image up to date." "$3/out"' _ "${_A6_RC:-none}" "$(_s277_built b-hash | tr '\n' ' ')" "$_A6_DIR/b-hash"
+_a6_join b-rb
+check "§277(3) --rebuild deletes .build_hash_antigravity (mutation: drop it from _sandy_clear_build_cache; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -s "$2/out" ] && [ ! -e "$2/sh/.build_hash_antigravity" ]' _ "${_A6_RC:-none}" "$_A6_DIR/b-rb"
+_a6_join b-full
+_s277_full_ok() {   # CASE: rc 0, sandy-full built, its Dockerfile carries the same agy block
+    [ "${_A6_RC:-none}" = 0 ] && _s277_built "$1" | grep -qx sandy-full \
+        && [ -n "$(_s277_blk "$_A6_DIR/$1/sh/Dockerfile.full")" ] \
+        && [ "$(_s277_blk "$_A6_DIR/$1/sh/Dockerfile.full")" = "$(_s277_blk "$_S277_DA")" ]
+}
+check "§277(4) a combo containing antigravity builds sandy-full, whose Dockerfile carries the agy install block (mutation: drop the block from generate_dockerfile_full; rc ${_A6_RC:-none}; built: $(_s277_built b-full | tr '\n' ' '))" \
+    _s277_full_ok b-full
+
+# (16) the update check, wired into the launch. Each u-* case first builds
+# antigravity (writing its hash), then launches again with its own environment.
+_s277_sawurl() { grep -c '^curl .*/manifests/linux_' "$_A6_DIR/$1/events.log" || true; }
+_a6_join u-new
+check "§277(16a) a launch that sees a newer manifest version says so and rebuilds sandy-antigravity (mutations: remove the update-check call; make the check return 1; rc ${_A6_RC:-none}; built: $(_s277_built u-new | tr '\n' ' '))" \
+    bash -c '[ "$1" = 0 ] && grep -qF "Antigravity CLI update available: 1.5.26 → 9.9.9" "$2/out" && grep -qx "sandy-antigravity" <<<"$3"' _ "${_A6_RC:-none}" "$_A6_DIR/u-new" "$(_s277_built u-new)"
+_a6_join u-same
+check "§277(16b) with the manifest at the installed version nothing is built (the control for 16a; rc ${_A6_RC:-none}; built: $(_s277_built u-same | tr '\n' ' '))" \
+    bash -c '[ "$1" = 0 ] && [ "$4" -ge 1 ] && [ -z "$3" ] && grep -qF "Sandbox image up to date." "$2/out" && ! grep -qF "update available" "$2/out"' _ "${_A6_RC:-none}" "$_A6_DIR/u-same" "$(_s277_built u-same)" "$(_s277_sawurl u-same)"
+_a6_join u-gate
+check "§277(16c) the rebuild a newer release asks for goes through the build gate: with the network gate closed it is announced and then skipped (mutation: build without _sandy_build_allowed; rc ${_A6_RC:-none}; built: $(_s277_built u-gate | tr '\n' ' '))" \
+    bash -c '[ "$1" = 0 ] && grep -qF "Antigravity CLI update available: 1.5.26 → 9.9.9" "$2/out" && grep -qF "skipping the agent image rebuild" "$2/out" && [ -z "$3" ]' _ "${_A6_RC:-none}" "$_A6_DIR/u-gate" "$(_s277_built u-gate)"
+_a6_join u-off
+check "§277(16d) under SANDY_OFFLINE=1 the manifest is not read and nothing is rebuilt (rc ${_A6_RC:-none}; manifest reads: $(_s277_sawurl u-off))" \
+    bash -c '[ "$1" = 0 ] && [ -s "$2/out" ] && [ "$3" = 0 ] && ! grep -qF "update available" "$2/out" && [ -z "$4" ]' _ "${_A6_RC:-none}" "$_A6_DIR/u-off" "$(_s277_sawurl u-off)" "$(_s277_built u-off)"
+
+# --- (17)-(19) the name is known; all does not include it ---------------------
+_S277_SCH="$(python3 -I - "$_SCHEMA_CACHE" <<'PY' 2>&1 || true
+import json, sys
+d = json.load(open(sys.argv[1]))
+names = [a["name"] for a in d["agents"]]
+assert len(names) == len(set(names)), names
+a = {x["name"]: x for x in d["agents"]}["antigravity"]
+assert a["image"] == "sandy-antigravity", a
+assert a["features"] == [], a
+assert a["credentials"]["probe_order"] == ["sandbox_oauth_token", "GEMINI_API_KEY", "host_adc"], a
+assert a["stability"] == "experimental", a
+assert d["schema_version"] == 4, d["schema_version"]
+print("ok")
+PY
+)"
+check "§277(17) --print-schema lists antigravity (image sandy-antigravity, no features, D11 probe order, experimental), once, and schema_version stays 4 (mutation: drop the agents[] object; got: $_S277_SCH)" \
+    test "$_S277_SCH" = ok
+_S277_ALL="$(env -i bash -c 'eval "$1"; _sandy_expand_agent_alias all' _ "$(sed -n '/^_sandy_expand_agent_alias() {/,/^}/p' "$SANDY_SCRIPT")")"
+check "§277(18) the all alias is exactly claude,gemini,codex,opencode: antigravity is not in it (mutation: append it; got: $_S277_ALL)" \
+    test "$_S277_ALL" = claude,gemini,codex,opencode
+_S277_SEL="$(sed -n '/^# Parse comma-separated agent list and validate/,/^_SANDY_IS_MULTI=false/p' "$SANDY_SCRIPT")"
+_s277_sel() { env -i PATH="$PATH" SANDY_AGENT="$1" bash -c 'eval "$1" && echo OK' _ "$_S277_SEL" 2>&1 || true; }
+check "§277(19) antigravity and claude,antigravity validate; antigravityx is refused and the message lists antigravity (mutation: drop it from the case or the message)" \
+    bash -c '[ "$1" = OK ] && [ "$2" = OK ] && case "$3" in *"Invalid agent '"'"'antigravityx'"'"'"*"mirror, antigravity, or comma-separated"*) exit 0 ;; esac; exit 1' _ \
+    "$(_s277_sel antigravity)" "$(_s277_sel claude,antigravity)" "$(_s277_sel antigravityx)"
+
+# --- (20) every launch naming it refuses ----------------------------------------
+_S277_NEEDLE="The antigravity agent is not complete in this sandy yet"
+# _s277_refused CASE [RC]: prints what is wrong, nothing when the launch was refused cleanly.
+_s277_refused() {
+    local c="$1" o="$_A6_DIR/$1/out"
+    [ "${_A6_RC:-}" = "${2:-1}" ] || echo "rc is ${_A6_RC:-none}, not ${2:-1}"
+    [ -s "$o" ] || echo "no output: the probe did not run"
+    grep -qF -- "$_S277_NEEDLE" "$o" 2>/dev/null || echo "no refusal message"
+    [ -z "$(_a6_agent_args "$c")" ] || echo "an agent container was run"
+    if grep -q '^docker build' "$_A6_DIR/$c/events.log" 2>/dev/null; then echo "an image was built"; fi
+    [ ! -e "$_A6_DIR/$c/sh/Dockerfile.antigravity" ] || echo "Dockerfile.antigravity was written"
+    [ ! -e "$(_a6_sandbox "$c")" ] || echo "a sandbox directory was made"
+    return 0
+}
+_a6_bg r-env _a6_launch r-env SANDY_AGENT=antigravity -- -p fixture
+_a6_bg r-flag _a6_launch r-flag -- --agent antigravity -p fixture
+_a6_bg r-combo _a6_launch r-combo SANDY_AGENT=claude,antigravity ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+_a6_bg r-int _a6_launch r-int -- --agent antigravity
+_a6_bg r-sup _a6_launch r-sup SANDY_AGENT=antigravity SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_A6_DIR/r-sup/d.log" A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/r-sup/ws"
+_a6_join r-env
+check "§277(20a) SANDY_AGENT=antigravity -p is refused before any Dockerfile, image or sandbox (mutation: delete the antigravity incomplete block; rc ${_A6_RC:-none})" \
+    test -z "$(_s277_refused r-env)"
+_a6_join r-flag
+check "§277(20b) --agent antigravity -p is refused (rc ${_A6_RC:-none})" test -z "$(_s277_refused r-flag)"
+_a6_join r-combo
+check "§277(20c) claude,antigravity is refused, and claude does not start (rc ${_A6_RC:-none})" test -z "$(_s277_refused r-combo)"
+_a6_join r-int
+check "§277(20d) an interactive --agent antigravity is refused (rc ${_A6_RC:-none})" test -z "$(_s277_refused r-int)"
+_a6_join r-sup
+check "§277(20e) a --start supervisor refuses and writes the .fatal marker (mutation: drop _sandy_daemon_fatal; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && [ -e "$2/d.log.fatal" ]' _ "$(_s277_refused r-sup)" "$_A6_DIR/r-sup"
+_s277_kill_tree() {
+    local k
+    for k in $(pgrep -P "$1" 2>/dev/null || true); do _s277_kill_tree "$k"; done
+    kill -9 "$1" 2>/dev/null || true
+}
+# _s277_bounded SECS CASE ...: _a6_launch bounded by a poll loop (no GNU timeout).
+_s277_bounded() {
+    local secs="$1" c="$2" p n=0
+    shift 2
+    rm -f "$_A6_DIR/$c.rc"
+    ( _a6_launch "$c" "$@"; printf '%s\n' "$_A6_RC" > "$_A6_DIR/$c.rc" ) &
+    p=$!
+    while kill -0 "$p" 2>/dev/null && [ ! -f "$_A6_DIR/$c.rc" ] && [ "$n" -lt $((secs * 10)) ]; do
+        sleep 0.1; n=$((n + 1))
+    done
+    if [ -f "$_A6_DIR/$c.rc" ]; then
+        wait "$p" 2>/dev/null || true
+        _A6_RC="$(cat "$_A6_DIR/$c.rc")"
+    else
+        _s277_kill_tree "$p"
+        pkill -9 -f -- "$_A6_DIR/$c/" 2>/dev/null || true
+        wait "$p" 2>/dev/null || true
+        _A6_RC="hung-${secs}s"
+    fi
+}
+_s277_bounded 60 r-cli SANDY_AGENT=antigravity -- --start --workspace "$_A6_DIR/r-cli/ws"
+check "§277(20f) the real --start client exits 6 and prints the refusal, with no agent run (mutation: drop _sandy_daemon_fatal -> hung-60s; rc ${_A6_RC:-none})" \
+    test -z "$(_s277_refused r-cli 6)"
+
+# --- (21) the image is recognised ----------------------------------------------
+_S277_LST="$(sed -n '/^_sandy_dead_owner_containers_list() {/,/^}/p' "$SANDY_SCRIPT")"
+_s277_lst() { env -i PATH="$PATH" ROW="$1" LST="$_S277_LST" bash -c 'docker() { printf "%s\n" "$ROW"; }; eval "$LST"; _sandy_dead_owner_containers_list' 2>&1 || true; }
+check "§277(21a) a stopped container of image sandy-antigravity is listed as dead-owner, which an unknown sandy- image is not (mutation: drop it from the image-name case; got: $(_s277_lst 'c1|sandy-ws-12345678|exited||sandy-antigravity:latest') / $(_s277_lst 'c1|sandy-ws-12345678|exited||sandy-unknown:latest'))" \
+    bash -c '[ "$1" = sandy-ws-12345678 ] && [ -z "$2" ]' _ "$(_s277_lst 'c1|sandy-ws-12345678|exited||sandy-antigravity:latest')" "$(_s277_lst 'c1|sandy-ws-12345678|exited||sandy-unknown:latest')"
+cat > "$_S277_T/psbin/docker" <<'EOF'
+#!/bin/sh
+case "$*" in
+    "image inspect "*--format*) echo "sandy-antigravity:latest|sha256:feed|2026-12-09T00:00:00Z" ;;
+esac
+exit 0
+EOF
+chmod +x "$_S277_T/psbin/docker"; mkdir -p "$_S277_T/psws" "$_S277_T/pshome"
+_S277_PS="$(cd "$_S277_T/psws" && env -i PATH="$_S277_T/psbin:$PATH" HOME="$_S277_T/pshome" SANDY_HOME="$_S277_T/pshome/.sandy" bash "$SANDY_SCRIPT" --print-state </dev/null 2>/dev/null | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(",".join(i["name"] for i in d["installed_images"]))' 2>&1 || true)"
+check "§277(21b) --print-state lists sandy-antigravity among installed_images (mutation: drop it from both installed_images lists; got: $_S277_PS)" \
+    bash -c 'case ",$1," in *,sandy-antigravity,*) exit 0 ;; esac; exit 1' _ "$_S277_PS"
+
+# --- (22)-(24) --login, --help, generated files ----------------------------------
+_S277_LG_RC=0
+_S277_LG="$(cd "$_S277_T/psws" && env -i PATH="$PATH" HOME="$_S277_T/pshome" SANDY_HOME="$_S277_T/pshome/.sandy" bash "$SANDY_SCRIPT" --login antigravity </dev/null 2>&1)" || _S277_LG_RC=$?
+check "§277(22) sandy --login antigravity exits 1 saying it is not available yet, not that the agent is unknown (mutation: remove the arm; rc $_S277_LG_RC; got: $_S277_LG)" \
+    bash -c '[ "$1" = 1 ] && case "$2" in *"--login antigravity: not available yet"*) case "$2" in *"unknown agent"*) exit 1 ;; esac; exit 0 ;; esac; exit 1' _ "$_S277_LG_RC" "$_S277_LG"
+_S277_HELP="$(env -i PATH="$PATH" HOME="$_S277_T/pshome" SANDY_HOME="$_S277_T/pshome/.sandy" bash "$SANDY_SCRIPT" --help 2>&1 || true)"
+check "§277(23) the --agent entry of --help names antigravity (mutation: drop it from the entry)" \
+    bash -c 'printf "%s\n" "$1" | awk "/^  --agent <list>/ {on=1; next} on && /^  --/ {exit} on {print}" | grep -q antigravity' _ "$_S277_HELP"
+check "§277(24) the generated files are current: regen-config-docs, regen-template and regen-doctor --check all pass" \
+    bash -c 'd="$(dirname "$1")/test"; "$d/regen-config-docs.sh" --check && "$d/regen-template.sh" --check && "$d/regen-doctor.sh" --check' _ "$SANDY_SCRIPT"
+
+rm -rf "$_S277_T"
+unset _S277_T _S277_REL _S277_BASE _S277_PREFIX _S277_FN _S277_DA _S277_DF _S277_RUNL _S277_CMD _S277_RC _S277_9A _S277_N _S277_NEST _u _S277_GURL _S277_GSHA _S277_FNS \
+    _S277_O12 _S277_O13 _S277_BAD14 _S277_O _S277_O15A _S277_O15B _S277_WENV _S277_SCH _S277_ALL _S277_SEL _S277_NEEDLE _S277_LST _S277_PS _S277_LG _S277_LG_RC _S277_HELP _c _f
+unset -f _s277_sha _s277_mktar _s277_url _s277_manifest _s277_good _s277_run _s277_failed _s277_curl_is _s277_env_both _s277_env_ok _s277_blk _s277_blk_same \
+    _s277_inst_ok _s277_nofetch _s277_src_ok _s277_chk _s277_built _s277_hash _s277_u _s277_full_ok _s277_sawurl _s277_sel _s277_refused _s277_kill_tree _s277_bounded _s277_lst
 _a6_done
 echo ""
 

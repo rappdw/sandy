@@ -410,6 +410,16 @@ mkdir -p "$SANDY_HOME" 2>/dev/null || true
 [ -f "$SANDY_HOME/.empty-ro-file" ] || : > "$SANDY_HOME/.empty-ro-file" 2>/dev/null || true
 [ -d "$SANDY_HOME/.empty-ro-dir" ]  || mkdir -p "$SANDY_HOME/.empty-ro-dir" 2>/dev/null || true
 BASE_IMAGE_NAME="sandy-base"
+# BEGIN agy release source
+# Antigravity CLI (agy) follows Google release manifest (#611; operator
+# decision 2026-12-09, steps/06): each image build installs the release the
+# manifest for its architecture names, verified against the manifest sha512, and
+# _check_antigravity_update rebuilds when the manifest moves. The download must
+# lie under the prefix below. Assigned unconditionally: no environment value may
+# redirect where agy comes from.
+_SANDY_AGY_MANIFEST_BASE="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+_SANDY_AGY_DOWNLOAD_PREFIX="https://storage.googleapis.com/antigravity-public/antigravity-cli/"
+# END agy release source
 # IMAGE_NAME is set dynamically after config load, based on SANDY_AGENT
 IMAGE_NAME=""
 # Per-instance network names keyed on PID to avoid concurrent iptables races
@@ -1605,7 +1615,7 @@ const CTRL = /[\n\r\t]/;
 // validation, --print-state's agent_args_files loop, --print-schema's agents[]).
 // run-tests.sh asserts this copy equals --print-schema's agents[].name, so a
 // consumer can validate against that published list rather than hardcoding one.
-const AGENTS = ["claude", "gemini", "codex", "opencode", "grok", "mirror"];
+const AGENTS = ["claude", "gemini", "codex", "opencode", "grok", "mirror", "antigravity"];
 for (const k of Object.keys(doc)) if (!KNOWN.includes(k)) err("unknown top-level key: " + k);
 const strArr = (v, what) => {
   if (v === undefined) return [];
@@ -1711,7 +1721,7 @@ SANDY_FM_JS
 _sandy_fm_projector_jq() {
 cat <<'SANDY_FM_JQ'
 def known: ["schema","sandboxes","agents","create","mounts","entry","expose","feature","agent_args","receives","submounts","agent_wrapper"];
-def agents_known: ["claude","gemini","codex","opencode","grok","mirror"];
+def agents_known: ["claude","gemini","codex","opencode","grok","mirror","antigravity"];
 def receives_known: ["cross_session"];
 def strarr($v; $what):
   if $v == null then []
@@ -6887,6 +6897,13 @@ _sandy_emit_schema() {
     printf ','; _json_kv credentials '{"probe_order":["REFLECTION_API_KEY","sandbox_saved_key","host_saved_key"]}'
     printf ','; _json_kv stability '"experimental"'
     printf '}'
+    printf ','
+    printf '{'
+    _json_kv name '"antigravity"'; printf ','; _json_kv image '"sandy-antigravity"'
+    printf ','; _json_kv features '[]'
+    printf ','; _json_kv credentials '{"probe_order":["sandbox_oauth_token","GEMINI_API_KEY","host_adc"]}'
+    printf ','; _json_kv stability '"experimental"'
+    printf '}'
     printf ']'
 
     # protected_paths — sourced from the heredocs to stay in lockstep with
@@ -7558,7 +7575,7 @@ _sandy_gc_probe_has_session() {
 #
 #   Pass 1 — every AGENT container (image != sandy-proxy: sandy-base,
 #   sandy-claude-code, sandy-gemini-cli, sandy-codex, sandy-opencode,
-#   sandy-full, sandy-project-*, sandy-skills*). Any sandy-proxy-imaged row is
+#   sandy-full, sandy-antigravity, sandy-project-*, sandy-skills*). Any sandy-proxy-imaged row is
 #   stashed for pass 2 instead of classified here. Agent-vs-proxy is decided
 #   by IMAGE, never by name prefix — a workspace whose sanitized basename
 #   happens to be "proxy" produces a container literally named
@@ -7629,7 +7646,7 @@ ${_cname}"
             continue
         fi
         case "$_img_base" in
-            sandy-base|sandy-claude-code|sandy-gemini-cli|sandy-codex|sandy-opencode|sandy-grok|sandy-mirror|sandy-full|sandy-project-*|sandy-skills*) : ;;
+            sandy-base|sandy-claude-code|sandy-gemini-cli|sandy-codex|sandy-opencode|sandy-grok|sandy-mirror|sandy-full|sandy-antigravity|sandy-project-*|sandy-skills*) : ;;
             *) continue ;;
         esac
         _sbname="${_cname#sandy-}"
@@ -7928,7 +7945,7 @@ _sandy_emit_state() {
         _json_kv host_id_source 'null'
     fi
 
-    # installed_images: sandy-{base,claude-code,gemini-cli,codex,opencode,full}.
+    # installed_images: sandy-{base,claude-code,gemini-cli,codex,opencode,grok,mirror,full,antigravity}.
     # Skipped in light mode (no consumer; costs 6 of the 9 docker spawns). The
     # key stays present (empty array) so the schema shape is identical.
     printf ',"installed_images":['
@@ -7940,9 +7957,9 @@ _sandy_emit_state() {
         # names below in original order keeps output byte-identical.
         local _ii_map=""   # newline-joined "name|id|created"
         _ii_map="$(docker image inspect \
-            sandy-base sandy-claude-code sandy-gemini-cli sandy-codex sandy-opencode sandy-grok sandy-mirror sandy-full \
+            sandy-base sandy-claude-code sandy-gemini-cli sandy-codex sandy-opencode sandy-grok sandy-mirror sandy-full sandy-antigravity \
             --format '{{index .RepoTags 0}}|{{.Id}}|{{.Created}}' 2>/dev/null || true)"
-        for img in sandy-base sandy-claude-code sandy-gemini-cli sandy-codex sandy-opencode sandy-grok sandy-mirror sandy-full; do
+        for img in sandy-base sandy-claude-code sandy-gemini-cli sandy-codex sandy-opencode sandy-grok sandy-mirror sandy-full sandy-antigravity; do
             # find the map line whose tag is "<img>:..." (strip the :tag)
             _ii_line="$(printf '%s\n' "$_ii_map" | awk -F'|' -v n="$img" \
                 '{t=$1; sub(/:[^:]*$/,"",t)} t==n {print $2"|"$3; exit}')"
@@ -12884,6 +12901,7 @@ if [[ "${1:-}" == "--login" ]]; then
         "")       error "--login needs an agent: sandy --login codex"; exit 1 ;;
         claude)   error "--login claude: not needed. Sandy reads Claude's credential from the host at every launch: log in with 'claude' (/login) on the host, or set SANDY_CLAUDE_AUTH/an API key."; exit 1 ;;
         mirror)   error "--login mirror: not needed. Set REFLECTION_API_KEY, or launch 'sandy --agent mirror' interactively and paste the key at Mirror's prompt; it is saved in this sandbox (~/.mirror is a rw sandbox mount)."; exit 1 ;;
+        antigravity) error "--login antigravity: not available yet. Antigravity support is still being built (#611); this sandy cannot launch it."; exit 1 ;;
         grok)     error "--login grok: not needed. Run 'grok login' inside a sandy session; ~/.grok is a rw sandbox mount, so it persists (or set XAI_API_KEY)."; exit 1 ;;
         gemini)   error "--login gemini: not supported. Set GEMINI_API_KEY, or run 'gcloud auth application-default login' on the host (Vertex AI); sandy reads them at each launch. A Google-account login (run 'gemini' on the host) works only for Gemini Code Assist Standard/Enterprise."; exit 1 ;;
         opencode) error "--login opencode: not supported. Set the provider's API key, or run 'opencode auth login' on the host; sandy mounts its auth.json."; exit 1 ;;
@@ -13340,6 +13358,7 @@ Environment variables:
   SANDY_SKILL_PACKS  Comma-separated skill packs to install (e.g. "gstack")
   SANDY_AGENT        AI agent(s): "claude" (default), "gemini", "codex",
                      "opencode", "grok", "mirror" (single-agent only),
+                     "antigravity" (2.13.0, in progress: image only),
                      or comma-separated combo (max 4)
                      (e.g. "claude,gemini,codex"). "all" (= claude,gemini,
                      codex,opencode) is deprecated, removal in 3.0.0:
@@ -13373,8 +13392,9 @@ Flags:
                      the head of main, recording its commit)
   --agent <list>     Agent(s) to launch (overrides SANDY_AGENT and
                      .sandy/config). One of: claude, gemini, codex,
-                     opencode, grok, mirror. Comma-separated for multi-agent
-                     (mirror runs alone),
+                     opencode, grok, mirror, antigravity. Comma-separated
+                     for multi-agent (mirror runs alone; antigravity:
+                     image only so far),
                      e.g. --agent claude,gemini or --agent=claude,opencode
                      (--agent all is deprecated, removal in 3.0.0)
   --workspace <path> Target workspace directory (defaults to the current
@@ -14466,6 +14486,83 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 DOCKERFILE
 }
 
+generate_dockerfile_antigravity() {
+    cat > "$SANDY_HOME/Dockerfile.antigravity.new" <<DOCKERFILE
+FROM ${BASE_IMAGE_NAME}
+# sandy.feature_entries (#381): every entry supported by this image's
+# user-setup.sh/entrypoint.sh; a stale image predating this label knows only
+# the removed SANDY_HANDOFF_RELAY channel, so it starts NONE of them, and
+# sandy warns at launch naming every one (#382, 2.6.0).
+LABEL sandy.feature_entries=1
+# sandy.launch_staging (#400): this image's user-setup.sh moves the files the
+# host staged for a launch (<target>.sandy-launch.<id>) into place itself.
+LABEL sandy.launch_staging=1
+# sandy.agent_wrapper: this image's user-setup.sh runs a feature's
+# agent_wrapper in front of the agent. Without it the agent would start
+# unwrapped, so the launch refuses a wrapped agent on an image lacking it.
+LABEL sandy.agent_wrapper=1
+# Antigravity CLI (agy): the release Google's manifest names for this build's
+# architecture (#611), checked against the manifest's sha512; any mismatch
+# fails the build. Google's installer is not used (it edits shell rc files).
+# Auto-update is off: sandy's update check rebuilds this image when the manifest
+# names a newer release.
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
+RUN set -eu; \\
+    _arch="\$(dpkg --print-architecture)"; \\
+    case "\$_arch" in \\
+        amd64) _plat=linux_amd64 ;; \\
+        arm64) _plat=linux_arm64 ;; \\
+        *) echo "sandy: Antigravity CLI has no Linux build for architecture \$_arch (amd64 and arm64 only)" >&2; exit 1 ;; \\
+    esac; \\
+    _t="\$(mktemp -d)"; \\
+    _m="${_SANDY_AGY_MANIFEST_BASE}/\$_plat.json"; \\
+    curl -fsSL --retry 3 -o "\$_t/manifest.json" "\$_m" \\
+      || { echo "sandy: could not read the Antigravity CLI release manifest \$_m" >&2; exit 1; }; \\
+    _ver="\$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "\$_t/manifest.json" | head -n 1)"; \\
+    _url="\$(sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "\$_t/manifest.json" | head -n 1)"; \\
+    _sha="\$(sed -n 's/.*"sha512"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "\$_t/manifest.json" | head -n 1)"; \\
+    printf '%s\\n' "\$_ver" | grep -Eqx '[0-9]+\\.[0-9]+\\.[0-9]+' \\
+      || { echo "sandy: the Antigravity CLI manifest \$_m names no valid version" >&2; exit 1; }; \\
+    printf '%s\\n' "\$_sha" | grep -Eqx '[0-9a-f]{128}' \\
+      || { echo "sandy: the Antigravity CLI manifest \$_m names no valid sha512" >&2; exit 1; }; \\
+    case "\$_url" in \\
+        ${_SANDY_AGY_DOWNLOAD_PREFIX}*.tar.gz) ;; \\
+        *) echo "sandy: the Antigravity CLI manifest \$_m names a download outside ${_SANDY_AGY_DOWNLOAD_PREFIX}; not fetching it" >&2; exit 1 ;; \\
+    esac; \\
+    _rest="\${_url#${_SANDY_AGY_DOWNLOAD_PREFIX}}"; \\
+    { printf '%s\\n' "\$_rest" | grep -Eqx '[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*' \\
+      && ! printf '%s\\n' "\$_rest" | grep -Eq '(^|/)\\.\\.?(/|\$)'; } \\
+      || { echo "sandy: the Antigravity CLI manifest \$_m names a download path that is not a plain path under ${_SANDY_AGY_DOWNLOAD_PREFIX} (dot segments, percent escapes, queries and other characters are refused); not fetching it" >&2; exit 1; }; \\
+    curl -fsSL --retry 3 -o "\$_t/agy.tar.gz" "\$_url" \\
+      || { echo "sandy: could not download Antigravity CLI \$_ver from \$_url" >&2; exit 1; }; \\
+    _got="\$(sha512sum "\$_t/agy.tar.gz" | cut -d' ' -f1)"; \\
+    [ "\$_got" = "\$_sha" ] \\
+      || { echo "sandy: the Antigravity CLI \$_ver download for \$_arch does not match the sha512 its manifest names (expected \$_sha, got \$_got); not installing it" >&2; exit 1; }; \\
+    tar -xzf "\$_t/agy.tar.gz" -C "\$_t" antigravity \\
+      || { echo "sandy: the Antigravity CLI \$_ver tarball holds no antigravity binary" >&2; exit 1; }; \\
+    install -m 0755 "\$_t/antigravity" /usr/local/bin/agy; \\
+    _iv="\$(agy --version | grep -m1 -oE '[0-9]+\\.[0-9]+\\.[0-9]+' || true)"; \\
+    [ "\$_iv" = "\$_ver" ] \\
+      || { echo "sandy: Antigravity CLI from \$_url reports version \${_iv:-none}, but its manifest names \$_ver; not installing it" >&2; exit 1; }; \\
+    rm -rf "\$_t"
+RUN mkdir -p /opt/antigravity \\
+ && { agy --version | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' > /opt/antigravity/.version \\
+      || { echo 'sandy: agy was installed but agy --version reports no version (see the error above)' >&2; exit 1; }; }
+# synthkit dependencies (WeasyPrint needs pango/cairo/gdk-pixbuf)
+RUN apt-get update && apt-get install -y --no-install-recommends \\
+    libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev \\
+ && rm -rf /var/lib/apt/lists/*
+RUN UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --python-preference system synthkit
+COPY tmux.conf /etc/tmux.conf
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY user-setup.sh /usr/local/bin/user-setup.sh
+# #528: absolute modes, whatever umask the build context files were written under
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+DOCKERFILE
+}
+
 generate_dockerfile_opencode() {
     cat > "$SANDY_HOME/Dockerfile.opencode.new" <<DOCKERFILE
 FROM ${BASE_IMAGE_NAME}
@@ -14517,7 +14614,7 @@ LABEL sandy.launch_staging=1
 # agent_wrapper in front of the agent. Without it the agent would start
 # unwrapped, so the launch refuses a wrapped agent on an image lacking it.
 LABEL sandy.agent_wrapper=1
-# Install all five agents. Used for any multi-agent combo.
+# Install all six agents (Mirror runs alone). Used for any multi-agent combo.
 # Claude Code
 RUN HOME=/home/sandy su -s /bin/bash sandy -c "curl -fsSL https://claude.ai/install.sh | bash" \\
  && cp -L /home/sandy/.local/bin/claude /usr/local/bin/claude \\
@@ -14552,6 +14649,53 @@ RUN set -eu; \\
     mkdir -p /opt/grok; \\
     grok --version | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' > /opt/grok/.version \\
       || { echo 'sandy: grok was installed but grok --version reports no version (see the error above)' >&2; exit 1; }
+# Antigravity CLI (agy): the release Google's manifest names for this build's
+# architecture (#611), checked against the manifest's sha512; any mismatch
+# fails the build. Google's installer is not used (it edits shell rc files).
+# Auto-update is off: sandy's update check rebuilds this image when the manifest
+# names a newer release.
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
+RUN set -eu; \\
+    _arch="\$(dpkg --print-architecture)"; \\
+    case "\$_arch" in \\
+        amd64) _plat=linux_amd64 ;; \\
+        arm64) _plat=linux_arm64 ;; \\
+        *) echo "sandy: Antigravity CLI has no Linux build for architecture \$_arch (amd64 and arm64 only)" >&2; exit 1 ;; \\
+    esac; \\
+    _t="\$(mktemp -d)"; \\
+    _m="${_SANDY_AGY_MANIFEST_BASE}/\$_plat.json"; \\
+    curl -fsSL --retry 3 -o "\$_t/manifest.json" "\$_m" \\
+      || { echo "sandy: could not read the Antigravity CLI release manifest \$_m" >&2; exit 1; }; \\
+    _ver="\$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "\$_t/manifest.json" | head -n 1)"; \\
+    _url="\$(sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "\$_t/manifest.json" | head -n 1)"; \\
+    _sha="\$(sed -n 's/.*"sha512"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "\$_t/manifest.json" | head -n 1)"; \\
+    printf '%s\\n' "\$_ver" | grep -Eqx '[0-9]+\\.[0-9]+\\.[0-9]+' \\
+      || { echo "sandy: the Antigravity CLI manifest \$_m names no valid version" >&2; exit 1; }; \\
+    printf '%s\\n' "\$_sha" | grep -Eqx '[0-9a-f]{128}' \\
+      || { echo "sandy: the Antigravity CLI manifest \$_m names no valid sha512" >&2; exit 1; }; \\
+    case "\$_url" in \\
+        ${_SANDY_AGY_DOWNLOAD_PREFIX}*.tar.gz) ;; \\
+        *) echo "sandy: the Antigravity CLI manifest \$_m names a download outside ${_SANDY_AGY_DOWNLOAD_PREFIX}; not fetching it" >&2; exit 1 ;; \\
+    esac; \\
+    _rest="\${_url#${_SANDY_AGY_DOWNLOAD_PREFIX}}"; \\
+    { printf '%s\\n' "\$_rest" | grep -Eqx '[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*' \\
+      && ! printf '%s\\n' "\$_rest" | grep -Eq '(^|/)\\.\\.?(/|\$)'; } \\
+      || { echo "sandy: the Antigravity CLI manifest \$_m names a download path that is not a plain path under ${_SANDY_AGY_DOWNLOAD_PREFIX} (dot segments, percent escapes, queries and other characters are refused); not fetching it" >&2; exit 1; }; \\
+    curl -fsSL --retry 3 -o "\$_t/agy.tar.gz" "\$_url" \\
+      || { echo "sandy: could not download Antigravity CLI \$_ver from \$_url" >&2; exit 1; }; \\
+    _got="\$(sha512sum "\$_t/agy.tar.gz" | cut -d' ' -f1)"; \\
+    [ "\$_got" = "\$_sha" ] \\
+      || { echo "sandy: the Antigravity CLI \$_ver download for \$_arch does not match the sha512 its manifest names (expected \$_sha, got \$_got); not installing it" >&2; exit 1; }; \\
+    tar -xzf "\$_t/agy.tar.gz" -C "\$_t" antigravity \\
+      || { echo "sandy: the Antigravity CLI \$_ver tarball holds no antigravity binary" >&2; exit 1; }; \\
+    install -m 0755 "\$_t/antigravity" /usr/local/bin/agy; \\
+    _iv="\$(agy --version | grep -m1 -oE '[0-9]+\\.[0-9]+\\.[0-9]+' || true)"; \\
+    [ "\$_iv" = "\$_ver" ] \\
+      || { echo "sandy: Antigravity CLI from \$_url reports version \${_iv:-none}, but its manifest names \$_ver; not installing it" >&2; exit 1; }; \\
+    rm -rf "\$_t"
+RUN mkdir -p /opt/antigravity \\
+ && { agy --version | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' > /opt/antigravity/.version \\
+      || { echo 'sandy: agy was installed but agy --version reports no version (see the error above)' >&2; exit 1; }; }
 # synthkit dependencies (WeasyPrint needs pango/cairo/gdk-pixbuf)
 RUN apt-get update && apt-get install -y --no-install-recommends \\
     libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev \\
@@ -17600,6 +17744,7 @@ ensure_agent_dockerfile() {
             opencode) generate_dockerfile_opencode; f="Dockerfile.opencode" ;;
             grok)     generate_dockerfile_grok;     f="Dockerfile.grok"     ;;
             mirror)   generate_dockerfile_mirror;   f="Dockerfile.mirror"   ;;
+            antigravity) generate_dockerfile_antigravity; f="Dockerfile.antigravity" ;;
             *)        generate_dockerfile;          f="Dockerfile"          ;;
         esac
     fi
@@ -18472,7 +18617,7 @@ fi
 # its sandbox and is not on this list: --rebuild never forced it.
 _sandy_clear_build_cache() {
     local _bf
-    rm -f "$SANDY_HOME/.base_build_hash" "$SANDY_HOME/.build_hash" "$SANDY_HOME/.build_hash_gemini" "$SANDY_HOME/.build_hash_codex" "$SANDY_HOME/.build_hash_opencode" "$SANDY_HOME/.build_hash_grok" "$SANDY_HOME/.build_hash_mirror" "$SANDY_HOME/.build_hash_full" "$SANDY_HOME/.build_hash_proxy" "$SANDY_HOME/.skills_build_hash"
+    rm -f "$SANDY_HOME/.base_build_hash" "$SANDY_HOME/.build_hash" "$SANDY_HOME/.build_hash_gemini" "$SANDY_HOME/.build_hash_codex" "$SANDY_HOME/.build_hash_opencode" "$SANDY_HOME/.build_hash_grok" "$SANDY_HOME/.build_hash_mirror" "$SANDY_HOME/.build_hash_antigravity" "$SANDY_HOME/.build_hash_full" "$SANDY_HOME/.build_hash_proxy" "$SANDY_HOME/.skills_build_hash"
     for _bf in "$SANDY_HOME"/.build_failed*; do
         _sandy_build_fail_remove "$_bf"
     done
@@ -20123,7 +20268,8 @@ _SANDY_AGENT_COUNT="${#_SANDY_AGENTS[@]}"
 for _a in "${_SANDY_AGENTS[@]}"; do
     case "$_a" in
         claude|gemini|codex|opencode|grok|mirror) ;;
-        *) echo "[sandy] ERROR: Invalid agent '$_a' in SANDY_AGENT='$SANDY_AGENT' (valid: claude, gemini, codex, opencode, grok, mirror, or comma-separated combo)" >&2; exit 1 ;;
+        antigravity) ;;
+        *) echo "[sandy] ERROR: Invalid agent '$_a' in SANDY_AGENT='$SANDY_AGENT' (valid: claude, gemini, codex, opencode, grok, mirror, antigravity, or comma-separated combo)" >&2; exit 1 ;;
     esac
 done
 # `read -ra` drops ONE trailing empty field, so `claude,` validated as
@@ -20173,11 +20319,20 @@ else
         opencode) IMAGE_NAME="sandy-opencode" ;;
         grok)     IMAGE_NAME="sandy-grok" ;;
         mirror)   IMAGE_NAME="sandy-mirror" ;;
+        antigravity) IMAGE_NAME="sandy-antigravity" ;;
     esac
 fi
 # Helper: check if a specific agent is in the resolved agent list
 # An empty name is never "in" the list, however SANDY_AGENT is spelled.
 _sandy_agent_has() { [ -n "$1" ] || return 1; case ",$SANDY_AGENT," in *,"$1",*) return 0 ;; esac; return 1; }
+# BEGIN antigravity incomplete (#611): only its image exists so far. The step
+# that makes the agent launchable removes this block.
+if _sandy_agent_has antigravity && [ "$SANDY_BUILD_ONLY" != true ]; then
+    echo "[sandy] ERROR: The antigravity agent is not complete in this sandy yet (#611; got SANDY_AGENT='$SANDY_AGENT'): sandy can build its image (sandy --agent antigravity --build-only) but does not launch it until its sandbox home, credentials and command are in place. Nothing was started." >&2
+    _sandy_daemon_fatal
+    exit 1
+fi
+# END antigravity incomplete
 # #428: a login session runs exactly the agent it logs in. `sandy --login`
 # passes --agent itself; this catches the internal variable set by hand.
 if [ -n "${SANDY_LOGIN_AGENT:-}" ] && [ "$SANDY_AGENT" != "$SANDY_LOGIN_AGENT" ]; then
@@ -20228,6 +20383,9 @@ else
         mirror)
             DOCKERFILE_PATH="$SANDY_HOME/Dockerfile.mirror"
             BUILD_HASH_FILE_NAME=".build_hash_mirror" ;;
+        antigravity)
+            DOCKERFILE_PATH="$SANDY_HOME/Dockerfile.antigravity"
+            BUILD_HASH_FILE_NAME=".build_hash_antigravity" ;;
         *)
             DOCKERFILE_PATH="$SANDY_HOME/Dockerfile"
             BUILD_HASH_FILE_NAME=".build_hash" ;;
@@ -22216,6 +22374,28 @@ _check_mirror_update() {
     fi
     return 1
 }
+# Ask Google release manifest, which is what the build installs from. The
+# host architecture picks the manifest; both platforms carry one version.
+_check_antigravity_update() {
+    local inst latest rc=0 plat
+    inst="$(docker run --rm --entrypoint cat "$IMAGE_NAME" /opt/antigravity/.version 2>/dev/null)" || rc=$?
+    _sandy_agent_version_empty "$rc" "$inst" /opt/antigravity/.version "Antigravity CLI" && return 0
+    case "$(uname -m 2>/dev/null || true)" in
+        x86_64|amd64)  plat=linux_amd64 ;;
+        arm64|aarch64) plat=linux_arm64 ;;
+        *) return 1 ;;
+    esac
+    latest="$(curl -fsSL --max-time 5 "$_SANDY_AGY_MANIFEST_BASE/$plat.json" 2>/dev/null \
+        | grep -m1 -oE '"version"[[:space:]]*:[[:space:]]*"[^"]*"' \
+        | sed -E 's/.*"([^"]*)"$/\1/' || true)"
+    [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    if [ -n "$inst" ] && _ver_lt "$inst" "$latest"; then
+        info "Antigravity CLI update available: $inst → $latest"
+        _SANDY_AGENT_BUILD_TARGET="${_SANDY_AGENT_BUILD_TARGET:+$_SANDY_AGENT_BUILD_TARGET,}antigravity@$latest"
+        return 0
+    fi
+    return 1
+}
 # --- Failed optional rebuild backoff (B8 G7) ---------------------------------
 # When an agent rebuild fails and an existing image is kept (#218 Layer 2,
 # below), the launch continues -- and, before this, every later launch on the
@@ -22228,7 +22408,7 @@ _check_mirror_update() {
 #   $SANDY_HOME/.build_failed[_<agent>|_full]
 #   one line: <epoch> <docker build exit> <image> <build hash> <target>
 # <target> is what the update checks found, every agent with a newer release
-# in check order (claude,gemini,codex,opencode,mirror), comma-joined
+# in check order (claude,gemini,codex,opencode,mirror,antigravity), comma-joined
 # (claude@2.1.0,codex@0.9.0), or "-" when no check found one (the build was
 # triggered by its inputs). A record whose image, build hash or target differ
 # from this launch's is ignored, so changed inputs, a different agent, or a
@@ -22335,6 +22515,7 @@ if [ "$_sandy_run_update_checks" = true ]; then
     _sandy_agent_has codex    && _check_codex_update    && NEEDS_BUILD=true
     _sandy_agent_has opencode && _check_opencode_update && NEEDS_BUILD=true
     _sandy_agent_has mirror   && _check_mirror_update   && NEEDS_BUILD=true
+    _sandy_agent_has antigravity && _check_antigravity_update && NEEDS_BUILD=true
 fi
 
 if [ "$NEEDS_BUILD" = true ]; then
