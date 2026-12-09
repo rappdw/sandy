@@ -38946,6 +38946,481 @@ unset -f _s277_sha _s277_mktar _s277_url _s277_manifest _s277_good _s277_run _s2
 _a6_done
 echo ""
 
+section "§278: antigravity has its own sandbox home, apart from Gemini CLI's: antigravity/gemini/ is mounted read-write at ~/.gemini and antigravity/config/ at ~/.config/antigravity, created on demand (an older sandbox included, nothing else in it changed) and never through a link or over a non-directory; gemini/ is neither created nor mounted unless gemini runs; a combo of gemini and antigravity is refused before anything is built or started (.fatal under --start, the client exits 6); the path contract lists both homes; --rsync names agy's credential files (#611)"
+# ============================================================
+_fx_a6
+# Every launch runs behind the A6 stubs: no Docker, tmux or network. The
+# antigravity launches that must reach docker run use a copy of sandy without
+# step 06's "not complete yet" block (that block is still in force, so no real
+# launch can get there); the refusal launches use the real sandy.
+_S278_T="$(cd "$(mktemp -d)" && pwd -P)"
+_S278_L="$_S278_T/sandy-launchable"
+sed '/^# BEGIN antigravity incomplete/,/^# END antigravity incomplete/d' "$SANDY_SCRIPT" > "$_S278_L"
+_S278_NEEDLE1='both keep their state in ~/.gemini'
+_S278_NEEDLE2='Run them in separate sessions'
+_S278_INC='not complete in this sandy yet'
+# _s278_launch CASE [VAR=value ...] [-- sandy-args ...]: _a6_launch on the copy.
+_s278_launch() {
+    local _s278_saved="$_A6_SCRIPT"
+    _A6_SCRIPT="$_S278_L"
+    _a6_launch "$@"
+    _A6_SCRIPT="$_s278_saved"
+}
+_s278_pairs() { awk 'p == "-v" { print } { p = $0 }' "$1"; }
+# The sources mounted at exactly container path $2 (an optional :ro/:rw dropped).
+_s278_dst_src() {
+    _s278_pairs "$1" | awk -v d="$2" '{ v = $0; sub(/:(ro|rw)$/, "", v); n = v; sub(/^.*:/, "", n); if (n == d) { s = v; sub(/:[^:]*$/, "", s); print s } }'
+}
+# One line per entry: path, type, inode; files add mode, size, SHA-256; links their target.
+_s278_manifest() {
+    local d="$1" p rel t ino mode sz sum
+    [ -d "$d" ] || { echo "no such directory: $d"; return 0; }
+    (cd "$d" && find . | LC_ALL=C sort) | while IFS= read -r rel; do
+        p="$d/$rel"
+        ino="$(ls -ldi "$p" | awk '{print $1}')"
+        if [ -L "$p" ]; then printf '%s l %s -> %s\n' "$rel" "$ino" "$(readlink "$p")"
+        elif [ -d "$p" ]; then printf '%s d %s\n' "$rel" "$ino"
+        else
+            mode="$(ls -ld "$p" | cut -c1-10)"
+            sz="$(wc -c < "$p" | tr -d ' ')"
+            sum="$({ shasum -a 256 "$p" 2>/dev/null || sha256sum "$p"; } | cut -d' ' -f1)"
+            printf '%s f %s %s %s %s\n' "$rel" "$ino" "$mode" "$sz" "$sum"
+        fi
+    done
+}
+# CASE [RC]: prints what is wrong, nothing when the launch was refused by the combo rule.
+_s278_refused() {
+    local c="$1" o="$_A6_DIR/$1/out"
+    [ "${_A6_RC:-}" = "${2:-1}" ] || echo "rc is ${_A6_RC:-none}, not ${2:-1}"
+    [ -s "$o" ] || echo "no output: the probe did not run"
+    grep -qF -- "$_S278_NEEDLE1" "$o" 2>/dev/null || echo "no '$_S278_NEEDLE1'"
+    grep -qF -- "$_S278_NEEDLE2" "$o" 2>/dev/null || echo "no '$_S278_NEEDLE2'"
+    ! grep -qF -- "$_S278_INC" "$o" 2>/dev/null || echo "the not-complete-yet refusal fired instead"
+    [ -z "$(_a6_agent_args "$c")" ] || echo "an agent container was run"
+    ! grep -q '^docker build\|^docker run' "$_A6_DIR/$c/events.log" 2>/dev/null || echo "docker build or run was recorded"
+    [ ! -e "$_A6_DIR/$c/sh/Dockerfile.full" ] || echo "Dockerfile.full was written"
+    [ ! -e "$_A6_DIR/$c/sh/Dockerfile.antigravity" ] || echo "Dockerfile.antigravity was written"
+    [ ! -e "$_A6_DIR/$c/sh/Dockerfile.gemini" ] || echo "Dockerfile.gemini was written"
+    [ ! -e "$(_a6_sandbox "$c")" ] || echo "a sandbox directory was made"
+    return 0
+}
+_s278_kill_tree() {
+    local k
+    for k in $(pgrep -P "$1" 2>/dev/null || true); do _s278_kill_tree "$k"; done
+    kill -9 "$1" 2>/dev/null || true
+}
+# _s278_bounded SECS CASE ...: _a6_launch bounded by a poll loop (no GNU timeout).
+_s278_bounded() {
+    local secs="$1" c="$2" p n=0
+    shift 2
+    rm -f "$_A6_DIR/$c.rc"
+    ( _a6_launch "$c" "$@"; printf '%s\n' "$_A6_RC" > "$_A6_DIR/$c.rc" ) &
+    p=$!
+    while kill -0 "$p" 2>/dev/null && [ ! -f "$_A6_DIR/$c.rc" ] && [ "$n" -lt $((secs * 10)) ]; do
+        sleep 0.1; n=$((n + 1))
+    done
+    if [ -f "$_A6_DIR/$c.rc" ]; then
+        wait "$p" 2>/dev/null || true
+        _A6_RC="$(cat "$_A6_DIR/$c.rc")"
+    else
+        _s278_kill_tree "$p"
+        pkill -9 -f -- "$_A6_DIR/$c/" 2>/dev/null || true
+        wait "$p" 2>/dev/null || true
+        _A6_RC="hung-${secs}s"
+    fi
+}
+# CASE [claude|claude,gemini]: a sandbox made by the real sandy (default: claude alone), so a
+# fixture below starts from a real one.
+_s278_seed() {
+    local c="$1" ag="${2:-claude}"
+    _a6_launch "$c" A6_NET=1 "SANDY_AGENT=$ag" ANTHROPIC_API_KEY=sk-fixture-a6 GEMINI_API_KEY=gm-fixture-a6 -- -p fixture
+    [ "$_A6_RC" = 0 ] || echo "seed launch of $c failed: rc $_A6_RC" >> "$_A6_DIR/$c.seedfail"
+}
+
+# --- (0) the launchable copy is the real sandy minus exactly step 06's block ---------
+_s278_copy_ok() {
+    local n d
+    grep -qF -- "The antigravity agent is not complete in this sandy yet" "$SANDY_SCRIPT" || { echo "real sandy lacks the needle"; return 0; }
+    [ "$(grep -c '^# BEGIN antigravity incomplete\|^# END antigravity incomplete' "$SANDY_SCRIPT")" = 2 ] || echo "real sandy lacks a marker"
+    ! grep -q 'antigravity incomplete\|not complete in this sandy yet' "$_S278_L" || echo "the copy still holds part of the block"
+    n="$(awk '/^# BEGIN antigravity incomplete/ {on=1} on {c++} /^# END antigravity incomplete/ {on=0} END {print c+0}' "$SANDY_SCRIPT")"
+    d="$(diff "$SANDY_SCRIPT" "$_S278_L" || true)"
+    ! printf '%s\n' "$d" | grep -q '^>' || echo "the copy adds lines"
+    [ "$(printf '%s\n' "$d" | grep -c '^<')" = "$n" ] && [ "$n" -gt 0 ] || echo "diff removes $(printf '%s\n' "$d" | grep -c '^<') lines, the block has $n"
+    bash -n "$_S278_L" || echo "the copy does not parse"
+}
+check "§278(0a) the launchable copy is the real sandy minus exactly step 06's block (mutation: a sed that matches nothing leaves the block in and every copy launch refuses)" \
+    test -z "$(_s278_copy_ok)"
+
+# --- launches, side by side ----------------------------------------------------
+_a6_bg a-alone _s278_launch a-alone A6_NET=1 -- --agent antigravity -p fixture
+_a6_bg a-claude _s278_launch a-claude A6_NET=1 ANTHROPIC_API_KEY=sk-fixture-a6 -- --agent antigravity,claude -p fixture
+_a6_bg a-codex _s278_launch a-codex A6_NET=1 OPENAI_API_KEY=sk-fixture-a6 -- --agent antigravity,codex -p fixture
+_a6_bg a-opencode _s278_launch a-opencode A6_NET=1 -- --agent antigravity,opencode -p fixture
+_a6_bg a-grok _s278_launch a-grok A6_NET=1 XAI_API_KEY=xai-fixture-a6 -- --agent antigravity,grok -p fixture
+_a6_bg a-four _s278_launch a-four A6_NET=1 ANTHROPIC_API_KEY=sk-fixture-a6 OPENAI_API_KEY=sk-fixture-a6 XAI_API_KEY=xai-fixture-a6 -- --agent antigravity,claude,codex,grok -p fixture
+_a6_bg g-alone _a6_launch g-alone SANDY_AGENT=gemini GEMINI_API_KEY=gm-fixture-a6 A6_NET=1 -- -p fixture
+_S278_AGY_H="/home/sandy/.gemini"; _S278_AGY_C="/home/sandy/.config/antigravity"
+
+# --- (1) the mounts of antigravity alone ----------------------------------------
+_a6_join a-alone
+_S278_ARGS="$(_a6_agent_args a-alone)"; _S278_SB="$(_a6_sandbox a-alone)"
+_s278_mounts_ok() {   # CASE: the two antigravity pairs, exact (so no :ro), once each, nothing under them
+    local args sb v
+    args="$(_a6_agent_args "$1")"; sb="$(_a6_sandbox "$1")"
+    [ -n "$args" ] || { echo "no agent run (rc ${_A6_RC:-none})"; return 0; }
+    _a6_pair "$args" -v "$sb/antigravity/gemini:$_S278_AGY_H" || echo "no exact -v $sb/antigravity/gemini:$_S278_AGY_H"
+    _a6_pair "$args" -v "$sb/antigravity/config:$_S278_AGY_C" || echo "no exact -v $sb/antigravity/config:$_S278_AGY_C"
+    [ "$(_s278_dst_src "$args" "$_S278_AGY_H" | wc -l | tr -d ' ')" = 1 ] || echo "not exactly one mount at ~/.gemini"
+    [ "$(_s278_dst_src "$args" "$_S278_AGY_C" | wc -l | tr -d ' ')" = 1 ] || echo "not exactly one mount at ~/.config/antigravity"
+    _s278_pairs "$args" | awk -v a="$_S278_AGY_H/" -v b="$_S278_AGY_C/" '{ n = $0; sub(/:(ro|rw)$/, "", n); sub(/^.*:/, "", n); if (index(n, a) == 1 || index(n, b) == 1) print "a mount under an antigravity home: " $0 }'
+}
+_s278_nogemini() {   # CASE: no -v source is or lies under $SB/gemini, and $SB/gemini is absent
+    local args sb v
+    args="$(_a6_agent_args "$1")"; sb="$(_a6_sandbox "$1")"
+    [ -n "$args" ] || { echo "no agent run"; return 0; }
+    _s278_pairs "$args" | while IFS= read -r v; do
+        case "$v" in "$sb/gemini"|"$sb/gemini/"*|"$sb/gemini:"*) echo "a mount from gemini/: $v" ;; esac
+    done
+    [ ! -e "$sb/gemini" ] || echo "$sb/gemini exists"
+}
+_s278_resolves_ok() {   # CASE: every source at or under the two destinations is a real directory outside gemini/
+    local args sb d s r
+    args="$(_a6_agent_args "$1")"; sb="$(_a6_sandbox "$1")"
+    [ -n "$args" ] || { echo "no agent run"; return 0; }
+    for d in "$_S278_AGY_H" "$_S278_AGY_C"; do
+        s="$(_s278_dst_src "$args" "$d")"
+        [ -n "$s" ] || { echo "nothing mounted at $d"; continue; }
+        r="$(cd -P "$s" 2>/dev/null && pwd)" || { echo "$s is not a directory"; continue; }
+        case "$r" in "$sb/gemini"|"$sb/gemini/"*) echo "$s resolves into gemini/: $r" ;; esac
+        case "$r" in "$sb/antigravity/"*) ;; *) echo "$s resolves outside antigravity/: $r" ;; esac
+    done
+}
+_s278_dirs_ok() {   # CASE
+    local sb; sb="$(_a6_sandbox "$1")"
+    local d
+    for d in antigravity antigravity/gemini antigravity/config; do
+        [ -d "$sb/$d" ] && [ ! -L "$sb/$d" ] || echo "$sb/$d is not a real directory"
+    done
+}
+check "§278(1a) antigravity alone: the argv mounts the sandbox's antigravity/gemini at ~/.gemini and antigravity/config at ~/.config/antigravity, exactly (no :ro), once each, with no mount under either (mutations: mount antigravity/ itself at ~/.gemini; drop the config mount; append :ro; rc ${_A6_RC:-none})" \
+    test -z "$(_s278_mounts_ok a-alone)"
+check "§278(1c) no source mounted at an antigravity home resolves into gemini/, no mount of the launch comes from gemini/, and gemini/ does not exist (mutation: also mount \$SANDBOX_DIR/gemini for antigravity; the control is (3-ctl))" \
+    bash -c '[ -z "$1" ] && [ -z "$2" ]' _ "$(_s278_resolves_ok a-alone)" "$(_s278_nogemini a-alone)"
+check "§278(1d) antigravity/, antigravity/gemini/ and antigravity/config/ were created as real directories (mutation: drop the creation block)" \
+    test -z "$(_s278_dirs_ok a-alone)"
+
+# --- (2) the real mount block: antigravity alone mounts its two homes and nothing else ----
+_S278_MNT="$(awk '/^    RUN_FLAGS\+=\(-v "\$SANDBOX_DIR\/claude:\/home\/sandy\/\.claude"\)$/{p=1} p&&/^# Feature entries \(#381/{exit} p' "$SANDY_SCRIPT")"
+_S278_MNT="if _sandy_agent_has claude; then
+$_S278_MNT"
+check "§278(2-pre) the agent-home mount block was extracted, parses and holds the antigravity mount (mutation: a moved anchor empties it and (2) goes vacuous)" \
+    bash -c 'printf "%s" "$1" | grep -q "SANDBOX_DIR/antigravity/gemini" && bash -n -c "$1"' _ "$_S278_MNT"
+_s278_block() {   # AGENT -> the /SB/* -v values of the real block with only that agent selected, sorted
+    env -i PATH="$PATH" HOME="$_S278_T/nohome" AG="$1" bash -c '
+        set -u
+        _sandy_agent_has() { [ "$1" = "$AG" ]; }
+        SANDBOX_DIR=/SB; CLAUDE_JSON=/SB.claude.json; CRED_TMPDIR=""; PROFILE_TMPDIR=""
+        OPENCODE_CRED_TMPDIR=""; RUN_FLAGS=()
+        eval "$1"
+        i=0
+        while [ "$i" -lt "${#RUN_FLAGS[@]}" ]; do
+            if [ "${RUN_FLAGS[$i]}" = "-v" ]; then
+                v="${RUN_FLAGS[$((i+1))]}"
+                case "$v" in /SB/*) printf "%s\n" "$v" ;; esac
+            fi
+            i=$((i+1))
+        done | sort' _ "$_S278_MNT" 2>/dev/null || true
+}
+_S278_BLK="$(_s278_block antigravity)"
+_S278_BLK_EXP='/SB/antigravity/config:/home/sandy/.config/antigravity
+/SB/antigravity/gemini:/home/sandy/.gemini'
+check "§278(2) the real mount block with antigravity alone selected mounts exactly the two antigravity homes from the sandbox (mutations: mount antigravity/ at ~/.gemini; drop the config mount; append :ro; got: $(printf '%s' "$_S278_BLK" | tr '\n' ' '))" \
+    test "$_S278_BLK" = "$_S278_BLK_EXP"
+check "§278(2b) the same block with only gemini selected still mounts /SB/gemini at ~/.gemini and nothing of antigravity's (the control for (2); got: $(_s278_block gemini | tr '\n' ' '))" \
+    test "$(_s278_block gemini)" = '/SB/gemini:/home/sandy/.gemini'
+
+# --- (3) gemini/ is neither created nor mounted unless gemini runs ------------------
+_S278_PARTNER_claude='claude:/home/sandy/.claude'
+_S278_PARTNER_codex='codex:/home/sandy/.codex'
+_S278_PARTNER_opencode='opencode/config:/home/sandy/.config/opencode'
+_S278_PARTNER_grok='grok:/home/sandy/.grok'
+_s278_combo_ok() {   # CASE PARTNER...
+    local c="$1" args sb p; shift
+    [ "${_A6_RC:-}" = 0 ] || echo "rc is ${_A6_RC:-none}: $(tail -c 300 "$_A6_DIR/$c/out" | tr '\n' ' ')"
+    args="$(_a6_agent_args "$c")"; sb="$(_a6_sandbox "$c")"
+    [ -n "$args" ] || { echo "no agent run"; return 0; }
+    for p in "$@"; do
+        eval "p=\"\$_S278_PARTNER_$p\""
+        _a6_pair "$args" -v "$sb/$p" || echo "the partner mount $sb/$p is missing: the launch did not reach mount assembly"
+    done
+    _a6_pair "$args" -v "$sb/antigravity/gemini:$_S278_AGY_H" || echo "no antigravity/gemini mount"
+    _a6_pair "$args" -v "$sb/antigravity/config:$_S278_AGY_C" || echo "no antigravity/config mount"
+    _s278_nogemini "$c"
+}
+for _s278_c in claude:a-claude codex:a-codex opencode:a-opencode grok:a-grok; do
+    _a6_join "${_s278_c#*:}"
+    check "§278(3) antigravity beside ${_s278_c%%:*}: both homes are mounted and gemini/ is neither created nor mounted; the partner's own home is the control that the launch reached mount assembly (mutation: also mount gemini/ for antigravity; rc ${_A6_RC:-none})" \
+        test -z "$(_s278_combo_ok "${_s278_c#*:}" "${_s278_c%%:*}")"
+done
+_a6_join a-four
+check "§278(3) antigravity with claude, codex and grok: all four homes mounted, gemini/ neither created nor mounted (rc ${_A6_RC:-none})" \
+    test -z "$(_s278_combo_ok a-four claude codex grok)"
+_a6_join g-alone
+_s278_gctl() {
+    local args sb; args="$(_a6_agent_args g-alone)"; sb="$(_a6_sandbox g-alone)"
+    [ "${_A6_RC:-}" = 0 ] || echo "rc is ${_A6_RC:-none}"
+    [ -n "$args" ] || { echo "no agent run"; return 0; }
+    _a6_pair "$args" -v "$sb/gemini:$_S278_AGY_H" || echo "gemini alone does not mount gemini/ at ~/.gemini"
+    [ ! -e "$sb/antigravity" ] || echo "antigravity/ exists in a gemini-only sandbox"
+}
+check "§278(3-ctl) the real sandy with gemini alone mounts \$SB/gemini at ~/.gemini and makes no antigravity/: the control that the absence checks above can see a gemini mount (rc ${_A6_RC:-none})" \
+    test -z "$(_s278_gctl)"
+unset _s278_c
+
+# --- (4) the combo refusal -------------------------------------------------------------
+mkdir -p "$_A6_DIR/d-cfg/sh"; printf 'SANDY_AGENT=gemini,antigravity\n' > "$_A6_DIR/d-cfg/sh/config"
+_a6_bg d-ga _a6_launch d-ga -- --agent gemini,antigravity -p fixture
+_a6_bg d-ag _a6_launch d-ag SANDY_AGENT=antigravity,gemini -- -p fixture
+_a6_bg d-three _a6_launch d-three SANDY_AGENT=claude,gemini,antigravity ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+_a6_bg d-four _a6_launch d-four ANTHROPIC_API_KEY=sk-fixture-a6 OPENAI_API_KEY=sk-fixture-a6 XAI_API_KEY=xai-fixture-a6 GEMINI_API_KEY=gm-fixture-a6 -- --agent antigravity,codex,gemini,grok -p fixture
+_a6_bg d-cfg _a6_launch d-cfg -- -p fixture
+_a6_bg d-int _a6_launch d-int -- --agent gemini,antigravity
+_a6_bg d-build _a6_launch d-build A6_NET=1 -- --agent gemini,antigravity --build-only
+_a6_bg d-sup _a6_launch d-sup SANDY_AGENT=gemini,antigravity SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_A6_DIR/d-sup/d.log" A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/d-sup/ws"
+_a6_bg n-gc _a6_launch n-gc SANDY_AGENT=gemini,claude GEMINI_API_KEY=gm-fixture-a6 ANTHROPIC_API_KEY=sk-fixture-a6 A6_NET=1 -- -p fixture
+_a6_bg n-ca _a6_launch n-ca SANDY_AGENT=claude,antigravity ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+for _s278_c in "d-ga:4a: gemini,antigravity via --agent" "d-ag:4b: antigravity,gemini (reversed) via the environment" "d-three:4c: claude,gemini,antigravity" \
+               "d-four:4d: antigravity,codex,gemini,grok" "d-cfg:4e: the host config holding gemini,antigravity" "d-int:4f: an interactive launch" "d-build:4g: --build-only"; do
+    _a6_join "${_s278_c%%:*}"
+    check "§278($(printf '%s' "${_s278_c#*:}" | cut -d: -f1)) ${_s278_c#*: } is refused with exit 1, naming that both keep their state in ~/.gemini and to run them in separate sessions, before any Dockerfile, build, run or sandbox; the not-complete-yet refusal does not fire first (mutations: delete the refusal block; refuse only the literal list; exempt --build-only; move it below step 06's block or after ensure_agent_dockerfile; rc ${_A6_RC:-none})" \
+        test -z "$(_s278_refused "${_s278_c%%:*}")"
+done
+unset _s278_c
+_a6_join d-sup
+check "§278(5a) a --start supervisor refuses the combo, writes the .fatal marker and starts nothing (mutation: drop _sandy_daemon_fatal from the refusal; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && [ -e "$2/d.log.fatal" ]' _ "$(_s278_refused d-sup)" "$_A6_DIR/d-sup"
+_s278_bounded 60 d-cli SANDY_AGENT=gemini,antigravity -- --start --workspace "$_A6_DIR/d-cli/ws"
+check "§278(5b) the real --start client exits 6 on the combo refusal, with no agent run (mutation: drop _sandy_daemon_fatal -> hung-60s; rc ${_A6_RC:-none})" \
+    test -z "$(_s278_refused d-cli 6)"
+
+# --- (6) the refusal does not over-reach --------------------------------------------------
+_a6_join n-gc
+_s278_gc_ok() {
+    [ "${_A6_RC:-}" = 0 ] || echo "rc is ${_A6_RC:-none}"
+    [ -n "$(_a6_agent_args n-gc)" ] || echo "no agent run"
+    ! grep -qF -- "$_S278_NEEDLE1" "$_A6_DIR/n-gc/out" || echo "the combo refusal fired for gemini,claude"
+}
+check "§278(6a) gemini,claude is not refused: it runs (the control for (4); rc ${_A6_RC:-none})" test -z "$(_s278_gc_ok)"
+_a6_join n-ca
+_s278_ca_ok() {
+    [ "${_A6_RC:-}" = 1 ] || echo "rc is ${_A6_RC:-none}, not 1"
+    grep -qF -- "$_S278_INC" "$_A6_DIR/n-ca/out" || echo "no not-complete-yet refusal"
+    ! grep -qF -- "$_S278_NEEDLE1" "$_A6_DIR/n-ca/out" || echo "the combo refusal fired for claude,antigravity"
+}
+check "§278(6b) claude,antigravity still gets step 06's not-complete-yet refusal, not the combo one (rc ${_A6_RC:-none})" test -z "$(_s278_ca_ok)"
+
+# --- (7) a sandbox made before this step ----------------------------------------------------
+_s278_old() {   # CASE AGENT-ENV...: seed with the real sandy (claude,gemini), age it, relaunch through the copy
+    local c="$1" sb; shift
+    _s278_seed "$c" claude,gemini
+    sb="$(_a6_sandbox "$c")"
+    printf '2.0.0\n' > "$sb/.sandy_created_version"
+    mkdir -p "$sb/gemini/antigravity-cli"
+    printf '{}' > "$sb/gemini/oauth_creds.json"; chmod 600 "$sb/gemini/oauth_creds.json"
+    printf 'agy state left by a hand run\n' > "$sb/gemini/antigravity-cli/state"
+    { _s278_manifest "$sb/claude"; _s278_manifest "$sb/gemini"; } > "$_A6_DIR/$c.before"
+    (cd "$sb" && ls -A) > "$_A6_DIR/$c.top-before"
+    _s278_launch "$c" A6_NET=1 "$@"
+    { _s278_manifest "$sb/claude"; _s278_manifest "$sb/gemini"; } > "$_A6_DIR/$c.after"
+    (cd "$sb" && ls -A) > "$_A6_DIR/$c.top-after"
+}
+_a6_bg o-agy _s278_old o-agy -- --agent antigravity -p fixture
+_a6_bg o-ctl _s278_old o-ctl SANDY_AGENT=grok XAI_API_KEY=xai-fixture-a6 -- -p fixture
+_a6_join o-agy
+_s278_o_ok() {
+    local sb; sb="$(_a6_sandbox o-agy)"
+    [ ! -e "$_A6_DIR/o-agy.seedfail" ] || echo "seed failed: $(cat "$_A6_DIR/o-agy.seedfail")"
+    [ "${_A6_RC:-}" = 0 ] || echo "rc is ${_A6_RC:-none}: $(tail -c 300 "$_A6_DIR/o-agy/out" | tr '\n' ' ')"
+    grep -qF 'Reusing sandbox' "$_A6_DIR/o-agy/out" || echo "no 'Reusing sandbox'"
+    ! grep -qF 'Creating new sandbox' "$_A6_DIR/o-agy/out" || echo "'Creating new sandbox' printed"
+    ! grep -q 'Sandbox version\|below' "$_A6_DIR/o-agy/out" || echo "a compatibility warning was printed"
+    [ "$(cat "$sb/.sandy_created_version" 2>/dev/null)" = 2.0.0 ] || echo ".sandy_created_version changed"
+}
+check "§278(7a) a sandbox aged to 2.0.0 launches with antigravity: reused, no compatibility warning, .sandy_created_version untouched (mutation: a migration block that rewrites it)" \
+    test -z "$(_s278_o_ok)"
+_s278_o_dirs() {
+    local sb; sb="$(_a6_sandbox o-agy)"
+    _s278_dirs_ok o-agy
+    [ -z "$(ls -A "$sb/antigravity/gemini" 2>/dev/null)" ] || echo "antigravity/gemini is not empty"
+    [ -z "$(ls -A "$sb/antigravity/config" 2>/dev/null)" ] || echo "antigravity/config is not empty"
+    [ -s "$_A6_DIR/o-agy.before" ] || echo "no before-manifest: the probe did not run"
+}
+check "§278(7b) the first antigravity launch of that sandbox created antigravity/, antigravity/gemini/ and antigravity/config/, the last two empty (mutation: drop the creation block)" \
+    test -z "$(_s278_o_dirs)"
+check "§278(7c) claude/ and gemini/ of that sandbox are byte-identical after the antigravity launch: same inodes, modes, sizes and SHA-256, including the agy state a hand run left in gemini/ (mutation: mkdir -p \$SANDBOX_DIR/gemini or seed it for antigravity)" \
+    bash -c '[ -s "$1" ] && grep -q "antigravity-cli/state" "$1" && cmp -s "$1" "$2"' _ "$_A6_DIR/o-agy.before" "$_A6_DIR/o-agy.after"
+_a6_join o-ctl
+_s278_top() { grep -vx "$2" "$1" | LC_ALL=C sort; }
+check "§278(7d) apart from antigravity/, the sandbox's top-level names after the antigravity launch equal those after a grok launch of the same fixture minus grok/ (the control for (7c): whatever else changed is what any agent's launch changes; control rc ${_A6_RC:-none})" \
+    bash -c '[ -s "$1" ] && [ -s "$2" ] && [ "$3" = "$4" ] && [ "$5" = "$6" ]' _ "$_A6_DIR/o-agy.top-after" "$_A6_DIR/o-ctl.top-after" \
+        "$(_s278_top "$_A6_DIR/o-agy.top-after" antigravity)" "$(_s278_top "$_A6_DIR/o-ctl.top-after" grok)" \
+        "$(cmp -s "$_A6_DIR/o-ctl.before" "$_A6_DIR/o-ctl.after" && echo same)" same
+_S278_CLS="$(sed -n '/^_ver_lt() {/,/^}/p; /^_sandbox_compat_classify() {/,/^}/p' "$SANDY_SCRIPT")"
+_S278_MIN="$(grep -m1 '^SANDY_SANDBOX_MIN_COMPAT=' "$SANDY_SCRIPT")"
+_S278_CLS_OUT="$(env -i PATH="$PATH" MIN="$_S278_MIN" CLS="$_S278_CLS" bash -c 'eval "$MIN"; eval "$CLS"; _sandbox_compat_classify 2.0.0' 2>&1 || true)"
+check "§278(7e) SANDY_SANDBOX_MIN_COMPAT is still \"2.0.0\" and the real classifier calls a 2.0.0 sandbox ok (got: $_S278_MIN / $_S278_CLS_OUT)" \
+    bash -c '[ "$1" = "SANDY_SANDBOX_MIN_COMPAT=\"2.0.0\"" ] && [ "$2" = ok ]' _ "$_S278_MIN" "$_S278_CLS_OUT"
+
+# --- (8) staging, links and non-directories -------------------------------------------------
+# (8a) what agy writes persists and is never replaced by a relaunch.
+_S278_AH="$_S278_SB/antigravity/gemini"; _S278_AC="$_S278_SB/antigravity/config"
+mkdir -p "$_S278_AH/antigravity-cli" "$_S278_AH/config"
+printf 'token-fixture\n' > "$_S278_AH/antigravity-cli/antigravity-oauth-token"; chmod 600 "$_S278_AH/antigravity-cli/antigravity-oauth-token"
+printf '{"x":1}\n' > "$_S278_AH/config/config.json"
+printf 'scope-fixture\n' > "$_S278_AC/credential-user-scope"; chmod 600 "$_S278_AC/credential-user-scope"
+_s278_manifest "$_S278_SB/antigravity" > "$_S278_T/persist.before"
+_s278_launch a-alone A6_NET=1 -- --agent antigravity -p fixture
+_s278_manifest "$_S278_SB/antigravity" > "$_S278_T/persist.after"
+check "§278(8a) a relaunch finds what agy wrote under both homes exactly as it was: same inodes, modes and bytes, so sandy replaced nothing (mutation: a host seed that rewrites a file there; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && grep -q "antigravity-oauth-token f" "$2" && grep -q "credential-user-scope f" "$2" && cmp -s "$2" "$3"' _ "$_A6_RC" "$_S278_T/persist.before" "$_S278_T/persist.after"
+# (8b) links planted inside the homes are not followed.
+mkdir -p "$_S278_T/out1" "$_S278_T/out2"
+ln -s "$_S278_T/out1/target" "$_S278_AH/antigravity-cli/settings.json"
+ln -s "$_S278_T/out2" "$_S278_AC/cache"
+_s278_launch a-alone A6_NET=1 -- --agent antigravity -p fixture
+check "§278(8b) links the agent planted inside the homes (a file link in gemini/antigravity-cli, a directory link in config/) are not followed: both targets stay empty and both links are unchanged (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -z "$(ls -A "$2/out1")" ] && [ -z "$(ls -A "$2/out2")" ] && [ "$(readlink "$3/antigravity-cli/settings.json")" = "$2/out1/target" ] && [ "$(readlink "$4/cache")" = "$2/out2" ]' _ "$_A6_RC" "$_S278_T" "$_S278_AH" "$_S278_AC"
+# (8c)-(8f) a link or a non-directory where a home goes is refused. Each fixture is a sandbox the real
+# sandy made, so only the planted path differs from a normal one.
+_s278_plant() {   # CASE KIND
+    local c="$1" sb
+    _s278_seed "$c" claude,gemini
+    sb="$(_a6_sandbox "$c")"
+    case "$2" in
+        root) mkdir -p "$_S278_T/elsewhere"; ln -s "$_S278_T/elsewhere" "$sb/antigravity" ;;
+        gem)  mkdir -p "$sb/antigravity"; ln -s "$sb/gemini" "$sb/antigravity/gemini" ;;
+        file) mkdir -p "$sb/antigravity/gemini"; printf 'x' > "$sb/antigravity/config" ;;
+    esac
+}
+_s278_plant_run() {   # CASE KIND [launch ARGS...]
+    local c="$1" k="$2"; shift 2
+    _s278_plant "$c" "$k"
+    { _s278_manifest "$(_a6_sandbox "$c")/gemini"; } > "$_A6_DIR/$c.gem-before"
+    _s278_launch "$c" "$@"
+}
+_a6_bg l-root _s278_plant_run l-root root A6_NET=1 -- --agent antigravity -p fixture
+_a6_bg l-gem _s278_plant_run l-gem gem A6_NET=1 -- --agent antigravity -p fixture
+_a6_bg l-file _s278_plant_run l-file file A6_NET=1 -- --agent antigravity -p fixture
+_a6_bg l-sup _s278_plant_run l-sup root SANDY_AGENT=antigravity SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_A6_DIR/l-sup/d.log" A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/l-sup/ws"
+_s278_link_refused() {   # CASE NEEDLE...: rc 1, a message naming the path and each needle, no agent run
+    local c="$1" o="$_A6_DIR/$1/out" n; shift
+    [ -e "$_A6_DIR/$c.seedfail" ] && echo "seed failed: $(cat "$_A6_DIR/$c.seedfail")"
+    [ "${_A6_RC:-}" = 1 ] || echo "rc is ${_A6_RC:-none}, not 1: $(tail -c 300 "$o" | tr '\n' ' ')"
+    for n in "$@"; do grep -qF -- "$n" "$o" 2>/dev/null || echo "no '$n' in the message"; done
+    [ -z "$(_a6_agent_args "$c")" ] || echo "an agent container was run"
+    grep -qF 'Nothing was started.' "$o" 2>/dev/null || echo "no 'Nothing was started.'"
+}
+_a6_join l-root
+_S278_RSB="$(_a6_sandbox l-root)"
+check "§278(8c) a link at antigravity/ is refused, naming it as a symbolic link: nothing is created through it, nothing is removed, and the link is unchanged (mutation: mkdir -p the homes; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && [ -z "$(ls -A "$2")" ] && [ "$(readlink "$3/antigravity")" = "$2" ]' _ \
+        "$(_s278_link_refused l-root "$_S278_RSB/antigravity" 'is a symbolic link')" "$_S278_T/elsewhere" "$_S278_RSB"
+_a6_join l-gem
+_S278_GSB="$(_a6_sandbox l-gem)"
+_s278_manifest "$_S278_GSB/gemini" > "$_A6_DIR/l-gem.gem-after"
+check "§278(8d) antigravity/gemini linked to the sandbox's gemini/ is refused naming antigravity/gemini, and gemini/ is byte-identical afterwards: no antigravity path can resolve into gemini/ (mutation: mkdir -p; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && [ -s "$2" ] && cmp -s "$2" "$3"' _ "$(_s278_link_refused l-gem "$_S278_GSB/antigravity/gemini" 'is a symbolic link')" \
+        "$_A6_DIR/l-gem.gem-before" "$_A6_DIR/l-gem.gem-after"
+_a6_join l-file
+_S278_FSB="$(_a6_sandbox l-file)"
+check "§278(8e) a regular file at antigravity/config is refused with 'is not a directory' and is left as it was (mutation: a helper that refuses only links; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && [ "$(cat "$2")" = x ] && [ -f "$2" ] && [ ! -L "$2" ]' _ "$(_s278_link_refused l-file "$_S278_FSB/antigravity/config" 'is not a directory')" "$_S278_FSB/antigravity/config"
+_a6_join l-sup
+check "§278(8f) under a --start supervisor the same refusal exits 1 and writes the .fatal marker (mutation: drop _sandy_daemon_fatal from the creation block's failure path; rc ${_A6_RC:-none})" \
+    bash -c '[ -z "$1" ] && [ -e "$2/d.log.fatal" ]' _ "$(_s278_link_refused l-sup 'is a symbolic link')" "$_A6_DIR/l-sup"
+
+# --- (9) --rsync names agy's credential files --------------------------------------------------
+_S278_RSY="$(sed -n '/^_SANDY_RSY_CRED_DIRS=/p; /^_SANDY_RSY_CRED_NAMES=/p; /^_sandy_sq() {/p; /^_sandy_rsy_cred_find() {/,/^}/p; /^_sandy_rsy_cred_find_sh() {/,/^}/p' "$SANDY_SCRIPT")"
+_S278_RS="$_S278_T/rs/sb"
+mkdir -p "$_S278_RS/antigravity/gemini/antigravity-cli" "$_S278_RS/antigravity/config" "$_S278_RS/codex"
+printf t > "$_S278_RS/antigravity/gemini/antigravity-cli/antigravity-oauth-token"
+printf s > "$_S278_RS/antigravity/gemini/antigravity-cli/settings.json"
+printf c > "$_S278_RS/antigravity/config/credential-user-scope"
+printf p > "$_S278_RS/antigravity/config/plugin-secrets.json"
+printf a > "$_S278_RS/codex/auth.json"
+_S278_RS_WANT="antigravity/config/credential-user-scope
+antigravity/config/plugin-secrets.json
+antigravity/gemini/antigravity-cli/antigravity-oauth-token
+codex/auth.json"
+_s278_rsy() {   # local | remote
+    env -i PATH="$PATH" RSY="$_S278_RSY" SB="$_S278_RS" MODE="$1" bash -c '
+        eval "$RSY"
+        if [ "$MODE" = local ]; then _sandy_rsy_cred_find "$SB"; else sh -c "$(_sandy_rsy_cred_find_sh "$SB")"; fi; true' 2>&1 \
+        | sed "s#^$_S278_RS/##" | LC_ALL=C sort
+}
+check "§278(9a) the --rsync credential finder lists agy's token, credential-user-scope and plugin-secrets.json (not its settings.json) and the codex control (mutations: drop antigravity from the directory list; drop '*secret*'; got: $(_s278_rsy local | tr '\n' ' '))" \
+    test "$(_s278_rsy local)" = "$_S278_RS_WANT"
+check "§278(9b) the remote form of the finder (the --rsync-from side) lists the same files (got: $(_s278_rsy remote | tr '\n' ' '))" \
+    test "$(_s278_rsy remote)" = "$_S278_RS_WANT"
+check "§278(9c) both 'none matched by name' lines of --rsync and --rsync-from name antigravity/ (mutation: drop it from one)" \
+    bash -c '[ "$(grep -c "none matched by name (.*antigravity/ are copied as they are)" "$1")" = 2 ]' _ "$SANDY_SCRIPT"
+
+# --- (10) the path contract -----------------------------------------------------------------------
+_S278_SPEC="$(awk '/^### Host-side path contract/{p=1;next} p&&/^##/{exit} p' "${SANDY_SCRIPT%/sandy}/SPECIFICATION.md" 2>/dev/null || true)"
+_s278_row() { printf '%s\n' "$_S278_SPEC" | grep -F "\`$1\`" | grep -qF "\`$2\`"; }
+_s278_contract_ok() {
+    _s278_row antigravity/gemini/ '~/.gemini/' || echo "no antigravity/gemini/ row"
+    _s278_row antigravity/config/ '~/.config/antigravity/' || echo "no antigravity/config/ row"
+    _s278_row gemini/ '~/.gemini/' || echo "the gemini/ row is gone"
+    [ -n "$_S278_SPEC" ] || echo "the contract section was not found"
+}
+check "§278(10a) SPEC's host-side path contract maps antigravity/gemini/ to ~/.gemini/ and antigravity/config/ to ~/.config/antigravity/, and still maps gemini/ to ~/.gemini/ (additive; mutation: delete a row)" \
+    test -z "$(_s278_contract_ok)"
+
+# --- (11) the helper itself -----------------------------------------------------------------------------
+_S278_MK="$(sed -n '/^_sandy_sandbox_mkdirs() {/,/^}/p' "$SANDY_SCRIPT")"
+_s278_mkd() {   # DIR REL... -> "rc|stderr" of the real helper under env -i
+    env -i PATH="$PATH" MK="$_S278_MK" SANDBOX_DIR="$1" bash -c 'eval "$MK"; rc=0; _sandy_sandbox_mkdirs "$@" || rc=$?; echo "rc=$rc"' _ "${@:2}" 2>&1
+}
+_S278_M="$_S278_T/mk"; mkdir -p "$_S278_M/a"
+_S278_MK1="$(_s278_mkd "$_S278_M/a" antigravity antigravity/gemini antigravity/config)"
+_s278_mk_a_ok() {
+    [ "$_S278_MK1" = "rc=0" ] || echo "rc/message: $_S278_MK1"
+    local d; for d in antigravity antigravity/gemini antigravity/config; do [ -d "$_S278_M/a/$d" ] && [ ! -L "$_S278_M/a/$d" ] || echo "$d missing"; done
+}
+check "§278(11a) _sandy_sandbox_mkdirs makes the three directories from nothing and returns 0 (the control for (11c)-(11d); got: $_S278_MK1)" test -z "$(_s278_mk_a_ok)"
+_S278_I1="$(ls -di "$_S278_M/a/antigravity" "$_S278_M/a/antigravity/gemini" "$_S278_M/a/antigravity/config" | awk '{print $1}' | tr '\n' ' ')"
+_S278_MK2="$(_s278_mkd "$_S278_M/a" antigravity antigravity/gemini antigravity/config)"
+_S278_I2="$(ls -di "$_S278_M/a/antigravity" "$_S278_M/a/antigravity/gemini" "$_S278_M/a/antigravity/config" | awk '{print $1}' | tr '\n' ' ')"
+check "§278(11b) run again it returns 0 and leaves the directories (same inodes) alone (got: $_S278_MK2)" \
+    bash -c '[ "$1" = rc=0 ] && [ -n "$2" ] && [ "$2" = "$3" ]' _ "$_S278_MK2" "$_S278_I1" "$_S278_I2"
+mkdir -p "$_S278_M/b" "$_S278_M/gone"
+ln -s "$_S278_M/gone/target" "$_S278_M/b/antigravity"
+_S278_MK3="$(_s278_mkd "$_S278_M/b" antigravity antigravity/gemini antigravity/config)"
+check "§278(11c) a dangling link at antigravity returns 1, names the link, and creates nothing at its target or below it, with one ERROR line though three paths run through the link (mutation: use mkdir -p; got: $_S278_MK3)" \
+    bash -c 'case "$1" in *"$2/b/antigravity is a symbolic link"*"rc=1") ;; *) exit 1 ;; esac; [ ! -e "$2/gone/target" ] && [ -L "$2/b/antigravity" ] && [ "$(printf "%s\n" "$1" | grep -c "ERROR:")" = 1 ]' _ "$_S278_MK3" "$_S278_M"
+mkdir -p "$_S278_M/c/antigravity/gemini"; mkfifo "$_S278_M/c/antigravity/config"
+_S278_MK4="$(_s278_mkd "$_S278_M/c" antigravity antigravity/gemini antigravity/config)"
+check "§278(11d) a FIFO at antigravity/config returns 1 with 'is not a directory', says nothing about links, and does not block (mutation: a helper that refuses only links; got: $_S278_MK4)" \
+    bash -c 'case "$1" in *"through a link"*) exit 1 ;; *"antigravity/config is not a directory"*"rc=1") exit 0 ;; esac; exit 1' _ "$_S278_MK4"
+
+# --- (12) docs and generated files --------------------------------------------------------------------------
+check "§278(12a) the SANDY_AGENT row of docs/guide/configuration.md says antigravity is never in a combo with gemini because both keep state in ~/.gemini" \
+    bash -c 'grep "^| \`SANDY_AGENT\` |" "$1/docs/guide/configuration.md" | grep -F "never in a combo with \`gemini\`" | grep -qF "~/.gemini"' _ "${SANDY_SCRIPT%/sandy}"
+check "§278(12b) the generated files are current: regen-config-docs, regen-template and regen-doctor --check all pass" \
+    bash -c 'd="$(dirname "$1")/test"; "$d/regen-config-docs.sh" --check && "$d/regen-template.sh" --check && "$d/regen-doctor.sh" --check' _ "$SANDY_SCRIPT"
+
+rm -rf "$_S278_T"
+unset _S278_T _S278_L _S278_NEEDLE1 _S278_NEEDLE2 _S278_INC _S278_AGY_H _S278_AGY_C _S278_ARGS _S278_SB _S278_MNT _S278_BLK _S278_BLK_EXP \
+    _S278_PARTNER_claude _S278_PARTNER_codex _S278_PARTNER_opencode _S278_PARTNER_grok _S278_CLS _S278_MIN _S278_CLS_OUT _S278_AH _S278_AC \
+    _S278_RSB _S278_GSB _S278_FSB _S278_RSY _S278_RS _S278_RS_WANT _S278_SPEC _S278_MK _S278_M _S278_MK1 _S278_MK2 _S278_MK3 _S278_MK4 _S278_I1 _S278_I2 _s278_c
+unset -f _s278_launch _s278_pairs _s278_dst_src _s278_manifest _s278_refused _s278_kill_tree _s278_bounded _s278_seed _s278_copy_ok _s278_mounts_ok \
+    _s278_nogemini _s278_resolves_ok _s278_dirs_ok _s278_block _s278_combo_ok _s278_gctl _s278_gc_ok _s278_ca_ok _s278_old _s278_o_ok _s278_o_dirs _s278_top \
+    _s278_plant _s278_plant_run _s278_link_refused _s278_rsy _s278_row _s278_contract_ok _s278_mkd _s278_mk_a_ok
+_a6_done
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary
