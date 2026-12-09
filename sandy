@@ -6001,7 +6001,7 @@ REFLECTION_API_KEY|secret|||2.9.0|experimental|Reflection AI API key for the Mir
 XAI_API_KEY|secret|||1.5.0|stable|xAI API key for Grok Build (docs.x.ai). Enables fully-headless auth (resolution: model.api_key > env_key > session token > XAI_API_KEY); alternative is an interactive 'grok login' OAuth session inside the container.
 GOOGLE_API_KEY|secret|||0.9.0|stable|Google API key for Vertex AI / ADC.
 CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS|bool|||0.1.0|experimental|Enable Claude Code experimental agent-teams feature.
-SANDY_AGENT|agent_combo|claude||0.9.0|stable|Agent(s) to launch. Comma-separated (e.g. 'claude,codex'); a single trailing comma is accepted and dropped (2.9.1), so the launch, the container and the session marker see 'claude' for 'claude,'. 'all' = 'claude,gemini,codex,opencode'. Ordered tier (2.9.0): from a workspace .sandy/config a value is passive-safe only when every agent it names is already in the set the environment or host config resolved (default claude; 'all' expanded on both sides), so narrowing and reordering are free while adding or replacing an agent is approval-gated, because each agent brings its own host credentials into the container. Not consulted when --agent is given (the --start approval pass gets --agent too). The approval is one hash of the exact gated set, so in a workspace that also sets another gated key, alternating launches with and without --agent re-prompt each time the set flips; that is a prompt, never a silent widening.
+SANDY_AGENT|agent_combo|claude||0.9.0|stable|Agent(s) to launch. Comma-separated (e.g. 'claude,codex'); a single trailing comma is accepted and dropped (2.9.1), so the launch, the container and the session marker see 'claude' for 'claude,'. 'all' = 'claude,gemini,codex,opencode', DEPRECATED in 2.13.0, removal in 3.0.0 (README ## Deprecated): a launch that uses it warns; name the agents instead. Agents added later never join it. Ordered tier (2.9.0): from a workspace .sandy/config a value is passive-safe only when every agent it names is already in the set the environment or host config resolved (default claude; 'all' expanded on both sides), so narrowing and reordering are free while adding or replacing an agent is approval-gated, because each agent brings its own host credentials into the container. Not consulted when --agent is given (the --start approval pass gets --agent too). The approval is one hash of the exact gated set, so in a workspace that also sets another gated key, alternating launches with and without --agent re-prompt each time the set flips; that is a prompt, never a silent widening.
 SANDY_MODEL|string|claude-opus-5|^[a-zA-Z0-9._-]+$|0.1.0|stable|Model ID for the Claude agent.
 SANDY_TEAMMATE_MODE|string|||1.7.0|stable|Value passed to 'claude --teammate-mode' (claude only). Empty by default, so sandy does NOT pass the flag and Claude Code uses its own default. Set e.g. 'tmux' to opt in; 'off' or 'none' are also treated as omit. Passive-safe (teammate mode does not affect isolation). Sandy does not seed teammateMode into settings.json either — this flag governs the session, and a host settings.json value is left untouched.
 SANDY_EFFORT|enum:low,medium,high,xhigh,max|||1.6.0|stable|Reasoning effort for claude, (2.4.0) codex, (2.7.0) grok and gemini, and (2.9.0) mirror. Claude: 'claude --effort <level>'; levels are model-dependent and an unsupported level falls back to the highest supported at or below it. Codex: '-c model_reasoning_effort=<level>', each sandy level mapped to its exact codex namesake (max -> max, codex's top non-delegating level; never ultra, which adds multi-agent delegation); whether a codex model offers the level is codex's catalog's business. Grok: '--reasoning-effort <level>' (alias --effort; a top-level option, so TUI and headless alike), low/medium/high/xhigh passed as-is and max CLAMPED to xhigh with a launch notice, because grok rejects max outright. Gemini (no flag): a sandy-generated, read-only system settings file named by GEMINI_CLI_SYSTEM_SETTINGS_PATH, holding modelConfigs.customOverrides (and, on every gemini launch since 2.10.0, security.auth.selectedType and enforcedType, the auth type sandy selected) -- Gemini 3 thinkingLevel LOW for low and HIGH otherwise, Gemini 2.5 thinkingBudget 1024/8192/24576 for low/medium/high-and-above; it outranks user and workspace gemini settings and shadows a user's own modelConfigs.customOverrides while set. Mirror: '--reasoning-effort <level>', every sandy level its exact namesake. Empty leaves each agent's own default (Mirror's is max). Ignored, with a notice, for a launch with none of claude, codex, grok, gemini or mirror (opencode has no effort surface sandy drives). Passive-safe (effort does not affect isolation). Recorded in sandy-session.json as the sandy-level value.
@@ -13341,7 +13341,9 @@ Environment variables:
   SANDY_AGENT        AI agent(s): "claude" (default), "gemini", "codex",
                      "opencode", "grok", "mirror" (single-agent only),
                      or comma-separated combo (max 4)
-                     (e.g. "claude,gemini,codex"). Alias: "all" = all four.
+                     (e.g. "claude,gemini,codex"). "all" (= claude,gemini,
+                     codex,opencode) is deprecated, removal in 3.0.0:
+                     name the agents instead.
   GEMINI_API_KEY     Google API key for Gemini CLI (SANDY_AGENT=gemini only)
   GEMINI_MODEL       Gemini model override (SANDY_AGENT=gemini only)
   OPENAI_API_KEY     OpenAI API key for Codex CLI
@@ -13374,6 +13376,7 @@ Flags:
                      opencode, grok, mirror. Comma-separated for multi-agent
                      (mirror runs alone),
                      e.g. --agent claude,gemini or --agent=claude,opencode
+                     (--agent all is deprecated, removal in 3.0.0)
   --workspace <path> Target workspace directory (defaults to the current
                      directory). Honored by the bare launch path (including
                      -p/--rebuild/--build-only), --start, --attach, --stop,
@@ -20101,6 +20104,10 @@ fi
 # CLI --agent flag wins over all config sources (per-project, user, env)
 [ -n "$SANDY_AGENT_OVERRIDE" ] && SANDY_AGENT="$SANDY_AGENT_OVERRIDE"
 SANDY_AGENT="${SANDY_AGENT:-claude}"
+# Record that the resolved value is the deprecated alias (warned about in the
+# credential-loading block); plain assignments only, this range is eval'd by a test.
+_SANDY_AGENT_ALL_ALIAS=0
+if [ "$SANDY_AGENT" = all ]; then _SANDY_AGENT_ALL_ALIAS=1; fi
 # Aliases for common combos (all: the helper the ordered gate also uses)
 SANDY_AGENT="$(_sandy_expand_agent_alias "$SANDY_AGENT")"
 case "$SANDY_AGENT" in
@@ -26123,6 +26130,14 @@ load_mirror_credentials() {
     fi
     warn "No Reflection API key found (REFLECTION_API_KEY, this sandbox, or ~/.mirror on the host). Mirror will ask for one; it is saved in this sandbox."
 }
+
+if [ "${_SANDY_AGENT_ALL_ALIAS:-0}" = 1 ]; then
+    # Announced in README ## Deprecated (2.13.0, removal 3.0.0; #635). Once per
+    # launch, here rather than at the resolver: the --start approval pre-pass
+    # runs the resolver and exits before this block, and introspection never
+    # reaches it.
+    warn "SANDY_AGENT=all (or --agent all) is deprecated and will be removed in sandy 3.0.0: name the agents instead, e.g. SANDY_AGENT=claude,codex. For the same four panes as today use SANDY_AGENT=claude,gemini,codex,opencode (see README ## Deprecated)."
+fi
 
 if _sandy_agent_has gemini; then
     # Announced in README ## Deprecated (2.10.0, removal 3.0.0). Once per

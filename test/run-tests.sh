@@ -38408,6 +38408,109 @@ unset _S275_CRED _S275_ENV _S275_REL _S275_DST _S275_T _S275_AGENTS _S275_D _S27
 unset _S275_T3A _S275_D3A _S275_T3B _S275_D3B _S275_T4 _S275_D4 _S275_T5A _S275_D5A _S275_T5B _S275_D5B _S275_T5C _S275_T6 _S275_D6 _S275_T7 _S275_D7 _S275_D8A _S275_D8B _S275_TA _S275_DA _S275_TB _S275_DB
 echo ""
 
+section "§276: the all agent alias is deprecated (2.13.0, removal 3.0.0): a launch that resolves SANDY_AGENT to all (env, host config or --agent all) warns once, naming explicit lists as the replacement, and still runs claude,gemini,codex,opencode in that order; an explicit list, or --agent over a configured all, does not warn; the --start approval pass and introspection print nothing; README's Deprecated table carries the row (#635)"
+# ============================================================
+_fx_a6
+_S276_DEP="SANDY_AGENT=all (or --agent all) is deprecated and will be removed in sandy 3.0.0"
+_S276_CRED=(ANTHROPIC_API_KEY=sk-fixture-a6 GEMINI_API_KEY=sk-fixture-a6 OPENAI_API_KEY=sk-fixture-a6 SANDY_CODEX_AUTH=api_key)
+_s276_n() { grep -cF -- "$1" "$_A6_DIR/$2/out" | tr -d ' ' || true; }   # $1 = text  $2 = CASE
+# _s276_ok CASE RC COUNT AGENTS: rc, warning count and the agent argv all as expected
+_s276_ok() {
+    local a
+    [ "$2" = 0 ] && [ "$(_s276_n "$_S276_DEP" "$1")" = "$3" ] || return 1
+    a="$(_a6_agent_args "$1")"
+    _a6_pair "$a" -e "SANDY_AGENT=$4" || return 1
+    if [ "$4" = claude,gemini,codex,opencode ]; then grep -qx sandy-full "$a" || return 1; fi
+}
+mkdir -p "$_A6_DIR/s276-host/sh"
+printf 'SANDY_AGENT=all\n' > "$_A6_DIR/s276-host/sh/config"
+_a6_bg s276-env  _a6_launch s276-env  "${_S276_CRED[@]}" SANDY_AGENT=all
+_a6_bg s276-flag _a6_launch s276-flag "${_S276_CRED[@]}" -- --agent all -p fixture
+_a6_bg s276-list _a6_launch s276-list "${_S276_CRED[@]}" SANDY_AGENT=claude,gemini,codex,opencode
+_a6_bg s276-host _a6_launch s276-host "${_S276_CRED[@]}"
+_a6_bg s276-ovr  _a6_launch s276-ovr  "${_S276_CRED[@]}" SANDY_AGENT=all -- --agent claude -p fixture
+
+_a6_join s276-env
+check "§276(1) SANDY_AGENT=all warns exactly once and launches claude,gemini,codex,opencode on sandy-full (rc $_A6_RC, count $(_s276_n "$_S276_DEP" s276-env); mutations: drop the warning; emit it twice; reorder the expansion)" \
+    _s276_ok s276-env "$_A6_RC" 1 claude,gemini,codex,opencode
+_S276_LINE="$(grep -F -- "$_S276_DEP" "$_A6_DIR/s276-env/out" 2>/dev/null | head -n 1 || true)"
+_S276_TOK="$(printf '%s\n' "$_S276_LINE" | awk 'match($0,/SANDY_[A-Z_]+/){print substr($0,RSTART,RLENGTH);exit}')"
+check "§276(3) the warning names SANDY_AGENT=claude,codex, the four-agent list and 3.0.0, and its first SANDY_ token is SANDY_AGENT (mutation: reword so another token leads)" \
+    bash -c 'case "$1" in *"SANDY_AGENT=claude,codex"*) ;; *) exit 1 ;; esac; case "$1" in *"SANDY_AGENT=claude,gemini,codex,opencode"*) ;; *) exit 1 ;; esac; case "$1" in *"3.0.0"*) ;; *) exit 1 ;; esac; [ "$2" = SANDY_AGENT ]' _ "$_S276_LINE" "$_S276_TOK"
+_a6_join s276-flag
+check "§276(2) --agent all warns exactly once and launches the same four agents in the same order (rc $_A6_RC, count $(_s276_n "$_S276_DEP" s276-flag))" \
+    _s276_ok s276-flag "$_A6_RC" 1 claude,gemini,codex,opencode
+_a6_join s276-list
+check "§276(4) an explicit four-agent list does not warn and gives the same argv (rc $_A6_RC, count $(_s276_n "$_S276_DEP" s276-list); mutation: decide on the expanded set)" \
+    _s276_ok s276-list "$_A6_RC" 0 claude,gemini,codex,opencode
+_a6_join s276-host
+check "§276(5) SANDY_AGENT=all from the host config warns once and launches the four agents (rc $_A6_RC, count $(_s276_n "$_S276_DEP" s276-host))" \
+    _s276_ok s276-host "$_A6_RC" 1 claude,gemini,codex,opencode
+_a6_join s276-ovr
+check "§276(6) --agent claude over a configured all does not warn and launches claude (rc $_A6_RC, count $(_s276_n "$_S276_DEP" s276-ovr); mutation: flag set before the override)" \
+    _s276_ok s276-ovr "$_A6_RC" 0 claude
+
+# (7) the --start approval pre-pass prints nothing; the supervisor prints once.
+mkdir -p "$_A6_DIR/s276-start/ws"
+_a6_launch s276-start "${_S276_CRED[@]}" SANDY_AGENT=all SANDY_APPROVE_ONLY=1 SANDY_APPROVE_ONLY_RESULT="$_A6_DIR/s276-start/result" --
+_S276_RC7A="$_A6_RC"
+check "§276(7a) the --start approval pre-pass prints no all warning (rc $_S276_RC7A, count $(_s276_n "$_S276_DEP" s276-start); mutation: warn at the resolver)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 0 ]' _ "$_S276_RC7A" "$(_s276_n "$_S276_DEP" s276-start)"
+_a6_launch s276-start "${_S276_CRED[@]}" SANDY_AGENT=all SANDY_DAEMON_SUPERVISOR=1 A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/s276-start/ws"
+check "§276(7b) the --start supervisor prints the all warning exactly once (count $(_s276_n "$_S276_DEP" s276-start); rc not asserted, the stub TERMs on detach)" \
+    bash -c '[ -s "$1/out" ] && [ "$2" = 1 ]' _ "$_A6_DIR/s276-start" "$(_s276_n "$_S276_DEP" s276-start)"
+
+# (8) introspection never reaches the credential block.
+_S276_IERR=""
+mkdir -p "$_A6_DIR/s276-intro/ws/.sandy"
+printf 'SANDY_AGENT=all\n' > "$_A6_DIR/s276-intro/ws/.sandy/config"
+for _s276_cmd in --print-schema --print-state --validate-config; do
+    if [ "$_s276_cmd" = --validate-config ]; then
+        _a6_launch s276-intro SANDY_AGENT=all -- "$_s276_cmd" "$_A6_DIR/s276-intro/ws/.sandy/config"
+    else
+        _a6_launch s276-intro SANDY_AGENT=all -- "$_s276_cmd"
+    fi
+    _s276_rc="$_A6_RC"
+    if grep -qF -- "$_S276_DEP" "$_A6_DIR/s276-intro/out"; then _S276_IERR="$_S276_IERR $_s276_cmd:warned"; fi
+    [ -s "$_A6_DIR/s276-intro/out" ] || _S276_IERR="$_S276_IERR $_s276_cmd:empty"
+    [ "$_s276_rc" = 0 ] || _S276_IERR="$_S276_IERR $_s276_cmd:rc=$_s276_rc"
+done
+check "§276(8) --print-schema, --print-state and --validate-config print no all warning and each produced output (problems:${_S276_IERR:- none})" \
+    test -z "$_S276_IERR"
+
+# (9) the schema keeps SANDY_AGENT stable, announces the deprecation, and has no all agent.
+_a6_launch s276-intro -- --print-schema
+_S276_SCH="$(python3 - "$_A6_DIR/s276-intro/out" <<'PY' 2>&1 || true
+import json, sys
+d = json.load(open(sys.argv[1]))
+c = d["config"]
+keys = [k for t in ("privileged_keys", "passive_keys", "env_only_keys") for k in c.get(t, [])]
+k = [x for x in keys if x.get("name") == "SANDY_AGENT"]
+ok = (len(k) == 1 and k[0].get("stability") == "stable"
+      and "DEPRECATED in 2.13.0" in k[0].get("description", "")
+      and not any(a.get("name") == "all" for a in d["agents"]))
+print("ok" if ok else "bad")
+PY
+)"
+check "§276(9) --print-schema lists SANDY_AGENT stable with the deprecation in its description and no all agent (got: ${_S276_SCH:-none})" \
+    test "$_S276_SCH" = ok
+
+# (10) README's Deprecated table carries exactly one row for the alias, in the form §138 accepts.
+_s276_row_ok() {   # $1 = README: one row, naming --agent all, since cell exactly 2.13.0 (removal: 3.0.0)
+    local rows n
+    rows="$(awk '/^## Deprecated/{f=1;next} /^## /{f=0} f && index($0,"`SANDY_AGENT=all`")' "$1")"
+    n="$(printf '%s\n' "$rows" | grep -c . || true)"
+    [ "$n" = 1 ] || return 1
+    case "$rows" in *'`--agent all`'*) ;; *) return 1 ;; esac
+    printf '%s\n' "$rows" | sed -E 's/\\[|]//g' | awk -F'|' '{gsub(/^ +| +$/, "", $3); exit ($3 == "2.13.0 (removal: 3.0.0)") ? 0 : 1}'
+}
+check "§276(10) README ## Deprecated has exactly one SANDY_AGENT=all row, naming --agent all, with since cell 2.13.0 (removal: 3.0.0) (mutations: change the cell; delete the row)" \
+    _s276_row_ok "$(dirname "$SANDY_SCRIPT")/README.md"
+unset _S276_DEP _S276_CRED _S276_LINE _S276_TOK _S276_RC7A _S276_IERR _S276_SCH _s276_cmd _s276_rc
+unset -f _s276_n _s276_ok _s276_row_ok
+_a6_done
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary

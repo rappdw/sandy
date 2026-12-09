@@ -184,7 +184,7 @@ The keys most people use:
 
 | Key | What it does |
 |---|---|
-| `SANDY_AGENT` | `claude` (default), `gemini`, `codex`, `opencode`, `grok`, `mirror` (alone), a comma-separated combination of up to four, or `all` |
+| `SANDY_AGENT` | `claude` (default), `gemini`, `codex`, `opencode`, `grok`, `mirror` (alone), a comma-separated combination of up to four, or `all` (deprecated, removal in 3.0.0) |
 | `SANDY_MODEL` / `SANDY_EFFORT` | Claude's model; reasoning effort (`low` … `max`) for claude, codex, gemini, grok and mirror |
 | `SANDY_EGRESS` | `permissive` (default: public internet, no LAN), `strict` (allowlist only) or `off` |
 | `SANDY_ALLOW_HOSTS` | Extra hosts the agent may reach: in strict mode, beyond the built-in allowlist; in permissive mode, LAN hosts despite the block |
@@ -259,6 +259,7 @@ An entry may also be **withdrawn** in any release — it is struck through and m
 | ~~`/usr/local/bin/sandy-handoff-sessions`~~ **— REMOVED in 2.6.0** | 2.5.0 (exception) | a consumer's own copy, built on the published pane-identity contract (`SPECIFICATION.md`, #378) |
 | the `gemini` agent (Gemini CLI): `SANDY_AGENT=gemini`, `--agent gemini`, `gemini` inside a combo, and `gemini` as a member of the `all` alias. Warns at every launch that includes it | 2.10.0 (removal: 3.0.0) | Antigravity CLI (`agy`), which replaces Gemini CLI; its support is planned for sandy 3.0.0. `GEMINI_API_KEY` is **not** deprecated (Antigravity uses it), and the `.gemini/` workspace protections stay. Since 2026-06-18 Google no longer serves Gemini CLI to personal Google accounts (free, Google AI Pro/Ultra), so a launch that would use the host's Google-account login also warns; an API key, Vertex AI and Gemini Code Assist Standard/Enterprise still work |
 | `GEMINI_MODEL` | 2.10.0 (removal: 3.0.0) | goes with the `gemini` agent above |
+| `SANDY_AGENT=all` and `--agent all`: the `all` agent alias, from any source (environment, host or workspace config, the flag). Warns at every launch that uses it | 2.13.0 (removal: 3.0.0) | name the agents: an explicit list such as `SANDY_AGENT=claude,codex`, or `SANDY_AGENT=claude,gemini,codex,opencode` for the four panes `all` opens today. Agents added after 2.12 (Antigravity first) never join `all`, so its meaning would otherwise change with every lineup change. In 3.0.0 `all` becomes a hard error naming this replacement, in the same release that removes the `gemini` agent it includes |
 | `SANDY_GEMINI_AUTH` | 2.10.0 (removal: 3.0.0) | goes with the `gemini` agent above |
 | `SANDY_GEMINI_EXTENSIONS` | 2.10.0 (removal: 3.0.0) | goes with the `gemini` agent above |
 
