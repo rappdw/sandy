@@ -17,7 +17,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 04b | A config key on no tier list warns instead of being dropped silently | #618 | — | done |
 | 04c | A directory left at a credential mount target is repaired or refused before `docker run` | #646 | — | done |
 | — | **Stop:** the operator releases 2.12.1 and bumps `build` to `2.13.0-dev` (D8); the agy spike (D13) is run before step 06 | | | |
-| 05 | Announce the `all` agent alias as deprecated | #635 | — | todo |
+| 05 | Announce the `all` agent alias as deprecated | #635 | — | done |
 | 06 | Antigravity: the agent name and a pinned, verified image layer | #611 | — | todo |
 | 07 | Antigravity: its own home in the sandbox, apart from Gemini CLI's | #611 | 06 | todo |
 | 08 | Antigravity: credentials, `--login`, and refusal when there is none | #611 | 04, 07 | todo |

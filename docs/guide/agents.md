@@ -172,8 +172,10 @@ SANDY_AGENT=claude,gemini              # two panes
 SANDY_AGENT=claude,codex               # two panes
 SANDY_AGENT=claude,opencode            # two panes
 SANDY_AGENT=claude,gemini,codex,opencode  # four panes
-SANDY_AGENT=all                        # alias for claude,gemini,codex,opencode
+SANDY_AGENT=all                        # deprecated (2.13.0, removal 3.0.0): alias for claude,gemini,codex,opencode
 ```
+
+`all` is deprecated: it warns at every launch and is removed in sandy 3.0.0. Name the agents instead; agents added later never join it. See [Deprecated](../../README.md#deprecated).
 
 Panes appear in the order listed. Each agent has its own config dir(s): `~/.claude`, `~/.gemini`, `~/.codex`, and `~/.config/opencode` + `~/.local/share/opencode`. All panes share the same workspace mount. Exiting one pane leaves the others running. Single-agent modes use their own Docker images (`sandy-claude-code`, `sandy-gemini-cli`, `sandy-codex`, `sandy-opencode`, `sandy-grok`); any multi-agent combo uses the `sandy-full` image, which bundles all five CLIs. **Note:** in the 4-agent 2×2 grid, tmux's pane-index numbering does not match the order panes were spawned in — sandy publishes a stable pane-identity contract for anything that needs to tell agents apart in-container (session name, pane option, spawn order); see "Pane-identity contract" in `SPECIFICATION.md`.
 
