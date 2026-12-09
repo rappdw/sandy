@@ -2587,6 +2587,50 @@ _sandy_path_symlink_component() {   # $1 = anchor dir, $2 = path under it [$3 = 
     done
     return 1
 }
+# Create each $SANDBOX_DIR/<REL> as a real directory, walking from $SANDBOX_DIR one
+# component at a time: an absent component is made with mkdir (never -p), an
+# existing directory is accepted, and a component that is a symbolic link, or
+# exists and is not a directory, is refused: sandy never creates or mounts an
+# agent home through a link (#611). On refusal: one ERROR line per offending
+# path, then return 1 (the caller writes the .fatal marker and exits). Returns 0
+# otherwise. RELs are fixed relative names from sandy itself (no ".", "..", or
+# leading "/"). Builtins plus mkdir only.
+_sandy_sandbox_mkdirs() {
+    local _mk_rel _mk_rest _mk_seg _mk_cur _mk_why _mk_msg _mk_rc=0 _mk_seen=" "
+    for _mk_rel in "$@"; do
+        _mk_rest="$_mk_rel"; _mk_cur="$SANDBOX_DIR"
+        while [ -n "$_mk_rest" ]; do
+            _mk_seg="${_mk_rest%%/*}"
+            _mk_cur="$_mk_cur/$_mk_seg"
+            case "$_mk_rest" in */*) _mk_rest="${_mk_rest#*/}" ;; *) _mk_rest="" ;; esac
+            _mk_why=""
+            if [ -L "$_mk_cur" ]; then _mk_why="is a symbolic link"
+            elif [ -e "$_mk_cur" ]; then
+                [ -d "$_mk_cur" ] || _mk_why="is not a directory"
+            else
+                if ! mkdir -- "$_mk_cur" 2>/dev/null; then
+                    # A directory that appeared meanwhile (and is no link) is fine.
+                    if [ -d "$_mk_cur" ] && [ ! -L "$_mk_cur" ]; then :
+                    else _mk_why="could not be created"; fi
+                fi
+            fi
+            if [ -n "$_mk_why" ]; then
+                _mk_rc=1
+                # One line per offending path, however many RELs run through it.
+                case "$_mk_seen" in *" $_mk_cur "*) break ;; esac
+                _mk_seen="$_mk_seen$_mk_cur "
+                case "$_mk_why" in
+                    "is a symbolic link") _mk_msg="sandy mounts this sandbox directory into the container as an agent home and will not create or mount it through a link. Inspect it with: ls -la '$_mk_cur'. If you did not put it there, remove it and launch again." ;;
+                    "is not a directory") _mk_msg="sandy mounts this sandbox directory into the container as an agent home and will not mount something that is not a directory. Inspect it with: ls -la '$_mk_cur'. If you did not put it there, move or remove it and launch again." ;;
+                    *) _mk_msg="sandy needs it as a directory to mount into the container as an agent home. Check that its parent is writable and the disk is not full: ls -la '${_mk_cur%/*}'." ;;
+                esac
+                printf '%s\n' "[sandy] ERROR: $_mk_cur ${_mk_why}; $_mk_msg Nothing was started." >&2
+                break
+            fi
+        done
+    done
+    return "$_mk_rc"
+}
 # One line that changes when anything in tree $1 is added, removed, renamed,
 # re-linked, re-moded or rewritten: the SHA-256 of a sorted listing of every
 # entry's `ls -ldn` line minus its date (mode, links, owner, size, name; the
@@ -10234,8 +10278,8 @@ _SANDY_RSY_ARCH_DIRS=(cargo go npm-global pip uv venv)
 _SANDY_RSYNC_RSH="${RSYNC_RSH:-ssh} -T"
 # Credential-bearing files, named in the plan (#374 decision 2). Matched BY
 # NAME, so the plan says so: anything else in these directories is copied too.
-_SANDY_RSY_CRED_DIRS=(codex grok gemini opencode mirror)
-_SANDY_RSY_CRED_NAMES=('auth*.json' '*credential*' 'oauth_creds*' '*token*' '*api_key*')
+_SANDY_RSY_CRED_DIRS=(codex grok gemini opencode mirror antigravity)
+_SANDY_RSY_CRED_NAMES=('auth*.json' '*credential*' 'oauth_creds*' '*token*' '*api_key*' '*secret*')
 # Lists them, one path per line, under sandbox dir $1 -- locally, or (pull)
 # rendered as a POSIX sh command by _sandy_rsy_cred_find_sh for the remote.
 _sandy_rsy_cred_find() {
@@ -10734,7 +10778,7 @@ PROBE
         printf '  Credentials     COPIED -- matched by name; anything else in these directories is copied too:\n'
         for _rsy_c in "${_rsy_creds[@]}"; do printf '                    %s\n' "$_rsy_c"; done
     else
-        printf '  Credentials     none matched by name (codex/, grok/, gemini/, opencode/, mirror/ are copied as they are)\n'
+        printf '  Credentials     none matched by name (codex/, grok/, gemini/, opencode/, mirror/, antigravity/ are copied as they are)\n'
     fi
     printf '  Not copied      %s (regenerated each launch)\n' "${_SANDY_RSY_NEVER[*]}"
     [ -n "$_rsy_skipnote" ] && printf '  Skipped         %s\n' "$_rsy_skipnote"
@@ -11153,7 +11197,7 @@ DETAIL
         printf '  Credentials     COPIED -- matched by name; anything else in these directories is copied too:\n'
         for _rsf_c in "${_rsf_creds[@]}"; do printf '                    %s\n' "$_rsf_c"; done
     else
-        printf '  Credentials     none matched by name (codex/, grok/, gemini/, opencode/, mirror/ are copied as they are)\n'
+        printf '  Credentials     none matched by name (codex/, grok/, gemini/, opencode/, mirror/, antigravity/ are copied as they are)\n'
     fi
     printf '  Not copied      %s (regenerated each launch)\n' "${_SANDY_RSY_NEVER[*]}"
     [ -n "$_rsf_skipnote" ] && printf '  Skipped         %s\n' "$_rsf_skipnote"
@@ -13358,7 +13402,7 @@ Environment variables:
   SANDY_SKILL_PACKS  Comma-separated skill packs to install (e.g. "gstack")
   SANDY_AGENT        AI agent(s): "claude" (default), "gemini", "codex",
                      "opencode", "grok", "mirror" (single-agent only),
-                     "antigravity" (2.13.0, in progress: image only),
+                     "antigravity" (2.13.0, in progress: image and home only),
                      or comma-separated combo (max 4)
                      (e.g. "claude,gemini,codex"). "all" (= claude,gemini,
                      codex,opencode) is deprecated, removal in 3.0.0:
@@ -13393,8 +13437,8 @@ Flags:
   --agent <list>     Agent(s) to launch (overrides SANDY_AGENT and
                      .sandy/config). One of: claude, gemini, codex,
                      opencode, grok, mirror, antigravity. Comma-separated
-                     for multi-agent (mirror runs alone; antigravity:
-                     image only so far),
+                     for multi-agent (mirror runs alone; antigravity: not
+                     launchable yet, and never with gemini),
                      e.g. --agent claude,gemini or --agent=claude,opencode
                      (--agent all is deprecated, removal in 3.0.0)
   --workspace <path> Target workspace directory (defaults to the current
@@ -20325,10 +20369,17 @@ fi
 # Helper: check if a specific agent is in the resolved agent list
 # An empty name is never "in" the list, however SANDY_AGENT is spelled.
 _sandy_agent_has() { [ -n "$1" ] || return 1; case ",$SANDY_AGENT," in *,"$1",*) return 0 ;; esac; return 1; }
+# Gemini CLI and Antigravity CLI both keep their state in ~/.gemini; each has
+# its own sandbox home mounted there (D10), so they never share a session.
+if _sandy_agent_has gemini && _sandy_agent_has antigravity; then
+    echo "[sandy] ERROR: gemini and antigravity cannot run in the same session (got SANDY_AGENT='$SANDY_AGENT'): both keep their state in ~/.gemini, and sandy gives each its own. Run them in separate sessions, one launch with gemini and another with antigravity. Nothing was started." >&2
+    _sandy_daemon_fatal
+    exit 1
+fi
 # BEGIN antigravity incomplete (#611): only its image exists so far. The step
 # that makes the agent launchable removes this block.
 if _sandy_agent_has antigravity && [ "$SANDY_BUILD_ONLY" != true ]; then
-    echo "[sandy] ERROR: The antigravity agent is not complete in this sandy yet (#611; got SANDY_AGENT='$SANDY_AGENT'): sandy can build its image (sandy --agent antigravity --build-only) but does not launch it until its sandbox home, credentials and command are in place. Nothing was started." >&2
+    echo "[sandy] ERROR: The antigravity agent is not complete in this sandy yet (#611; got SANDY_AGENT='$SANDY_AGENT'): sandy can build its image (sandy --agent antigravity --build-only) but does not launch it until its credentials and command are in place. Nothing was started." >&2
     _sandy_daemon_fatal
     exit 1
 fi
@@ -23391,6 +23442,15 @@ if _sandy_agent_has mirror; then
     # acceptances are seeded container-side by user-setup.sh, which knows the
     # container workspace path and needs no host write into an agent home.
     mkdir -p "$SANDBOX_DIR/mirror"
+fi
+if _sandy_agent_has antigravity; then
+    # Antigravity's own home (#611, D10): ~/.gemini and ~/.config/antigravity,
+    # never Gemini CLI's gemini/. Host-side writers into these directories
+    # (credentials, first-run seeds) must stage (_sandy_stage_begin/commit, with
+    # the directory added to the three staging lists) and walk from the home
+    # root with _sandy_path_symlink_component: the agent can plant links inside.
+    _sandy_sandbox_mkdirs antigravity antigravity/gemini antigravity/config \
+        || { _sandy_daemon_fatal; exit 1; }
 fi
 if _sandy_agent_has codex; then
     # #400: the seed, the sandbox_mode repair and the model migration below all
@@ -27110,6 +27170,13 @@ if _sandy_agent_has opencode; then
         # token leakage back to host and stale-token-on-exit races.
         RUN_FLAGS+=(-v "$OPENCODE_CRED_TMPDIR/auth.json:/home/sandy/.local/share/opencode/auth.json:ro")
     fi
+fi
+if _sandy_agent_has antigravity; then
+    # agy keeps its state under ~/.gemini (antigravity-cli/, config/) and its
+    # sign-in scope and plugin secrets under ~/.config/antigravity (#611 spike).
+    # Its own sandbox directories, never gemini/ (D10).
+    RUN_FLAGS+=(-v "$SANDBOX_DIR/antigravity/gemini:/home/sandy/.gemini")
+    RUN_FLAGS+=(-v "$SANDBOX_DIR/antigravity/config:/home/sandy/.config/antigravity")
 fi
 # Feature entries (#381; every entry identical since 2.6.0, #382).
 # SANDY_FEATURE_ENTRIES forwards the full list so the container-side
