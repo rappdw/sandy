@@ -63,7 +63,7 @@ operator's decision:
 | Platform | Linux x86_64, inside a sandy sandbox (uid 1001, no D-Bus or keyring) |
 | Date | 2026-12-09 (UTC) |
 | Ran Part A | the measurement agent (M1 to M10) |
-| Ran Part B | the operator; M11 is pending (instructions at the end). M12 is skipped by operator decision and carried as unverified. |
+| Ran Part B | the operator, with agy 1.5.27 (M11 done; results below).  M12 is skipped by operator decision and carried as unverified. |
 | `TERM` | `tmux-256color` (`infocmp tmux-256color` succeeded); `LANG=C.UTF-8` |
 | Rendering | pyte 0.8.x in a scratch venv. pyte has two bugs that agy's output exposes, and both are patched in the rig: it lacks `CSI b` (REP, repeat character) and maps HPA to `'` instead of a backtick. It also treated `CSI > 4 m` (modifyOtherKeys) as SGR. Without the patch the screens render garbled. A stray `1u` on some captures is agy's `CSI > 1 u` (kitty keyboard push) that pyte prints; tmux would not. |
 | Query variants | **Q-on** answers OSC 11 and `CSI 6n`. **Q-off** answers nothing. **Q-tmux** (extra) also answers OSC 10, DA1, DA2, XTVERSION and DECRQM as tmux does. |
@@ -436,9 +436,42 @@ Two caveats:
 - **Verdict:** a broken sign-in looks exactly like no sign-in. It stands in for
   M12's revoked sign-in, marked as a stand-in.
 
+## M11 results (OAuth sign-in on agy 1.5.27, the operator's account)
+
+- **Interactive sign-in:** only the expected screens: sign-in (Google OAuth),
+  colour, Terms of Service & Data Use, trust, then the prompt. "Signing in..." was
+  well under 30 s, so `_SANDY_AGY_READY_S` stays 90.
+- **m11-after.sh:**
+  - `c0` (signed-in home relaunched): no screen, prompt at 0.2 s.
+  - `a-only` (`onboarding.json` and `trustedWorkspaces` deleted, no seed): colour,
+    tos and trust appeared, then the prompt at 8.0 s (the rig answered them).
+  - `a+b+c` (the same, plus `{"onboardingComplete": true}` and the workspace in
+    `trustedWorkspaces`): no screen, prompt at 0.19 s. OAuth needs no extra seed.
+  - `headless-first`: `agy -p` exited 0 (stdout PONG) and wrote all three flags
+    `false`. A seed applied only where absent left it false and colour and tos came
+    back. **Finding A is confirmed in OAuth mode**; the forced managed key covers it.
+- **State after a real OAuth sign-in:** `cache/onboarding.json` =
+  `{"consumerOnboardingComplete": true, "enterpriseOnboardingComplete": false,
+  "onboardingComplete": true}`; `jetski_state.pbtxt` records completed
+  post-onboarding steps (MANAGER_WELCOME, USAGE_MODE, AGENT_CONFIGURATION,
+  ADD_WORKSPACE) and migrations 3, 4, 5, 11; `settings.json` =
+  `{"trustedWorkspaces": [<workspace>]}`; `config/config.json` =
+  `{"plugins":{"swarm":{"enabled":true}}}`; other files: `cache/default_project_id.txt`,
+  `installation_id`, `implicit/<id>.pb`, `conversation_summaries.db*`,
+  `config/projects/default-cli-project.json`, `config/.migrated`, an empty
+  `config/mcp_config.json`, and the two credential files.
+- **Data-use choice:** no state file records it (the operator left the default,
+  ticked). `onboarding.json` holds only completion flags, so the setting is held by
+  the Google account; only the default choice was seen under OAuth.
+- **New in this account's TUI:** above the prompt a dismissable notice ("Auto is now
+  the default agent mode ... esc to dismiss") and a line "Auto mode: edits & safe
+  commands auto-approved (shift+tab to cycle)". The last line is still
+  `? for shortcuts ...`, so the ready row matches and the lowest-line rule reads
+  `ready`. The default model showed as "Gemini 4 Neon (High)", plan "Google AI Pro".
+
 ## M11 and M12
 
-- **M11:** pending. The operator's instructions are below.
+- **M11:** done. See "M11 results" below; the operator's instructions are kept at the end, marked done.
 - **M12:** skipped by operator decision (answer 1). M10's screen stands in for an
   expired or revoked sign-in. Unverified.
 
@@ -456,7 +489,7 @@ antigravity-cli/settings.json|json-array-add|trustedWorkspaces|@WORKSPACE@|trust
 - **Kinds.** Both seeds are top-level JSON keys, and `cache/` is a new seed
   subdirectory for the staging lists. No `file` seed is needed: a `json-key` on an
   absent file writes `{"onboardingComplete": true}`, which M2 proved sufficient.
-- **Pending M11.** Whether OAuth mode needs `consumerOnboardingComplete` instead.
+- **M11 (done).** OAuth mode needs no extra seed: `{"onboardingComplete": true}` plus the workspace passes every screen. `consumerOnboardingComplete` is not needed.
 
 ## Screen table
 
@@ -509,7 +542,7 @@ tos|blocking|^Terms of Service & Data Use$|tos.txt
 The redaction replaced the scratch paths with `/home/sandy/ws`. No capture held an
 email address; the `@` in `ready-continue.txt` is Google's `@type` error text.
 
-## M11: instructions for the operator (Part B)
+## M11: instructions for the operator (Part B) (done; kept for the record)
 
 Do this in **a new tmux window of this sandy session**. The scratch directory
 `/tmp/claude-1001/s/906861439941/scratchpad/agy10/` holds the verified agy 1.5.27

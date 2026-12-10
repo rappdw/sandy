@@ -41698,6 +41698,15 @@ _s281_bgew _s281_ewrun 8j2 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
 _s281_ewfix 8m "%1:antigravity"; _s281_scr 8m %1 1 ready-after-first-run
 _s281_bgew _s281_ewrun 8m "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
 # (8k) a vanished or exited agy.
+_s281_ewfix 8n "%1:antigravity"; _s281_scr 8n %1 1 "text:Do you trust the contents of this project?
+┃ Auto is now the default agent mode
+┃ Press Shift+Tab to switch agent modes
+┃ esc to dismiss
+
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+>
+? for shortcuts                          auto · Gemini 4 Neon · high"
+_s281_bgew _s281_ewrun 8n "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
 _s281_ewfix 8k1 "%1:antigravity"; printf '%%1\tantigravity\n' > "$_S281_T/c-8k1/panes.1"; : > "$_S281_T/c-8k1/panes.2"
 _s281_scr 8k1 %1 1 "text:still starting"
 _s281_bgew _s281_ewrun 8k1 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
@@ -41805,6 +41814,8 @@ _s281_c8m() {
     f="$(env -i PATH="$PATH" HOME="$_S281_T" EWSH="$_S281_T/ew.sh" FIX="$_S281_FIX" bash -c 'set -euo pipefail; . "$EWSH"; _sandy_agy_classify "$FIX/ready-after-first-run.txt"')"
     [ "$f" = ready ] || echo "the classifier says '$f' for ready-after-first-run.txt"
 }
+check "§281(8n) the OAuth account's TUI (M11): an Auto-mode notice and an Auto-mode line above the prompt, an answered trust line higher up, and a last line '? for shortcuts ... auto · Gemini 4 Neon · high' read ready (passed; the capture is built by hand, no account details)" \
+    bash -c '[ "$(sed -n "s/^STATE=//p" "$1/out")" = passed ] && ! grep -q kill-server "$1/log"' _ "$_S281_T/c-8n"
 check "§281(8m) a prompt below an answered trust dialog's leftover text (ready-after-first-run.txt) is passed, and the classifier alone prints ready (mutation: any blocking match beats ready)" \
     test -z "$(_s281_c8m)"
 _s281_c8k() {
