@@ -23,7 +23,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 08 | Antigravity: credentials, `--login`, and refusal when there is none | #611 | 04, 07 | done |
 | 09 | Antigravity: the agent command (interactive, headless, model, effort, permissions) | #611 | 08 | done |
 | 10 | Antigravity: first-run screens seeded, workspace config protected | #611 | 09 | done |
-| 11 | Antigravity: combos, pane identity and egress hosts | #611 | 10 | todo |
+| 11 | Antigravity: combos, pane identity and egress hosts | #611 | 10 | done |
 | 12 | Antigravity: the agent guide, and a host acceptance harness | #611 | 11 | todo |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
