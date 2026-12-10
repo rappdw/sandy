@@ -21,6 +21,7 @@ export HOME=/home/sandy
 # Convenience: _sandy_has_X returns true if agent X is in the comma-separated SANDY_AGENT list.
 _sandy_has_claude()   { case ",${SANDY_AGENT:-claude}," in *,claude,*)   return 0 ;; esac; return 1; }
 _sandy_has_gemini()   { case ",${SANDY_AGENT:-claude}," in *,gemini,*)   return 0 ;; esac; return 1; }
+_sandy_has_antigravity() { case ",${SANDY_AGENT:-claude}," in *,antigravity,*) return 0 ;; esac; return 1; }
 _sandy_has_codex()    { case ",${SANDY_AGENT:-claude}," in *,codex,*)    return 0 ;; esac; return 1; }
 _sandy_has_mirror()   { case ",${SANDY_AGENT:-claude}," in *,mirror,*)   return 0 ;; esac; return 1; }
 _sandy_has_opencode() { case ",${SANDY_AGENT:-claude}," in *,opencode,*) return 0 ;; esac; return 1; }
@@ -52,7 +53,8 @@ case "${SANDY_LAUNCH_ID:-}" in
         for _sl in "$HOME"/.claude/.*.sandy-launch."$SANDY_LAUNCH_ID" "$HOME"/.claude/*.sandy-launch."$SANDY_LAUNCH_ID" \
                    "$HOME"/.claude/hooks/*.sandy-launch."$SANDY_LAUNCH_ID" "$HOME"/.gemini/*.sandy-launch."$SANDY_LAUNCH_ID" \
                    "$HOME"/.codex/*.sandy-launch."$SANDY_LAUNCH_ID" \
-                   "$HOME"/.gemini/antigravity-cli/*.sandy-launch."$SANDY_LAUNCH_ID"; do
+                   "$HOME"/.gemini/antigravity-cli/*.sandy-launch."$SANDY_LAUNCH_ID" \
+                   "$HOME"/.gemini/antigravity-cli/cache/*.sandy-launch."$SANDY_LAUNCH_ID"; do
             if [ ! -e "$_sl" ] || [ -L "$_sl" ]; then continue; fi
             _slt="${_sl%.sandy-launch.*}"
             if [ -d "$_sl" ]; then rm -rf "$_slt"; fi
@@ -2013,28 +2015,16 @@ _sandy_start_entries() {
 }
 
 # BEGIN entry window
-# ---- the startup window runs ALONGSIDE the agent (B5, decision D1 = d) ----
-#
-# Until 2.9.0 the window above ran before the first pane existed, so every
-# launch with a long-running entry waited the full 5s before the agent even
-# started. It now runs after the panes exist. Every entry still gets at least
-# 5s; the agent boots during them instead of after them.
-#
-# The result is a VERDICT FILE, $HOME/.sandy-entry-window, on the /home/sandy
-# tmpfs: container-only (the host never writes it) and fresh on every
-# container start, so a verdict from an earlier container cannot exist.
-#   pending                         written BEFORE the first new-session,
-#                                   in every interactive or daemon launch,
-#                                   with or without entries; a launch whose
-#                                   write fails refuses before tmux.
-#   passed                          the window ended with no non-zero first
-#                                   exit. Final.
-#   failed<TAB>label<TAB>rc<TAB>msg written only AFTER teardown has finished,
-#                                   so "failed" also means "the agents are
-#                                   gone; docker rm -f is safe".
-# The agent can forge it (same uid). It is a report, like .sandy-sessions.tsv:
-# it decides an exit code, never what runs. Every writer goes through a temp
-# file and mv, so a reader never sees a torn verdict.
+# The startup window runs alongside the agent (B5, D1 = d), after the panes
+# exist; every entry still gets at least 5s. The result is a VERDICT FILE,
+# $HOME/.sandy-entry-window, on the container-only /home/sandy tmpfs (fresh on
+# every container start):
+#   pending                         written before the first new-session
+#   passed                          no non-zero first exit. Final.
+#   failed<TAB>label<TAB>rc<TAB>msg written only AFTER teardown finished, so
+#                                   "failed" also means "docker rm -f is safe".
+# The agent can forge it (same uid): it decides an exit code, never what runs.
+# Writers go through a temp file and mv, so a reader never sees a torn verdict.
 _SANDY_EW_FILE="$HOME/.sandy-entry-window"
 _sandy_ew_write() {
     local _t
@@ -2092,37 +2082,133 @@ _sandy_ew_teardown() {
     done
     tmux kill-server 2>/dev/null || true
 }
-# The window itself. Returns 0 once it has written `passed`, 1 once it has
-# torn the session down and written `failed`.
+# BEGIN agy screens
+# NAME|KIND|ERE for agy 1.5.27 (#611); the LOWEST matching capture line decides.
+_SANDY_AGY_READY_S=90
+_sandy_agy_screen_rows() {
+    local _ln
+    while IFS= read -r _ln; do printf '%s\n' "$_ln"; done <<'EOF'
+ready|ready|^\? for shortcuts( |$)
+signin|blocking|^ *(Select login method:|No authentication methods available\.)
+settings-error|blocking|Settings Error$
+trust|blocking|^Do you trust the contents of this project\?$
+colour|blocking|^Choose your color scheme:
+tos|blocking|^Terms of Service & Data Use$
+EOF
+}
+# END agy screens
+_sandy_agy_classify() {
+    local _c _row _r _kind _n _best=0 _bn="" _bk="" _last
+    _c="$(mktemp "${TMPDIR:-/tmp}/sandy-agy.XXXXXX" 2>/dev/null)" || { echo wait; return 0; }
+    sed -e 's/\r$//' -e 's/[[:space:]]*$//' "$1" > "$_c" 2>/dev/null || true
+    while IFS= read -r _row; do
+        _r="${_row#*|}"; _kind="${_r%%|*}"
+        _n="$(grep -n -E -e "${_r#*|}" "$_c" 2>/dev/null | tail -n 1 || true)"; _n="${_n%%:*}"
+        case "$_n" in ''|*[!0-9]*) continue ;; esac
+        if [ "$_n" -gt "$_best" ] || { [ "$_n" -eq "$_best" ] && [ "$_bk" = ready ] && [ "$_kind" = blocking ]; }; then
+            _best="$_n"; _bn="${_row%%|*}"; _bk="$_kind"
+        fi
+    done < <(_sandy_agy_screen_rows)
+    _last="$(grep -v '^$' "$_c" 2>/dev/null | tail -n 1 || true)"; rm -f "$_c"
+    if [ "$_best" -gt 0 ]; then
+        if [ "$_bk" = ready ]; then echo ready; else echo "blocking:$_bn"; fi
+    else
+        case "$_last" in "[sandy] Antigravity CLI exited"*) echo blocking:exited ;; *) echo wait ;; esac
+    fi
+}
+_sandy_agy_ready_owed() {
+    [ "${SANDY_DAEMON:-0}" = "1" ] && _sandy_has_antigravity && [ "${SANDY_LOGIN_AGENT:-}" != antigravity ]
+}
+_sandy_agy_fail_msg() {
+    local _v _w _f
+    _v="$(head -c 32 /opt/antigravity/.version 2>/dev/null | LC_ALL=C tr -cd '0-9.' || true)"
+    _f="Run 'sandy --agent antigravity' once on a terminal in this workspace and answer it, then 'sandy --start' again. If it comes back, this agy release changed its first-run screens: report it (#611)."
+    case "$1" in
+        signin) _w="its sign-in screen (the sign-in saved in this sandbox may have expired or been revoked)"
+            _f="Run 'sandy --login antigravity' on a terminal, then 'sandy --start' again." ;;
+        settings-error) _w="its Settings Error screen"
+            _f="antigravity/gemini/antigravity-cli/settings.json in this sandbox holds a value agy rejects; fix or remove it." ;;
+        exited|gone) _w="that agy exited"
+            _f="Run 'sandy --agent antigravity' on a terminal in this workspace to see why." ;;
+        wait) _w="a screen sandy does not recognise" ;;
+        *) _w="a first-run screen sandy did not get past ($1)" ;;
+    esac
+    _SANDY_EW_LABEL="agent:antigravity"; _SANDY_EW_RC=0
+    _SANDY_EW_MSG="Antigravity CLI (agy ${_v:-unknown}) did not reach its prompt within ${_SANDY_AGY_READY_S}s: its pane shows $_w. $_f"
+}
+# 0 ready, 1 failed (_SANDY_EW_* set), 2 unknown (never ready, never a teardown)
+_sandy_agy_ready_wait() {
+    local _t="" _d _end _polls=0 _unk=0 _rc _list _l _id _cls _pu _all _fst _seen _ready=" " _tb=$'\t' _k
+    local -A _sc=() _sn=() _lc=()
+    command -v timeout >/dev/null 2>&1 && _t="timeout -k 1 3"
+    _d="$(mktemp -d "${TMPDIR:-/tmp}/sandy-agy.XXXXXX" 2>/dev/null)" || return 2
+    _end=$((SECONDS + _SANDY_AGY_READY_S))
+    while :; do
+        _polls=$((_polls + 1)); _pu=0; _all=1; _fst=""; _seen=0; _rc=0
+        _list="$($_t tmux list-panes -s -t sandy -F "#{pane_id}${_tb}#{@sandy_pane_agent}" 2>/dev/null)" || _rc=$?
+        if [ "$_rc" != 0 ]; then _pu=1; else
+            while IFS= read -r _l; do
+                [ "${_l#*"$_tb"}" = antigravity ] || continue
+                _id="${_l%%"$_tb"*}"; _seen=1
+                case "$_ready" in *" $_id "*) continue ;; esac
+                _rc=0; $_t tmux capture-pane -p -t "$_id" > "$_d/c" 2>/dev/null || _rc=$?
+                if [ "$_rc" != 0 ]; then _pu=1; _all=0; continue; fi
+                _cls="$(_sandy_agy_classify "$_d/c")"; _lc[$_id]="$_cls"
+                [ "$_cls" = ready ] && { _ready="$_ready$_id "; continue; }
+                _all=0; [ -n "$_fst" ] || _fst="$_id"
+                if [ "$_cls" != wait ] && [ "${_sn[$_id]:-}" = "$_cls" ]; then _sc[$_id]=$((${_sc[$_id]} + 1)); else _sn[$_id]="$_cls"; _sc[$_id]=1; fi
+                [ "$_cls" != wait ] && [ "${_sc[$_id]}" -ge 4 ] && { rm -rf "$_d"; _sandy_agy_fail_msg "${_cls#blocking:}"; return 1; }
+            done <<< "$_list"
+            if [ "$_seen" = 0 ]; then
+                _all=0; _fst=gone; _lc[gone]=blocking:gone
+                if [ "${_sn[gone]:-}" = gone ]; then _sc[gone]=$((_sc[gone] + 1)); else _sn[gone]=gone; _sc[gone]=1; fi
+                [ "${_sc[gone]}" -ge 4 ] && { rm -rf "$_d"; _sandy_agy_fail_msg gone; return 1; }
+            fi
+        fi
+        if [ "$_pu" = 1 ]; then _unk=$((_unk + 1)); else _unk=0; fi
+        [ "$_pu$_all$_seen" = 011 ] && { rm -rf "$_d"; return 0; }
+        if [ "$SECONDS" -ge "$_end" ]; then
+            rm -rf "$_d"
+            [ "$_unk" -gt 0 ] && [ "$_unk" -ge $((_polls < 3 ? _polls : 3)) ] && return 2
+            _k="${_lc[${_fst:-gone}]:-wait}"
+            _sandy_agy_fail_msg "${_k#blocking:}"; return 1
+        fi
+        sleep 0.5
+    done
+}
+# 0 = passed written, 1 = torn down and failed written. _SANDY_EW_EARLY=1 leaves an
+# antigravity verdict pending (the hold's call finishes it after the panes exist).
 _sandy_entry_window() {
+    local _arc=0 _early=""
+    # The named-sessions call asks for entries-only through _SANDY_EW_EARLY (one call only).
+    [ -z "${_SANDY_EW_EARLY:-}" ] || _early=entries-only
+    _SANDY_EW_EARLY=""
     _SANDY_EW_LABEL=""; _SANDY_EW_RC=""; _SANDY_EW_MSG=""
     if _sandy_await_entries ${_SANDY_EW_ARGS[@]+"${_SANDY_EW_ARGS[@]}"}; then
-        _sandy_ew_write passed || true
-        return 0
+        _SANDY_EW_ARGS=()
+        if _sandy_agy_ready_owed; then
+            [ "$_early" = entries-only ] && return 0
+            _sandy_agy_ready_wait || _arc=$?
+            if [ "$_arc" = 2 ]; then
+                sandy_err "the antigravity pane did not answer within ${_SANDY_AGY_READY_S}s; the session is left running and --start does not report it ready."
+                return 0
+            fi
+        fi
+        if [ "$_arc" = 0 ]; then _sandy_ew_write passed || true; return 0; fi
     fi
-    # From here the teardown must finish. _sandy_hold_session sends TERM to
-    # stop a watcher whose window is still running; once teardown has begun
-    # that TERM is ignored, and the hold waits for the verdict instead. The
-    # teardown is what makes tmux attach return, so the hold reaches its
-    # TERM while this is still running.
+    # the hold's TERM is ignored once the teardown has begun
     trap '' TERM
     _sandy_ew_teardown
     _sandy_ew_write "$(printf 'failed\t%s\t%s\t%s' "$_SANDY_EW_LABEL" "$_SANDY_EW_RC" "$_SANDY_EW_MSG")" || true
     trap - TERM
     return 1
 }
-# After a failed window. A daemon container keeps idling, for a bounded
-# time: exiting at once would let --restart unless-stopped restart it, losing
-# the tmpfs verdict, and the client would report a crash loop. A supervisor
-# (sandy --start) polls the verdict every 0.25s and removes the container
-# within about a second, so the client exits 6. With NO supervisor (the
-# container came back after a host reboot or a docker restart, under its
-# restart policy) nothing ever would: the container would idle sessionless
-# forever. So after _SANDY_EW_IDLE_S seconds still alive, it exits 1, and the
-# restart policy retries the launch, as it did before 2.9.0. The container
-# cannot see whether a supervisor exists (its pid is a host-side label); the
-# supervisor's removal of the container IS the acknowledgement.
-# Interactively, the message goes to the ordinary terminal (tmux has exited)
+# After a failed window. A daemon container keeps idling for a bounded time:
+# exiting at once would let --restart unless-stopped restart it and lose the
+# tmpfs verdict. A supervisor (sandy --start) removes the container within
+# about a second, so the client exits 6. With none (the container came back
+# after a host reboot) it exits 1 after _SANDY_EW_IDLE_S, and the restart
+# policy retries the launch. Interactively the message goes to the terminal
 # and the launch exits 1.
 _SANDY_EW_IDLE_S=60
 _sandy_ew_fail_exit() {
@@ -2195,7 +2281,7 @@ if [ "$_sandy_is_headless" != "true" ] && [ "${SANDY_REMOTE_CONTROL:-false}" != 
 # entry must not interrupt the resume prompts and jobs they create, and a
 # torn-down launch would send each resume prompt again next time. So it is
 # `passed` before new-session, and these launches save nothing.
-if [ "${SANDY_CLAUDE_SESSIONS_ACTIVE:-0}" = "1" ] && [ "$_sandy_is_headless" != "true" ] && [ "${SANDY_REMOTE_CONTROL:-false}" != "true" ]; then
+if [ "${SANDY_CLAUDE_SESSIONS_ACTIVE:-0}" = "1" ] && [ "$_sandy_is_headless" != "true" ] && [ "${SANDY_REMOTE_CONTROL:-false}" != "true" ]; then _SANDY_EW_EARLY=1   # entries only: the hold finishes an agy verdict
     _sandy_entry_window || _sandy_ew_fail_exit
     _sandy_claude_sessions_up
 fi

@@ -1125,15 +1125,25 @@ _sandy_stage_commit() {   # $1 = target path
 # fallback for an image whose user-setup.sh predates the protocol (and the
 # test suite), and it is then exactly the old behaviour, hazard included.
 _sandy_launch_apply_staged() {   # $1 = sandbox dir; applies THIS launch's id only
-    local _f _t _i="$_sandy_launch_id"
+    local _f _t _d _i="$_sandy_launch_id"
     case "$_i" in ""|*[!A-Za-z0-9]*) return 0 ;; esac
     for _f in "$1"/claude/.*.sandy-launch."$_i" "$1"/claude/*.sandy-launch."$_i" "$1"/claude/hooks/*.sandy-launch."$_i" \
-              "$1"/gemini/*.sandy-launch."$_i" "$1"/codex/*.sandy-launch."$_i" \
-              "$1"/antigravity/gemini/antigravity-cli/*.sandy-launch."$_i"; do
+              "$1"/gemini/*.sandy-launch."$_i" "$1"/codex/*.sandy-launch."$_i"; do
         if [ ! -e "$_f" ] || [ -L "$_f" ]; then continue; fi
         _t="${_f%.sandy-launch.*}"
         if [ -d "$_f" ]; then rm -rf "$_t"; fi
         mv -f "$_f" "$_t"
+    done
+    # agy's home is agent-writable: a link planted at antigravity-cli or its
+    # cache must not make this glob reach outside the sandbox (#169, #611).
+    for _d in "$1"/antigravity/gemini/antigravity-cli "$1"/antigravity/gemini/antigravity-cli/cache; do
+        if _sandy_path_symlink_component "$1" "$_d" >/dev/null || [ ! -d "$_d" ]; then continue; fi
+        for _f in "$_d"/*.sandy-launch."$_i"; do
+            if [ ! -e "$_f" ] || [ -L "$_f" ]; then continue; fi
+            _t="${_f%.sandy-launch.*}"
+            if [ -d "$_f" ]; then rm -rf "$_t"; fi
+            mv -f "$_f" "$_t"
+        done
     done
 }
 # Write stdin to $1 as a NEW file renamed into place: the temp is created
@@ -1273,6 +1283,95 @@ _sandy_json_set_top() {
     ' "$_f"
 }
 
+# Add a string to a top-level array of a JSON object file without node or jq
+# (#611, step 10: agy's trustedWorkspaces). Usage:
+#   _sandy_json_array_add_top FILE KEY VALUE > NEWFILE
+# Same tokenizer and refusals as _sandy_json_set_top (one awk, no other
+# process). KEY matches [A-Za-z_][A-Za-z0-9_]*, VALUE [A-Za-z0-9_.:@/+ -]*
+# (else rc 2). KEY absent: inserted as ["VALUE"]. KEY an array: VALUE appended,
+# unless a string element equals it byte for byte (rc 3, nothing printed).
+# KEY anything else, or a parse failure: rc 2, one line on stderr.
+_sandy_json_array_add_top() {
+    local _f="$1" _k="$2" _v="$3"
+    case "$_k" in ""|[!A-Za-z_]*|*[!A-Za-z0-9_]*) echo "bad key: $_k" >&2; return 2 ;; esac
+    case "$_v" in *[!A-Za-z0-9_.:@/+\ -]*) echo "the value needs node or jq" >&2; return 2 ;; esac
+    [ -s "$_f" ] || { echo "empty file" >&2; return 2; }
+    awk -v key="$_k" -v val="$_v" '
+        function fail(m) { print m | "cat 1>&2"; bad = 1; exit 2 }
+        function ws(ch) { return ch == " " || ch == "\t" || ch == "\r" || ch == "\n" }
+        BEGIN { RS = "\001" }
+        { s = s $0 }
+        END {
+            if (bad) exit 2
+            if (NR > 1) fail("the file contains a control character")
+            n = length(s); i = 1
+            while (i <= n && ws(substr(s, i, 1))) i++
+            if (substr(s, i, 1) != "{") fail("not a JSON object")
+            open = i; depth = 0; cl = 0; cnt = 0; v = 0; members = 0
+            for (; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (c == "\"") {
+                    j = i + 1; str = ""; esc = 0
+                    while (j <= n) {
+                        d = substr(s, j, 1)
+                        if (d == "\\") { esc = 1; str = str d substr(s, j + 1, 1); j += 2; continue }
+                        if (d == "\"") break
+                        str = str d; j++
+                    }
+                    if (j > n) fail("unterminated string")
+                    if (depth == 1) {
+                        k = j + 1
+                        while (k <= n && ws(substr(s, k, 1))) k++
+                        if (substr(s, k, 1) == ":") {
+                            if (esc) fail("a top-level key contains an escape")
+                            members = 1
+                            if (str == key) {
+                                cnt++
+                                v = k + 1
+                                while (v <= n && ws(substr(s, v, 1))) v++
+                            }
+                        }
+                    }
+                    i = j; continue
+                }
+                if (c == "{" || c == "[") depth++
+                else if (c == "}" || c == "]") { depth--; if (depth == 0) { cl = i; break } }
+            }
+            if (!cl) fail("unbalanced brackets")
+            for (t = cl + 1; t <= n; t++) if (!ws(substr(s, t, 1))) fail("data after the object")
+            if (cnt > 1) fail("key " key " appears more than once")
+            if (cnt == 0) {
+                ins = "\"" key "\": [\"" val "\"]" (members ? "," : "")
+                printf "%s", substr(s, 1, open) ins substr(s, open + 1)
+                exit 0
+            }
+            if (substr(s, v, 1) != "[") fail("key " key " is not a list")
+            j = v + 1; d = 1; nonempty = 0; found = 0; ac = 0
+            while (j <= n) {
+                c = substr(s, j, 1)
+                if (ws(c)) { j++; continue }
+                if (c == "\"") {
+                    e = j + 1
+                    while (e <= n && substr(s, e, 1) != "\"") { if (substr(s, e, 1) == "\\") e++; e++ }
+                    if (e > n) fail("unterminated string")
+                    if (d == 1 && substr(s, j + 1, e - j - 1) == val) found = 1
+                    nonempty = 1; j = e + 1; continue
+                }
+                if (c == "[" || c == "{") { d++; nonempty = 1 }
+                else if (c == "]" || c == "}") { d--; if (d == 0) { ac = j; break } }
+                else nonempty = 1
+                j++
+            }
+            if (!ac) fail("unbalanced brackets")
+            if (found) exit 3
+            p = ac - 1
+            while (p > v && ws(substr(s, p, 1))) p--
+            printf "%s", substr(s, 1, p) (nonempty ? ", " : "") "\"" val "\"" substr(s, p + 1)
+            exit 0
+        }
+    ' "$_f"
+}
+
 # Boolean form of the above, kept for the #505 settings seed. Usage:
 #   _sandy_json_force_top_true FILE KEY... > NEWFILE
 _sandy_json_force_top_true() {
@@ -1406,6 +1505,19 @@ _sandy_protected_files() {
 .claude/settings.local.json
 .gemini/settings.json
 .gemini/.env
+.gemini/config.json
+.agents/hooks.json
+.agents/mcp_config.json
+.agents/plugins.json
+.agent/hooks.json
+.agent/mcp_config.json
+.agent/plugins.json
+_agents/hooks.json
+_agents/mcp_config.json
+_agents/plugins.json
+_agent/hooks.json
+_agent/mcp_config.json
+_agent/plugins.json
 EOF
 }
 # Top-level .git files that can trigger host-side code execution if tampered.
@@ -2510,6 +2622,10 @@ _sandy_protected_dirs() {
 .claude/hooks
 .sandy
 .mirror
+.agents/plugins
+.agent/plugins
+_agents/plugins
+_agent/plugins
 EOF
     [ "${SANDY_ALLOW_WORKFLOW_EDIT:-0}" = "1" ] || echo ".github/workflows"
 }
@@ -2547,6 +2663,17 @@ _sandy_overlay_detect_dirs() {
 .gemini/skills
 .gemini/policies
 .agents/skills
+.agents/agents
+.agents/rules
+.agent/skills
+.agent/agents
+.agent/rules
+_agents/skills
+_agents/agents
+_agents/rules
+_agent/skills
+_agent/agents
+_agent/rules
 EOF
 }
 # The agent whose overlay covers a _sandy_overlay_detect_dirs entry: the
@@ -2558,11 +2685,19 @@ EOF
 # session, so they name no agent (and _sandy_agent_has "" is false).
 _sandy_overlay_detect_agent() {
     case "$1" in
-        # .agents/skills is named explicitly because several agent CLIs read
-        # it: a future `.agents/*) echo <agent>` arm must not capture it
-        # silently. Antigravity (3.0) will also need .agents/rules,
-        # .agents/workflows and the legacy .agent/ decided then.
-        .claude/skills|.gemini/agents|.gemini/skills|.gemini/policies|.agents/skills) ;;
+        # The agy dirs are named explicitly because several agent CLIs read
+        # them: a future `.agents/*) echo <agent>` arm must not capture one
+        # silently. Antigravity CLI on the host reads skills, subagents and
+        # rules from .agents, .agent, _agents and _agent; those twelve named
+        # subdirs are detection-only and never overlaid. hooks.json,
+        # mcp_config.json, plugins.json and plugins/ in them are protected
+        # :ro; loose manifests and other folders there are not watched (the
+        # same as loose files under .claude/).
+        .claude/skills|.gemini/agents|.gemini/skills|.gemini/policies|\
+        .agents/skills|.agents/agents|.agents/rules|\
+        .agent/skills|.agent/agents|.agent/rules|\
+        _agents/skills|_agents/agents|_agents/rules|\
+        _agent/skills|_agent/agents|_agent/rules) ;;
         .claude/*) echo claude ;;
         .gemini/*) echo gemini ;;
     esac
@@ -4227,6 +4362,19 @@ _sandy_uchg_files() {
 .claude/settings.local.json
 .gemini/settings.json
 .gemini/.env
+.gemini/config.json
+.agents/hooks.json
+.agents/mcp_config.json
+.agents/plugins.json
+.agent/hooks.json
+.agent/mcp_config.json
+.agent/plugins.json
+_agents/hooks.json
+_agents/mcp_config.json
+_agents/plugins.json
+_agent/hooks.json
+_agent/mcp_config.json
+_agent/plugins.json
 .mcp.json
 .envrc
 .pre-commit-config.yaml
@@ -5405,8 +5553,11 @@ _sandy_session_end_protected_report() {
     local _new_protected _changed_protected _replaced_protected _pd _pf _fp0 _cfg_hooks
     local _sandy_df_flagged _rm_args _rm_links _seen_links _e _p _lnk _tgt _lhex0 _lhex _hchg
     # One measurement of each directory for the whole report (_sandy_path_identity).
-    local _SANDY_PI_CACHE=1 _SANDY_PI_K _SANDY_PI_V
+    local _SANDY_PI_CACHE=1 _SANDY_PI_K _SANDY_PI_V _agy_rec=""
     _SANDY_PI_K=(); _SANDY_PI_V=()
+    # A snapshot from before 2.13.0 never recorded the antigravity paths: judging
+    # them against it would call an old, existing entry new (#611, step 10).
+    ! _sandy_snap_scan "$_snapf" = '#agy-paths-recorded' || _agy_rec=1
     # Detect protected-path appearances: with the hybrid mount model, an
     # absent protected dir gets no in-session protection — an agent can
     # `mkdir .vscode/` and write into it, and the writes land on the host
@@ -5435,6 +5586,11 @@ _sandy_session_end_protected_report() {
         fi
         while IFS= read -r _pd; do
             [ -z "$_pd" ] && continue
+            if [ -z "$_agy_rec" ]; then
+                case "$_pd" in
+                    .gemini/config.json|.agents/hooks.json|.agents/mcp_config.json|.agents/plugins.json|.agents/plugins|.agents/agents|.agents/rules|.agent/hooks.json|.agent/mcp_config.json|.agent/plugins.json|.agent/plugins|.agent/skills|.agent/agents|.agent/rules|_agents/hooks.json|_agents/mcp_config.json|_agents/plugins.json|_agents/plugins|_agents/skills|_agents/agents|_agents/rules|_agent/hooks.json|_agent/mcp_config.json|_agent/plugins.json|_agent/plugins|_agent/skills|_agent/agents|_agent/rules) continue ;;
+                esac
+            fi
             # Only flag dirs that DIDN'T exist at launch but DO now (with content).
             # One that existed at launch is reported only if the session REPLACED
             # it (a separate list: it was the user's, so no removal is offered).
@@ -5468,6 +5624,11 @@ _sandy_session_end_protected_report() {
         # persists to the host workspace and otherwise goes unreported.
         while IFS= read -r _pf; do
             [ -z "$_pf" ] && continue
+            if [ -z "$_agy_rec" ]; then
+                case "$_pf" in
+                    .gemini/config.json|.agents/hooks.json|.agents/mcp_config.json|.agents/plugins.json|.agents/plugins|.agents/agents|.agents/rules|.agent/hooks.json|.agent/mcp_config.json|.agent/plugins.json|.agent/plugins|.agent/skills|.agent/agents|.agent/rules|_agents/hooks.json|_agents/mcp_config.json|_agents/plugins.json|_agents/plugins|_agents/skills|_agents/agents|_agents/rules|_agent/hooks.json|_agent/mcp_config.json|_agent/plugins.json|_agent/plugins|_agent/skills|_agent/agents|_agent/rules) continue ;;
+                esac
+            fi
             if _sandy_snap_scan "$_snapf" = "$_pf"; then
                 if _sandy_replaced_since_launch "$_pf" "$_snapf"; then
                     _replaced_protected+=("$_pf")
@@ -5564,12 +5725,16 @@ _sandy_session_end_protected_report() {
             printf "${YELLOW}[sandy]${NC} IDE/shell/tool configs on project open or next use, and these are\n" >&2
             printf "${YELLOW}[sandy]${NC} read by the agent CLI on your host at its next start: .mcp.json,\n" >&2
             printf "${YELLOW}[sandy]${NC} .claude/settings*.json, .claude/commands, .claude/agents, .claude/plugins,\n" >&2
-            printf "${YELLOW}[sandy]${NC} .claude/skills, .claude/hooks, .gemini/settings.json, .gemini/.env, .gemini/commands,\n" >&2
-            printf "${YELLOW}[sandy]${NC} .gemini/extensions, .gemini/agents, .gemini/skills, .gemini/policies, .agents/skills\n" >&2
-            printf "${YELLOW}[sandy]${NC} and .mirror. Most are kept away from your host workspace (read-only, or a\n" >&2
-            printf "${YELLOW}[sandy]${NC} sandbox-only copy) only when they exist at launch and their agent runs;\n" >&2
-            printf "${YELLOW}[sandy]${NC} .claude/skills, .gemini/agents, .gemini/skills, .gemini/policies and .agents/skills\n" >&2
-            printf "${YELLOW}[sandy]${NC} never are.\n" >&2
+            printf "${YELLOW}[sandy]${NC} .claude/skills, .claude/hooks, .gemini/settings.json, .gemini/.env, .gemini/config.json,\n" >&2
+            printf "${YELLOW}[sandy]${NC} .gemini/commands, .gemini/extensions, .gemini/agents, .gemini/skills, .gemini/policies,\n" >&2
+            printf "${YELLOW}[sandy]${NC} .agents/skills, .agents/agents, .agents/rules, .agents/plugins, .agent/skills,\n" >&2
+            printf "${YELLOW}[sandy]${NC} .agent/agents, .agent/rules, .agent/plugins, _agents/skills, _agents/agents,\n" >&2
+            printf "${YELLOW}[sandy]${NC} _agents/rules, _agents/plugins, _agent/skills, _agent/agents, _agent/rules,\n" >&2
+            printf "${YELLOW}[sandy]${NC} _agent/plugins, hooks.json, mcp_config.json and plugins.json in .agents, .agent,\n" >&2
+            printf "${YELLOW}[sandy]${NC} _agents and _agent, and .mirror. Most are kept away from your host workspace\n" >&2
+            printf "${YELLOW}[sandy]${NC} (read-only, or a sandbox-only copy) only when they exist at launch and their agent\n" >&2
+            printf "${YELLOW}[sandy]${NC} runs; .claude/skills, .gemini/agents, .gemini/skills, .gemini/policies and the\n" >&2
+            printf "${YELLOW}[sandy]${NC} skills, agents and rules dirs in .agents, .agent, _agents and _agent never are.\n" >&2
             if [ -n "$_rm_args" ] || [ -n "$_rm_links" ]; then
                 printf "${YELLOW}[sandy]${NC} Review the content before any of those operations. To remove:\n" >&2
                 if [ -n "$_rm_args" ]; then
@@ -15225,6 +15390,7 @@ export HOME=/home/sandy
 # Convenience: _sandy_has_X returns true if agent X is in the comma-separated SANDY_AGENT list.
 _sandy_has_claude()   { case ",${SANDY_AGENT:-claude}," in *,claude,*)   return 0 ;; esac; return 1; }
 _sandy_has_gemini()   { case ",${SANDY_AGENT:-claude}," in *,gemini,*)   return 0 ;; esac; return 1; }
+_sandy_has_antigravity() { case ",${SANDY_AGENT:-claude}," in *,antigravity,*) return 0 ;; esac; return 1; }
 _sandy_has_codex()    { case ",${SANDY_AGENT:-claude}," in *,codex,*)    return 0 ;; esac; return 1; }
 _sandy_has_mirror()   { case ",${SANDY_AGENT:-claude}," in *,mirror,*)   return 0 ;; esac; return 1; }
 _sandy_has_opencode() { case ",${SANDY_AGENT:-claude}," in *,opencode,*) return 0 ;; esac; return 1; }
@@ -15256,7 +15422,8 @@ case "${SANDY_LAUNCH_ID:-}" in
         for _sl in "$HOME"/.claude/.*.sandy-launch."$SANDY_LAUNCH_ID" "$HOME"/.claude/*.sandy-launch."$SANDY_LAUNCH_ID" \
                    "$HOME"/.claude/hooks/*.sandy-launch."$SANDY_LAUNCH_ID" "$HOME"/.gemini/*.sandy-launch."$SANDY_LAUNCH_ID" \
                    "$HOME"/.codex/*.sandy-launch."$SANDY_LAUNCH_ID" \
-                   "$HOME"/.gemini/antigravity-cli/*.sandy-launch."$SANDY_LAUNCH_ID"; do
+                   "$HOME"/.gemini/antigravity-cli/*.sandy-launch."$SANDY_LAUNCH_ID" \
+                   "$HOME"/.gemini/antigravity-cli/cache/*.sandy-launch."$SANDY_LAUNCH_ID"; do
             if [ ! -e "$_sl" ] || [ -L "$_sl" ]; then continue; fi
             _slt="${_sl%.sandy-launch.*}"
             if [ -d "$_sl" ]; then rm -rf "$_slt"; fi
@@ -17217,28 +17384,16 @@ _sandy_start_entries() {
 }
 
 # BEGIN entry window
-# ---- the startup window runs ALONGSIDE the agent (B5, decision D1 = d) ----
-#
-# Until 2.9.0 the window above ran before the first pane existed, so every
-# launch with a long-running entry waited the full 5s before the agent even
-# started. It now runs after the panes exist. Every entry still gets at least
-# 5s; the agent boots during them instead of after them.
-#
-# The result is a VERDICT FILE, $HOME/.sandy-entry-window, on the /home/sandy
-# tmpfs: container-only (the host never writes it) and fresh on every
-# container start, so a verdict from an earlier container cannot exist.
-#   pending                         written BEFORE the first new-session,
-#                                   in every interactive or daemon launch,
-#                                   with or without entries; a launch whose
-#                                   write fails refuses before tmux.
-#   passed                          the window ended with no non-zero first
-#                                   exit. Final.
-#   failed<TAB>label<TAB>rc<TAB>msg written only AFTER teardown has finished,
-#                                   so "failed" also means "the agents are
-#                                   gone; docker rm -f is safe".
-# The agent can forge it (same uid). It is a report, like .sandy-sessions.tsv:
-# it decides an exit code, never what runs. Every writer goes through a temp
-# file and mv, so a reader never sees a torn verdict.
+# The startup window runs alongside the agent (B5, D1 = d), after the panes
+# exist; every entry still gets at least 5s. The result is a VERDICT FILE,
+# $HOME/.sandy-entry-window, on the container-only /home/sandy tmpfs (fresh on
+# every container start):
+#   pending                         written before the first new-session
+#   passed                          no non-zero first exit. Final.
+#   failed<TAB>label<TAB>rc<TAB>msg written only AFTER teardown finished, so
+#                                   "failed" also means "docker rm -f is safe".
+# The agent can forge it (same uid): it decides an exit code, never what runs.
+# Writers go through a temp file and mv, so a reader never sees a torn verdict.
 _SANDY_EW_FILE="$HOME/.sandy-entry-window"
 _sandy_ew_write() {
     local _t
@@ -17296,37 +17451,133 @@ _sandy_ew_teardown() {
     done
     tmux kill-server 2>/dev/null || true
 }
-# The window itself. Returns 0 once it has written `passed`, 1 once it has
-# torn the session down and written `failed`.
+# BEGIN agy screens
+# NAME|KIND|ERE for agy 1.5.27 (#611); the LOWEST matching capture line decides.
+_SANDY_AGY_READY_S=90
+_sandy_agy_screen_rows() {
+    local _ln
+    while IFS= read -r _ln; do printf '%s\n' "$_ln"; done <<'EOF'
+ready|ready|^\? for shortcuts( |$)
+signin|blocking|^ *(Select login method:|No authentication methods available\.)
+settings-error|blocking|Settings Error$
+trust|blocking|^Do you trust the contents of this project\?$
+colour|blocking|^Choose your color scheme:
+tos|blocking|^Terms of Service & Data Use$
+EOF
+}
+# END agy screens
+_sandy_agy_classify() {
+    local _c _row _r _kind _n _best=0 _bn="" _bk="" _last
+    _c="$(mktemp "${TMPDIR:-/tmp}/sandy-agy.XXXXXX" 2>/dev/null)" || { echo wait; return 0; }
+    sed -e 's/\r$//' -e 's/[[:space:]]*$//' "$1" > "$_c" 2>/dev/null || true
+    while IFS= read -r _row; do
+        _r="${_row#*|}"; _kind="${_r%%|*}"
+        _n="$(grep -n -E -e "${_r#*|}" "$_c" 2>/dev/null | tail -n 1 || true)"; _n="${_n%%:*}"
+        case "$_n" in ''|*[!0-9]*) continue ;; esac
+        if [ "$_n" -gt "$_best" ] || { [ "$_n" -eq "$_best" ] && [ "$_bk" = ready ] && [ "$_kind" = blocking ]; }; then
+            _best="$_n"; _bn="${_row%%|*}"; _bk="$_kind"
+        fi
+    done < <(_sandy_agy_screen_rows)
+    _last="$(grep -v '^$' "$_c" 2>/dev/null | tail -n 1 || true)"; rm -f "$_c"
+    if [ "$_best" -gt 0 ]; then
+        if [ "$_bk" = ready ]; then echo ready; else echo "blocking:$_bn"; fi
+    else
+        case "$_last" in "[sandy] Antigravity CLI exited"*) echo blocking:exited ;; *) echo wait ;; esac
+    fi
+}
+_sandy_agy_ready_owed() {
+    [ "${SANDY_DAEMON:-0}" = "1" ] && _sandy_has_antigravity && [ "${SANDY_LOGIN_AGENT:-}" != antigravity ]
+}
+_sandy_agy_fail_msg() {
+    local _v _w _f
+    _v="$(head -c 32 /opt/antigravity/.version 2>/dev/null | LC_ALL=C tr -cd '0-9.' || true)"
+    _f="Run 'sandy --agent antigravity' once on a terminal in this workspace and answer it, then 'sandy --start' again. If it comes back, this agy release changed its first-run screens: report it (#611)."
+    case "$1" in
+        signin) _w="its sign-in screen (the sign-in saved in this sandbox may have expired or been revoked)"
+            _f="Run 'sandy --login antigravity' on a terminal, then 'sandy --start' again." ;;
+        settings-error) _w="its Settings Error screen"
+            _f="antigravity/gemini/antigravity-cli/settings.json in this sandbox holds a value agy rejects; fix or remove it." ;;
+        exited|gone) _w="that agy exited"
+            _f="Run 'sandy --agent antigravity' on a terminal in this workspace to see why." ;;
+        wait) _w="a screen sandy does not recognise" ;;
+        *) _w="a first-run screen sandy did not get past ($1)" ;;
+    esac
+    _SANDY_EW_LABEL="agent:antigravity"; _SANDY_EW_RC=0
+    _SANDY_EW_MSG="Antigravity CLI (agy ${_v:-unknown}) did not reach its prompt within ${_SANDY_AGY_READY_S}s: its pane shows $_w. $_f"
+}
+# 0 ready, 1 failed (_SANDY_EW_* set), 2 unknown (never ready, never a teardown)
+_sandy_agy_ready_wait() {
+    local _t="" _d _end _polls=0 _unk=0 _rc _list _l _id _cls _pu _all _fst _seen _ready=" " _tb=$'\t' _k
+    local -A _sc=() _sn=() _lc=()
+    command -v timeout >/dev/null 2>&1 && _t="timeout -k 1 3"
+    _d="$(mktemp -d "${TMPDIR:-/tmp}/sandy-agy.XXXXXX" 2>/dev/null)" || return 2
+    _end=$((SECONDS + _SANDY_AGY_READY_S))
+    while :; do
+        _polls=$((_polls + 1)); _pu=0; _all=1; _fst=""; _seen=0; _rc=0
+        _list="$($_t tmux list-panes -s -t sandy -F "#{pane_id}${_tb}#{@sandy_pane_agent}" 2>/dev/null)" || _rc=$?
+        if [ "$_rc" != 0 ]; then _pu=1; else
+            while IFS= read -r _l; do
+                [ "${_l#*"$_tb"}" = antigravity ] || continue
+                _id="${_l%%"$_tb"*}"; _seen=1
+                case "$_ready" in *" $_id "*) continue ;; esac
+                _rc=0; $_t tmux capture-pane -p -t "$_id" > "$_d/c" 2>/dev/null || _rc=$?
+                if [ "$_rc" != 0 ]; then _pu=1; _all=0; continue; fi
+                _cls="$(_sandy_agy_classify "$_d/c")"; _lc[$_id]="$_cls"
+                [ "$_cls" = ready ] && { _ready="$_ready$_id "; continue; }
+                _all=0; [ -n "$_fst" ] || _fst="$_id"
+                if [ "$_cls" != wait ] && [ "${_sn[$_id]:-}" = "$_cls" ]; then _sc[$_id]=$((${_sc[$_id]} + 1)); else _sn[$_id]="$_cls"; _sc[$_id]=1; fi
+                [ "$_cls" != wait ] && [ "${_sc[$_id]}" -ge 4 ] && { rm -rf "$_d"; _sandy_agy_fail_msg "${_cls#blocking:}"; return 1; }
+            done <<< "$_list"
+            if [ "$_seen" = 0 ]; then
+                _all=0; _fst=gone; _lc[gone]=blocking:gone
+                if [ "${_sn[gone]:-}" = gone ]; then _sc[gone]=$((_sc[gone] + 1)); else _sn[gone]=gone; _sc[gone]=1; fi
+                [ "${_sc[gone]}" -ge 4 ] && { rm -rf "$_d"; _sandy_agy_fail_msg gone; return 1; }
+            fi
+        fi
+        if [ "$_pu" = 1 ]; then _unk=$((_unk + 1)); else _unk=0; fi
+        [ "$_pu$_all$_seen" = 011 ] && { rm -rf "$_d"; return 0; }
+        if [ "$SECONDS" -ge "$_end" ]; then
+            rm -rf "$_d"
+            [ "$_unk" -gt 0 ] && [ "$_unk" -ge $((_polls < 3 ? _polls : 3)) ] && return 2
+            _k="${_lc[${_fst:-gone}]:-wait}"
+            _sandy_agy_fail_msg "${_k#blocking:}"; return 1
+        fi
+        sleep 0.5
+    done
+}
+# 0 = passed written, 1 = torn down and failed written. _SANDY_EW_EARLY=1 leaves an
+# antigravity verdict pending (the hold's call finishes it after the panes exist).
 _sandy_entry_window() {
+    local _arc=0 _early=""
+    # The named-sessions call asks for entries-only through _SANDY_EW_EARLY (one call only).
+    [ -z "${_SANDY_EW_EARLY:-}" ] || _early=entries-only
+    _SANDY_EW_EARLY=""
     _SANDY_EW_LABEL=""; _SANDY_EW_RC=""; _SANDY_EW_MSG=""
     if _sandy_await_entries ${_SANDY_EW_ARGS[@]+"${_SANDY_EW_ARGS[@]}"}; then
-        _sandy_ew_write passed || true
-        return 0
+        _SANDY_EW_ARGS=()
+        if _sandy_agy_ready_owed; then
+            [ "$_early" = entries-only ] && return 0
+            _sandy_agy_ready_wait || _arc=$?
+            if [ "$_arc" = 2 ]; then
+                sandy_err "the antigravity pane did not answer within ${_SANDY_AGY_READY_S}s; the session is left running and --start does not report it ready."
+                return 0
+            fi
+        fi
+        if [ "$_arc" = 0 ]; then _sandy_ew_write passed || true; return 0; fi
     fi
-    # From here the teardown must finish. _sandy_hold_session sends TERM to
-    # stop a watcher whose window is still running; once teardown has begun
-    # that TERM is ignored, and the hold waits for the verdict instead. The
-    # teardown is what makes tmux attach return, so the hold reaches its
-    # TERM while this is still running.
+    # the hold's TERM is ignored once the teardown has begun
     trap '' TERM
     _sandy_ew_teardown
     _sandy_ew_write "$(printf 'failed\t%s\t%s\t%s' "$_SANDY_EW_LABEL" "$_SANDY_EW_RC" "$_SANDY_EW_MSG")" || true
     trap - TERM
     return 1
 }
-# After a failed window. A daemon container keeps idling, for a bounded
-# time: exiting at once would let --restart unless-stopped restart it, losing
-# the tmpfs verdict, and the client would report a crash loop. A supervisor
-# (sandy --start) polls the verdict every 0.25s and removes the container
-# within about a second, so the client exits 6. With NO supervisor (the
-# container came back after a host reboot or a docker restart, under its
-# restart policy) nothing ever would: the container would idle sessionless
-# forever. So after _SANDY_EW_IDLE_S seconds still alive, it exits 1, and the
-# restart policy retries the launch, as it did before 2.9.0. The container
-# cannot see whether a supervisor exists (its pid is a host-side label); the
-# supervisor's removal of the container IS the acknowledgement.
-# Interactively, the message goes to the ordinary terminal (tmux has exited)
+# After a failed window. A daemon container keeps idling for a bounded time:
+# exiting at once would let --restart unless-stopped restart it and lose the
+# tmpfs verdict. A supervisor (sandy --start) removes the container within
+# about a second, so the client exits 6. With none (the container came back
+# after a host reboot) it exits 1 after _SANDY_EW_IDLE_S, and the restart
+# policy retries the launch. Interactively the message goes to the terminal
 # and the launch exits 1.
 _SANDY_EW_IDLE_S=60
 _sandy_ew_fail_exit() {
@@ -17399,7 +17650,7 @@ if [ "$_sandy_is_headless" != "true" ] && [ "${SANDY_REMOTE_CONTROL:-false}" != 
 # entry must not interrupt the resume prompts and jobs they create, and a
 # torn-down launch would send each resume prompt again next time. So it is
 # `passed` before new-session, and these launches save nothing.
-if [ "${SANDY_CLAUDE_SESSIONS_ACTIVE:-0}" = "1" ] && [ "$_sandy_is_headless" != "true" ] && [ "${SANDY_REMOTE_CONTROL:-false}" != "true" ]; then
+if [ "${SANDY_CLAUDE_SESSIONS_ACTIVE:-0}" = "1" ] && [ "$_sandy_is_headless" != "true" ] && [ "${SANDY_REMOTE_CONTROL:-false}" != "true" ]; then _SANDY_EW_EARLY=1   # entries only: the hold finishes an agy verdict
     _sandy_entry_window || _sandy_ew_fail_exit
     _sandy_claude_sessions_up
 fi
@@ -18099,7 +18350,14 @@ _sandy_ew_failure_text() {
 # #547; before, it was `echo -e`, which turned a literal backslash-033 back
 # into a real ESC after _sandy_ew_failure_text removed the control bytes).
 _sandy_ew_report() {
-    printf "${RED:-}[sandy]${NC:-} %s\n" "A feature entry exited during its startup window: $(_sandy_ew_failure_text "$1")" >&2
+    local _v="${1#*$'\t'}"
+    _v="${_v%%$'\t'*}"
+    # A label starting agent: is a verdict about an agent pane (agent:antigravity),
+    # not about a feature entry; it is compared here and never printed.
+    case "$_v" in
+        agent:*) printf "${RED:-}[sandy]${NC:-} %s\n" "An agent did not reach its prompt during the startup window: $(_sandy_ew_failure_text "$1")" >&2 ;;
+        *) printf "${RED:-}[sandy]${NC:-} %s\n" "A feature entry exited during its startup window: $(_sandy_ew_failure_text "$1")" >&2 ;;
+    esac
 }
 # Supervisor half: after `docker run -d`, poll the verdict every 0.25s, for at
 # most 120s and only while the container runs. Returns 1 on `failed`, after
@@ -20525,6 +20783,13 @@ fi
 # passes --agent itself; this catches the internal variable set by hand.
 if [ -n "${SANDY_LOGIN_AGENT:-}" ] && [ "$SANDY_AGENT" != "$SANDY_LOGIN_AGENT" ]; then
     error "A '$SANDY_LOGIN_AGENT' login session must run SANDY_AGENT=$SANDY_LOGIN_AGENT alone (got '$SANDY_AGENT')."
+    exit 1
+fi
+# agy's sign-in is a screen to answer: with stdin not a terminal nobody can.
+# (After the shape checks above, so a malformed carrier keeps its own message.)
+if [ "${SANDY_LOGIN_AGENT:-}" = antigravity ] && [ ! -t 0 ]; then
+    error "An Antigravity sign-in session needs an interactive terminal: agy's sign-in is a screen to answer, and with stdin not a terminal nobody can answer it. Run 'sandy --login antigravity' from a terminal."
+    _sandy_daemon_fatal
     exit 1
 fi
 if ! _sandy_agent_has claude && [ -n "${SANDY_SKILL_PACKS:-}" ]; then
@@ -23346,8 +23611,14 @@ fi
 # no other launch, and no container of this sandbox, is using any of it.
 rm -rf "$SANDBOX_DIR/launch" "$SANDBOX_DIR"/claude/.*.sandy-launch.* "$SANDBOX_DIR"/claude/*.sandy-launch.* \
        "$SANDBOX_DIR"/claude/hooks/*.sandy-launch.* "$SANDBOX_DIR"/gemini/*.sandy-launch.* \
-       "$SANDBOX_DIR"/codex/*.sandy-launch.* \
-       "$SANDBOX_DIR"/antigravity/gemini/antigravity-cli/*.sandy-launch.* 2>/dev/null || true
+       "$SANDBOX_DIR"/codex/*.sandy-launch.* 2>/dev/null || true
+# The agy dirs are agent-writable, so each is swept only when no component down
+# to it is a link (the glob would otherwise reach through one, #169, #611).
+for _p in "$SANDBOX_DIR/antigravity/gemini/antigravity-cli" "$SANDBOX_DIR/antigravity/gemini/antigravity-cli/cache"; do
+    if ! _sandy_path_symlink_component "$SANDBOX_DIR" "$_p" >/dev/null && [ -d "$_p" ]; then
+        rm -rf "$_p"/*.sandy-launch.* 2>/dev/null || true
+    fi
+done
 # macOS file locks a session that never reached its cleanup left set: the
 # workspace lock is held, so no session of this workspace is running, and the
 # record is stale. Cleared before any of sandy's own writes into the workspace,
@@ -26667,6 +26938,215 @@ _sandy_agy_settings_sync() {
     return 0
 }
 
+# BEGIN agy first-run seeds
+# Seeds that get agy past its first-run screens (#611, step 10), measured on
+# agy 1.5.27 (steps/10-agy-first-run-measurements.md, M2, M7). One row per seed:
+#   REL|KIND|KEY|VALUE
+# REL is under the sandbox's antigravity/gemini (agy's ~/.gemini). KIND:
+#   json-managed    top-level KEY is set to the JSON literal VALUE on every
+#                   launch, whatever it holds (agy itself writes false after
+#                   a headless run or an interrupted first run); other keys
+#                   are kept. Only for files agy keeps for itself, never a
+#                   settings file the user edits.
+#   json-array-add  the JSON string VALUE (@WORKSPACE@ = the container
+#                   workspace path) is added to top-level array KEY when it is
+#                   not there, creating the array when KEY is absent
+_sandy_agy_seed_rows() {
+    local _ln
+    while IFS= read -r _ln; do printf '%s\n' "$_ln"; done <<'EOF'
+antigravity-cli/cache/onboarding.json|json-managed|onboardingComplete|true
+antigravity-cli/settings.json|json-array-add|trustedWorkspaces|@WORKSPACE@
+EOF
+}
+
+# 0 when nobody can answer a screen in this launch's panes: the --start
+# supervisor, or stdin that is not a terminal. (Headless runs have no TUI pane.)
+_sandy_launch_unattended() {
+    [ "${SANDY_DAEMON_SUPERVISOR:-0}" = "1" ] && return 0
+    [ -t 0 ] || return 0
+    return 1
+}
+
+# _sandy_agy_seed_one REL KIND KEY VALUE
+# 0 = written (staged) or nothing to do; 1 = cannot, with _SANDY_AGY_SEED_WHY
+# set to one sentence naming the file and the cause (nothing is printed).
+# _SANDY_AGY_SEED_NOTE is set when a managed file was replaced.
+_sandy_agy_seed_one() {
+    local _rc=0
+    _SANDY_AGY_SEED_BEGAN=""
+    _sandy_agy_seed_one_inner "$@" || _rc=$?
+    # A working copy this call began is dropped on failure; one an earlier
+    # writer staged (settings.json's modelProvider edit) is left alone.
+    if [ "$_rc" != 0 ] && [ -n "$_SANDY_AGY_SEED_BEGAN" ]; then rm -f -- "$_SANDY_AGY_SEED_BEGAN" 2>/dev/null || true; fi
+    return "$_rc"
+}
+_sandy_agy_seed_one_inner() {
+    local _rel="$1" _kind="$2" _key="$3" _val="$4"
+    local _h="$SANDBOX_DIR/antigravity/gemini" _t _w _tmp _d _c _rc=0 _dir _name _tool="" _nf
+    _t="$_h/$_rel"
+    _name="antigravity/gemini/$_rel"
+    _SANDY_AGY_SEED_WHY=""; _SANDY_AGY_SEED_NOTE=""
+    # 1. Walk the directory components, one at a time: never a link, never mkdir -p.
+    _dir="${_rel%/*}"
+    _d="$_h"; _c=""
+    while [ -n "$_dir" ]; do
+        _c="${_dir%%/*}"
+        case "$_dir" in */*) _dir="${_dir#*/}" ;; *) _dir="" ;; esac
+        _d="$_d/$_c"
+        if [ -L "$_d" ]; then
+            rm -f -- "$_d" 2>/dev/null || true
+            warn "Removed a symbolic link at ${_d#$SANDBOX_DIR/}: sandy writes agy's first-run seeds there and never through a link planted in the agent-writable ~/.gemini."
+        fi
+        if [ ! -e "$_d" ] && [ ! -L "$_d" ]; then
+            mkdir -- "$_d" 2>/dev/null || true
+        fi
+        if [ -L "$_d" ] || [ ! -d "$_d" ]; then
+            _SANDY_AGY_SEED_WHY="$_name cannot be written: ${_d#$SANDBOX_DIR/} is not a directory."
+            return 1
+        fi
+    done
+    # 2. The target: a link is removed, anything but a regular file refuses.
+    if [ -L "$_t" ]; then
+        rm -f -- "$_t" 2>/dev/null || true
+        warn "Removed a symbolic link at $_name: sandy writes agy's first-run seeds there and never through a link planted in the agent-writable ~/.gemini."
+    fi
+    if [ -e "$_t" ] && [ ! -f "$_t" ]; then
+        _SANDY_AGY_SEED_WHY="$_name is not a regular file."
+        return 1
+    fi
+    # 3. The working copy: join this launch's staged copy when an earlier writer
+    # made one, else begin one.
+    _w="$(_sandy_staged_name "$_t")"
+    if [ -f "$_w" ] && [ ! -L "$_w" ]; then
+        :
+    else
+        _w="$(_sandy_stage_begin "$_t")" || { _SANDY_AGY_SEED_WHY="$_name cannot be staged."; return 1; }
+        _SANDY_AGY_SEED_BEGAN="$_w"
+    fi
+    _tmp="$_w.sandy-tmp.$$"
+    rm -f "$_tmp"
+    case "$_kind" in
+        json-array-add) _val="${_val//@WORKSPACE@/"$SANDY_WORKSPACE"}" ;;
+    esac
+    if command -v node >/dev/null 2>&1; then _tool=node
+    elif command -v jq >/dev/null 2>&1; then _tool=jq; fi
+    # 4. Edit by kind. Exit codes of the editors: 0 wrote _tmp, 4 nothing to do,
+    # 6 replaced (managed, wrote _tmp), 3 not an object, 5 the key is not a list.
+    case "$_tool:$_kind" in
+        node:json-managed|node:json-array-add)
+            node -e '
+                const fs = require("fs");
+                const [w, out, kind, key, val] = process.argv.slice(1);
+                let txt = ""; try { txt = fs.readFileSync(w, "utf8"); } catch (e) {}
+                let o = {}, replaced = false;
+                if (txt.trim() !== "") {
+                    try { o = JSON.parse(txt); } catch (e) { o = null; }
+                    if (!o || typeof o !== "object" || Array.isArray(o)) o = null;
+                }
+                if (kind === "json-managed") {
+                    const v = JSON.parse(val);
+                    if (o === null) { o = {}; replaced = true; }
+                    else if (Object.prototype.hasOwnProperty.call(o, key) && JSON.stringify(o[key]) === JSON.stringify(v)) process.exit(4);
+                    o[key] = v;
+                } else {
+                    if (o === null) process.exit(3);
+                    if (!Object.prototype.hasOwnProperty.call(o, key)) o[key] = [val];
+                    else if (!Array.isArray(o[key])) process.exit(5);
+                    else if (o[key].includes(val)) process.exit(4);
+                    else o[key].push(val);
+                }
+                fs.writeFileSync(out, JSON.stringify(o, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+                process.exit(replaced ? 6 : 0);
+            ' "$_w" "$_tmp" "$_kind" "$_key" "$_val" >/dev/null 2>&1 || _rc=$? ;;
+        jq:json-managed|jq:json-array-add)
+            if [ ! -s "$_w" ] || [ -z "$(tr -d ' \t\r\n' < "$_w" 2>/dev/null)" ]; then
+                if [ "$_kind" = json-managed ]; then
+                    ( set -C; jq -n --arg k "$_key" --arg v "$_val" '{($k): ($v|fromjson)}' > "$_tmp" ) 2>/dev/null || _rc=1
+                else
+                    ( set -C; jq -n --arg k "$_key" --arg v "$_val" '{($k): [$v]}' > "$_tmp" ) 2>/dev/null || _rc=1
+                fi
+            elif ! jq -e 'type == "object"' "$_w" >/dev/null 2>&1; then
+                if [ "$_kind" = json-managed ]; then
+                    ( set -C; jq -n --arg k "$_key" --arg v "$_val" '{($k): ($v|fromjson)}' > "$_tmp" ) 2>/dev/null && _rc=6 || _rc=1
+                else
+                    _rc=3
+                fi
+            elif [ "$_kind" = json-managed ]; then
+                if jq -e --arg k "$_key" --arg v "$_val" 'has($k) and (.[$k] == ($v|fromjson))' "$_w" >/dev/null 2>&1; then _rc=4
+                else ( set -C; jq --arg k "$_key" --arg v "$_val" '.[$k] = ($v|fromjson)' "$_w" > "$_tmp" ) 2>/dev/null || _rc=1; fi
+            else
+                if ! jq -e --arg k "$_key" '(has($k) | not) or (.[$k] | type == "array")' "$_w" >/dev/null 2>&1; then _rc=5
+                elif jq -e --arg k "$_key" --arg v "$_val" 'has($k) and (.[$k] | index($v) != null)' "$_w" >/dev/null 2>&1; then _rc=4
+                else ( set -C; jq --arg k "$_key" --arg v "$_val" 'if has($k) then .[$k] += [$v] else .[$k] = [$v] end' "$_w" > "$_tmp" ) 2>/dev/null || _rc=1; fi
+            fi ;;
+        :json-managed)
+            if [ ! -s "$_w" ] || [ -z "$(tr -d ' \t\r\n' < "$_w" 2>/dev/null)" ]; then
+                ( set -C; printf '{"%s": %s}\n' "$_key" "$_val" > "$_tmp" ) 2>/dev/null && _rc=0 || _rc=1
+            else
+                _nf="$_tmp.err"; rm -f "$_nf"
+                # a refusal here leaves a staged copy an earlier writer made; the wrapper removes only one this call began
+                case "$_val" in true|false) ;; *) _SANDY_AGY_SEED_WHY="$_name needs node or jq on the host."; return 1 ;; esac
+                ( set -C; _sandy_json_set_top "$_w" "$_key=$_val" > "$_tmp" 2>"$_nf" ) && _rc=0 || _rc=$?
+                rm -f "$_nf"
+                if [ "$_rc" = 2 ]; then
+                    rm -f "$_tmp"
+                    ( set -C; printf '{"%s": %s}\n' "$_key" "$_val" > "$_tmp" ) 2>/dev/null && _rc=6 || _rc=1
+                elif [ "$_rc" = 0 ] && cmp -s "$_tmp" "$_w"; then
+                    _rc=4
+                fi
+            fi ;;
+        :json-array-add)
+            _nf="$_tmp.err"; rm -f "$_nf"
+            if [ ! -s "$_w" ] || [ -z "$(tr -d ' \t\r\n' < "$_w" 2>/dev/null)" ]; then
+                case "$_val" in *[!A-Za-z0-9_.:@/+\ -]*) _SANDY_AGY_SEED_WHY="$_name cannot be edited without node or jq (the value needs node or jq)."; return 1 ;; esac
+                ( set -C; printf '{"%s": ["%s"]}\n' "$_key" "$_val" > "$_tmp" ) 2>/dev/null && _rc=0 || _rc=1
+            else
+                ( set -C; _sandy_json_array_add_top "$_w" "$_key" "$_val" > "$_tmp" 2>"$_nf" ) && _rc=0 || _rc=$?
+                [ "$_rc" != 3 ] || _rc=4   # the helper's 3 is "already listed"; here 3 would mean "not an object"
+                if [ "$_rc" = 2 ]; then
+                    _SANDY_AGY_SEED_WHY="$_name cannot be edited without node or jq ($(head -n 1 "$_nf" 2>/dev/null | LC_ALL=C tr -c '\040-\176' '?'))."
+                    rm -f "$_tmp" "$_nf"; return 1
+                fi
+            fi
+            rm -f "$_nf" ;;
+        *) _SANDY_AGY_SEED_WHY="$_name has an unknown seed kind."; return 1 ;;
+    esac
+    case "$_rc" in
+        0|6) mv -f "$_tmp" "$_w" 2>/dev/null || { rm -f "$_tmp"; _SANDY_AGY_SEED_WHY="$_name cannot be written."; return 1; }
+             [ "$_rc" != 6 ] || _SANDY_AGY_SEED_NOTE="$_name was not a JSON object; sandy replaced it (agy keeps only its own onboarding flags there)." ;;
+        3) rm -f "$_tmp"; _SANDY_AGY_SEED_WHY="$_name is not a JSON object."; return 1 ;;
+        5) rm -f "$_tmp"; _SANDY_AGY_SEED_WHY="$_name has $_key that is not a list."; return 1 ;;
+        4) rm -f "$_tmp" ;;
+        *) rm -f "$_tmp"; _SANDY_AGY_SEED_WHY="$_name cannot be edited."; return 1 ;;
+    esac
+    [ ! -f "$_w" ] || chmod 600 "$_w" 2>/dev/null || true
+    _sandy_stage_commit "$_t"
+    return 0
+}
+
+# Called once per launch after load_antigravity_credentials, unless headless.
+_sandy_agy_first_run_seeds() {
+    local _ln _rel _kind _key _val
+    # The rows come in on fd 3: the loop body asks whether stdin is a terminal, so stdin stays the caller's.
+    while IFS= read -r _ln <&3; do
+        [ -n "$_ln" ] || continue
+        _rel="${_ln%%|*}"; _ln="${_ln#*|}"
+        _kind="${_ln%%|*}"; _ln="${_ln#*|}"
+        _key="${_ln%%|*}"; _val="${_ln#*|}"
+        if _sandy_agy_seed_one "$_rel" "$_kind" "$_key" "$_val"; then
+            [ -z "${_SANDY_AGY_SEED_NOTE:-}" ] || { warn "$_SANDY_AGY_SEED_NOTE"; _SANDY_AGY_SEED_NOTE=""; }
+            continue
+        fi
+        if _sandy_launch_unattended; then
+            echo "[sandy] ERROR: $_SANDY_AGY_SEED_WHY Refusing to start Antigravity: it would stop on a first-run screen with nobody attached to answer it (a --start session, or stdin that is not a terminal). Fix or remove that file, or run 'sandy --agent antigravity' once on a terminal in this workspace and answer the screen." >&2
+            _sandy_daemon_fatal
+            exit 1
+        fi
+        warn "$_SANDY_AGY_SEED_WHY agy may show a first-run screen; answer it once and it is kept in this sandbox."
+    done 3< <(_sandy_agy_seed_rows)
+}
+# END agy first-run seeds
+
 load_antigravity_credentials() {
     local mode="${SANDY_ANTIGRAVITY_AUTH:-auto}" _v _base _h="$SANDBOX_DIR/antigravity/gemini"
     local tok="$SANDBOX_DIR/antigravity/gemini/$_SANDY_ANTIGRAVITY_TOKEN_REL"
@@ -26798,6 +27278,7 @@ fi
 
 if _sandy_agent_has antigravity; then
     load_antigravity_credentials
+    [ "${_sandy_is_headless:-false}" = "true" ] || _sandy_agy_first_run_seeds
 fi
 
 if ! _sandy_agent_has claude; then
@@ -27866,6 +28347,17 @@ while IFS= read -r _pf; do
     [ -z "$_pf" ] && continue
     [ -e "$WORK_DIR/$_pf" ] && RUN_FLAGS+=(-v "$WORK_DIR/$_pf:$SANDY_WORKSPACE/$_pf:ro")
 done < <(_sandy_protected_files)
+# agy follows these to other folders inside the repository (M8); sandy keeps
+# them read-only but does not protect what they name. Existence only.
+_sandy_agy_pointer_warn() {   # $1 = workspace dir
+    local _r _found=""
+    for _r in .gemini/config.json .agents/plugins.json .agent/plugins.json _agents/plugins.json _agent/plugins.json; do
+        [ -e "$1/$_r" ] && _found="${_found:+$_found, }$_r"
+    done
+    [ -n "$_found" ] || return 0
+    warn "$_found: Antigravity CLI (agy) on your host loads hooks, MCP servers and plugins from the folders inside this repository that these files name. sandy keeps these files read-only in the session but does not protect the folders they name; review those folders before you run agy on your host here."
+}
+_sandy_agy_pointer_warn "$WORK_DIR"
 # .git/ files use -f gating (must be regular files; no empty fallback — the
 # container's own git operations legitimately inspect these if they exist).
 while IFS= read -r _gpf; do
@@ -27953,6 +28445,9 @@ fi
 # best you can get without rebuilding the workspace mount model.
 : > "$SANDBOX_DIR/.session-created-stubs"
 : > "$SANDBOX_DIR/.protected-existed-at-launch"
+# Generation marker: this snapshot covers the antigravity paths added in 2.13.0
+# (#611); the session-end report judges none of them against one without it.
+printf '#agy-paths-recorded\n' >> "$SANDBOX_DIR/.protected-existed-at-launch"
 # The effective SANDY_ALLOW_WORKFLOW_EDIT, for a session-end report run where
 # no config is loaded (--stop of a supervisor-less daemon, #554).
 if [ "${SANDY_ALLOW_WORKFLOW_EDIT:-0}" = "1" ]; then
