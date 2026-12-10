@@ -652,6 +652,16 @@ rm -rf ~/.sandy/sandboxes/sandy-test-*
 docker rmi sandy-claude-code sandy-gemini-cli sandy-codex sandy-opencode sandy-grok sandy-mirror sandy-full 2>/dev/null || true
 ```
 
+## Antigravity acceptance (2.13.0)
+
+`test/acceptance-antigravity.sh` is the pre-promotion check for the Antigravity agent. Run it on a Docker host, never inside a sandy sandbox (it refuses there):
+
+```sh
+GEMINI_API_KEY=... ACC_AGY_LOGIN=1 ACC_AGY_REBUILD=1 bash test/acceptance-antigravity.sh
+```
+
+It runs against an isolated `$SANDY_HOME`. Phases: B (image build and `agy --version` against Google's manifest), N (no credential refuses with exit 6), K (`GEMINI_API_KEY`: headless answer, first `--start` reaches agy's prompt with no first-run screen, state across two launches, strict egress hosts), O (opt-in, `ACC_AGY_LOGIN=1`: a real Google sign-in on a terminal), A (opt-in, `ACC_AGY_ADC=1`: gcloud ADC). `ACC_AGY_TIMEOUT` sets the per-headless-launch seconds (default 300). It exits non-zero on any failed check and when no credential phase ran. Report the RESULT line, every FAIL, and the NOTE lines from K3, K4, O2 and O5: they list the hosts strict egress allowed and denied.
+
 ---
 
 # Known failure signatures

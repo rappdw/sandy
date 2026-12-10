@@ -95,7 +95,7 @@ See
 **Exit codes** — `--start`: `0` = ready, `1` = a usage error (`-p` with
 `--start`) or a failure not covered below, `6` = the launch was refused before
 the container was ready, and the error names the cause: most often an approval
-to answer, a missing or expired credential the agent would prompt for (a Codex or Grok workspace, or a combo including one, with no credential that reaches the container is refused with an error naming the agent and its login command, such as `sandy --login codex`, and no container is left running; `--provision` goes through `--start` and fails too, with exit `1`), or a
+to answer, a missing or expired credential the agent would prompt for (a Codex, Grok or Antigravity workspace, or a combo including one, with no credential that reaches the container is refused with an error naming the agent and its login command, such as `sandy --login codex` or `sandy --login antigravity`, and no container is left running; `--provision` goes through `--start` and fails too, with exit `1`), or a
 sandbox below the compatibility floor, but also a config, feature,
 named-session or network-isolation error, or (2.9.0; `7` before) a feature
 entry that started and then exited inside its startup window, or (2.13.0) an Antigravity pane that did not reach agy's prompt: it showed a sign-in, Settings Error, first-run or unrecognised screen, or agy exited (the message names the screen and the fix, usually `sandy --login antigravity` and then `--start` again; a pane that merely does not answer a read leaves the session running and the client ends with `8`), `7` = the

@@ -30071,7 +30071,7 @@ _fx_a6
 # README's table. The consumer-OAuth warning must fire only when the credential
 # sandy SELECTS is the host OAuth file: an API key beside the file is selected
 # first in auto mode, and ADC alone is another account type.
-_S253_DEP="is deprecated and will be removed in sandy 3.0.0; Antigravity CLI, planned for 3.0.0, replaces it"
+_S253_DEP="is deprecated and will be removed in sandy 3.0.0; Antigravity CLI (SANDY_AGENT=antigravity), available since sandy 2.13.0, replaces it"
 _S253_OAU="If this is a personal Google account (free, Google AI Pro/Ultra), Gemini CLI no longer serves it"
 _s253_seed_oauth() {   # $1 = CASE: a host Gemini OAuth login in that case's HOME
     mkdir -p "$_A6_DIR/$1/.gemini"
@@ -42426,6 +42426,268 @@ unset _S282_T _S282_TMPL _S282_SPEC _S282_ROOT _S282_COMBOS _S282_BAD _S282_WHYS
     _S282_N1 _S282_N2 _S282_N3 _S282_N4 _S282_UE _S282_LINE _S282_IA _S282_IB _S282_IC _S282_KEYS _S282_FAT _S282_3G _S282_SPECSLICE _s282_c _s282_w _s282_n
 unset -f _s282_tmux _s282_pane_why _s282_head_why _s282_pass_why _s282_eg _s282_match _s282_ran _s282_3a _s282_3b _s282_3c _s282_3d _s282_3e _s282_3f _s282_strict _s282_3g \
     _s282_refused _s282_kill_tree _s282_bounded _s282_4e _s282_5a _s282_5c _s282_6
+_a6_done
+echo ""
+
+# ============================================================
+section "§283: Antigravity is documented as shipped in 2.13.0 (no \"planned for 3.0.0\", the Gemini warnings and README name it, the agents guide has its section with every Antigravity key), and test/acceptance-antigravity.sh refuses inside a sandy sandbox, exits non-zero on a failed or empty run, and is wired into the integration runner as section 27 (#611)"
+# ============================================================
+_fx_schema
+_fx_a6
+unset SANDY_AGENT SANDY_ANTIGRAVITY_AUTH ANTIGRAVITY_MODEL SANDY_GEMINI_AUTH GEMINI_API_KEY
+_S283_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+_S283_ACC="$_S283_ROOT/test/acceptance-antigravity.sh"
+_S283_INT="$_S283_ROOT/test/run-integration-tests.sh"
+_S283_T="$(cd "$(mktemp -d)" && pwd -P)"
+_S283_FILES="$_S283_ROOT/README.md $_S283_ROOT/SPECIFICATION.md $_S283_ROOT/SPEC_INTROSPECTION.md $_S283_ROOT/sandy"
+for _s283_f in "$_S283_ROOT"/docs/guide/*.md; do _S283_FILES="$_S283_FILES $_s283_f"; done
+
+# --- (0) the scans read what they claim to ---------------------------------------
+_s283_0() {
+    local n=0 f
+    for f in $_S283_FILES; do
+        [ -s "$f" ] || { echo "empty or missing: $f"; continue; }
+        n=$((n+1))
+    done
+    [ "$n" -ge 12 ] || echo "only $n files read"
+    [ -f "$_S283_ACC" ] || echo "test/acceptance-antigravity.sh is missing"
+}
+check "§283(0) the scan read README, SPECIFICATION, SPEC_INTROSPECTION, sandy and every docs/guide page (at least 12, none empty), and the harness exists ($(_s283_0 | tr '\n' ';'))" \
+    test -z "$(_s283_0)"
+
+# --- (1) no text says Antigravity is planned for 3.0.0 ---------------------------
+# Lines are joined with their blockquote markers dropped, so a phrase that wraps
+# across two "> " lines (docs/guide/agents.md did) is still one phrase.
+_s283_1() {
+    python3 - $_S283_FILES <<'PY'
+import re, sys, bisect
+pats = [r'planned\s+for\s+(sandy\s+)?3\.0\.0', r'support\s+is\s+planned', r'not\s+yet\s+seeded']
+for f in sys.argv[1:]:
+    lines = open(f, encoding='utf-8', errors='replace').read().split('\n')
+    joined, starts = '', []
+    for i, l in enumerate(lines):
+        if i:
+            joined += ' '
+            l = re.sub(r'^>\s*', '', l)
+        starts.append(len(joined))
+        joined += l
+    for p in pats:
+        for m in re.finditer(p, joined, re.I):
+            print('%s:%d: %s' % (f, bisect.bisect_right(starts, m.start()), p))
+PY
+}
+check "§283(1) no README, SPEC, guide or sandy text says Antigravity is planned for 3.0.0 or that its first-run screens are not yet seeded ($(_s283_1 | tr '\n' ';'); mutations: restore sandy's deprecation warn, agents.md's two-line blockquote, configuration.md's sentence)" \
+    test -z "$(_s283_1)"
+
+# --- (2) the Gemini warnings name Antigravity as available since 2.13.0 -----------
+mkdir -p "$_A6_DIR/s283-oauth/.gemini"
+printf '%s\n' '{"access_token":"fixture-a","refresh_token":"fixture-r"}' > "$_A6_DIR/s283-oauth/.gemini/oauth_creds.json"
+_a6_launch s283-oauth SANDY_AGENT=gemini
+_s283_2() {
+    local o="$_A6_DIR/s283-oauth/out" l1 l2
+    [ "$_A6_RC" = 0 ] || echo "rc $_A6_RC"
+    [ -n "$(_a6_agent_args s283-oauth)" ] || echo "the launch never reached docker run"
+    l1="$(grep -F -m1 -- 'is deprecated and will be removed in sandy 3.0.0' "$o" || true)"
+    l2="$(grep -F -m1 -- 'Gemini CLI no longer serves it' "$o" || true)"
+    case "$l1" in *'Antigravity CLI (SANDY_AGENT=antigravity), available since sandy 2.13.0'*) ;; *) echo "deprecation line: ${l1:-absent}" ;; esac
+    case "$l2" in *'available since sandy 2.13.0'*'sandy --login antigravity'*) ;; *) echo "personal-account line: ${l2:-absent}" ;; esac
+    case "$l1$l2" in *planned*) echo "a line still says planned" ;; esac
+}
+check "§283(2) a gemini launch's deprecation warning and personal-account warning both name Antigravity as available since 2.13.0, with SANDY_AGENT=antigravity and sandy --login antigravity, and say nothing is planned ($(_s283_2 | tr '\n' ';'); mutations: restore either old string)" \
+    test -z "$(_s283_2)"
+
+# --- (3) README ---------------------------------------------------------------------
+_s283_3() {
+    python3 - "$_S283_ROOT/README.md" <<'PY'
+import re, sys
+t = open(sys.argv[1], encoding='utf-8').read()
+def section(head):
+    m = re.search(r'^' + re.escape(head) + r'.*$', t, re.M)
+    if not m:
+        return None
+    rest = t[m.end():]
+    n = re.search(r'^## ', rest, re.M)
+    return rest[:n.start()] if n else rest
+def rows(body):
+    for l in body.split('\n'):
+        if l.startswith('|'):
+            yield [c.strip() for c in l.strip().strip('|').split('|')]
+a = section('## Agents')
+if a is None or not any(len(c) >= 2 and c[1] == '`antigravity`' and 'Antigravity CLI' in c[0] and '2.13.0' in c[0] for c in rows(a)):
+    print('(a) no Agents row for `antigravity` naming Antigravity CLI and 2.13.0')
+d = section('## Deprecated')
+r = [c for c in rows(d or '') if c and c[0].startswith('the `gemini` agent')]
+if not r or len(r[0]) < 3:
+    print('(b) no Deprecated row for the gemini agent')
+else:
+    u = r[0][2]
+    if 'antigravity' not in u.lower() or '2.13.0' not in u or 'planned' in u:
+        print('(b) the gemini row use-instead cell: ' + u[:80])
+v = section('## Virtual Environments')
+f = re.search(r'```[^\n]*\n(.*?)```', v or '', re.S)
+if not f or not any('antigravity/' in l for l in f.group(1).split('\n')):
+    print('(c) the layout tree has no antigravity/ entry')
+PY
+}
+check "§283(3) README's Agents table has an Antigravity row (\`antigravity\`, 2.13.0), the Deprecated gemini row names it as available since 2.13.0, and the layout tree has antigravity/ ($(_s283_3 | tr '\n' ';'); mutations: delete the agent row; restore the old Deprecated cell)" \
+    test -z "$(_s283_3)"
+
+# --- (4) the agents guide has the section, with every Antigravity key -----------
+_s283_4() {
+    local g="$_S283_ROOT/docs/guide/agents.md" s k n=0 t
+    s="$(awk '/^## Running Antigravity CLI/ {f=1; print; next} /^## / {f=0} f' "$g")"
+    [ -n "$s" ] || { echo "no '## Running Antigravity CLI' section"; return 0; }
+    for k in $(grep -oE '"[A-Z_]*ANTIGRAVITY[A-Z_]*"' "$_SCHEMA_CACHE" | tr -d '"' | LC_ALL=C sort -u); do
+        n=$((n+1))
+        case "$s" in *"$k"*) ;; *) echo "section lacks $k" ;; esac
+    done
+    [ "$n" -ge 2 ] || echo "only $n Antigravity keys found in the schema (vacuous)"
+    for t in 'sandy --login antigravity' GEMINI_API_KEY SANDY_EFFORT SANDY_SKIP_PERMISSIONS www.gstatic.com play.googleapis.com 'Terms of Service' 'https://antigravity.google/terms' 'sandy --resume <'; do
+        case "$s" in *"$t"*) ;; *) echo "section lacks '$t'" ;; esac
+    done
+    grep -E '^\|.*Agents' "$_S283_ROOT/docs/guide/README.md" | grep -qi antigravity || echo "docs/guide/README.md's Agents row does not name Antigravity"
+}
+check "§283(4) docs/guide/agents.md has the Antigravity section naming every Antigravity config key, the login, the key, effort, permissions, both hosts, the Terms of Service and the --resume id form, and the guide index names Antigravity ($(_s283_4 | tr '\n' ';'); mutations: drop the heading; drop ANTIGRAVITY_MODEL)" \
+    test -z "$(_s283_4)"
+
+# --- (5) the harness refuses inside a sandy sandbox (the whole file) --------------
+mkdir -p "$_S283_T/bin" "$_S283_T/home" "$_S283_T/tmp"
+for _s283_t in docker sandy curl tmux git; do
+    printf '#!/bin/sh\nprintf "%%s\\n" "$0 $*" >> "%s/calls.log"\nexit 0\n' "$_S283_T" > "$_S283_T/bin/$_s283_t"
+    chmod +x "$_S283_T/bin/$_s283_t"
+done
+_S283_PY="$(dirname "$(command -v python3)")"
+_s283_5() {   # $1 = the variable that names a sandy container
+    local rc=0 err
+    rm -f "$_S283_T/calls.log"
+    err="$(env -i PATH="$_S283_T/bin:$_S283_PY:/usr/bin:/bin" HOME="$_S283_T/home" TMPDIR="$_S283_T/tmp" "$1=t" SANDY="$_S283_T/bin/sandy" \
+        python3 "$_S283_ROOT/test/result_checks.py" timeout 60 "$BASH" "$_S283_ACC" 2>&1 </dev/null >/dev/null)" || rc=$?
+    [ "$rc" = 2 ] || echo "$1: rc $rc, not 2"
+    case "$err" in *Refusing*) ;; *) echo "$1: no 'Refusing' on stderr" ;; esac
+    [ ! -e "$_S283_T/calls.log" ] || echo "$1: a stub tool was called: $(tr '\n' ' ' < "$_S283_T/calls.log")"
+}
+check "§283(5) the harness exits 2 with 'Refusing' and calls no docker, sandy, curl, tmux or git when SANDY_LAUNCH_ID is set ($(_s283_5 SANDY_LAUNCH_ID | tr '\n' ';'); mutations: delete the guard; move it below a docker probe)" \
+    test -z "$(_s283_5 SANDY_LAUNCH_ID)"
+check "§283(5b) ...and when SANDY_SANDBOX_NAME is set ($(_s283_5 SANDY_SANDBOX_NAME | tr '\n' ';'))" \
+    test -z "$(_s283_5 SANDY_SANDBOX_NAME)"
+
+# --- (6) the guard itself, extracted ---------------------------------------------
+_S283_GUARD="$(awk '/^# BEGIN acc-agy guard$/ {f=1; next} /^# END acc-agy guard$/ {f=0} f' "$_S283_ACC")"
+_S283_GUARD_T="${_S283_GUARD//\/etc\/sandy-session.json/$_S283_T/marker}"
+_s283_6() {   # $1 = case  $2 = expected rc
+    local rc=0 v
+    rm -f "$_S283_T/marker"
+    case "$1" in
+        a) : > "$_S283_T/marker"; v=X=1 ;;
+        b) v=SANDY_LAUNCH_ID=t ;;
+        c) v=SANDY_SANDBOX_NAME=t ;;
+        d) v=X=1 ;;
+    esac
+    env -i PATH="/usr/bin:/bin" "$v" "$BASH" -c "$_S283_GUARD_T"$'\n''exit 0' >/dev/null 2>&1 </dev/null || rc=$?
+    [ "$rc" = "$2" ] || echo "case $1: rc $rc, wanted $2"
+}
+_s283_6all() {
+    [ -n "$_S283_GUARD" ] || echo "the guard block is empty or missing"
+    _s283_6 a 2; _s283_6 b 2; _s283_6 c 2; _s283_6 d 0
+    [ "$(grep -c -F '[ -e /etc/sandy-session.json ]' <<<"$_S283_GUARD")" = 1 ] || echo "the guard does not test /etc/sandy-session.json exactly once"
+}
+check "§283(6) the extracted guard refuses (rc 2) for the marker file, for SANDY_LAUNCH_ID and for SANDY_SANDBOX_NAME, and lets a clean environment through (rc 0, which proves the extraction ran) ($(_s283_6all | tr '\n' ';'); mutations: drop each of the three tests)" \
+    test -z "$(_s283_6all)"
+
+# --- (7) exits non-zero on a failed run and on an empty one -----------------------
+_S283_TALLY="$(awk '/^# BEGIN acc-agy tally$/ {f=1; next} /^# END acc-agy tally$/ {f=0} f' "$_S283_ACC")"
+_S283_RESULT="$(awk '/^# BEGIN acc-agy result$/ {f=1; next} /^# END acc-agy result$/ {f=0} f' "$_S283_ACC")"
+_s283_run() {   # $1 = body; prints the output, then "rc=N"
+    local rc=0 o
+    o="$("$BASH" -c "set -uo pipefail"$'\n'"$_S283_TALLY"$'\n'"$1"$'\n'"$_S283_RESULT" 2>&1 </dev/null)" || rc=$?
+    printf '%s\nrc=%s\n' "$o" "$rc"
+}
+_s283_7() {
+    local o rc accept
+    [ -n "$_S283_TALLY" ] && [ -n "$_S283_RESULT" ] || { echo "tally or result block missing"; return 0; }
+    # case: body | wanted rc 0 or 1 | wanted RESULT text
+    _s283_7case() {
+        o="$(_s283_run "$1")"; rc="${o##*rc=}"
+        case "$o" in *"$3"*) ;; *) echo "[$1]: wanted '$3'" ;; esac
+        if [ "$2" = ok ]; then [ "$rc" = 0 ] || echo "[$1]: rc $rc, wanted 0"; else [ "$rc" != 0 ] || echo "[$1]: rc 0, wanted non-zero"; fi
+        accept=0
+        printf '%s\n' "${o%rc=*}" | python3 "$_S283_ROOT/test/result_checks.py" acceptance "$rc" >/dev/null 2>&1 && accept=1
+        if [ "$2" = ok ]; then [ "$accept" = 1 ] || echo "[$1]: result_checks rejects it"; else [ "$accept" = 0 ] || echo "[$1]: result_checks accepts it"; fi
+    }
+    _s283_7case 'ck t true; ck t false' bad 'RESULT: 1 passed, 1 failed'
+    _s283_7case 'ck t true; ck t true; note x' ok 'RESULT: 2 passed, 0 failed'
+    _s283_7case ':' bad 'RESULT: 0 passed, 0 failed'
+    _s283_7case 'skip_phase K x; ck t true' ok 'RESULT: 1 passed, 0 failed (skipped: K)'
+    unset -f _s283_7case
+}
+check "§283(7) the tally and result blocks exit non-zero on a failed check and on a run with no check, notes and skipped phases do not count, and result_checks.py acceptance agrees on each ($(_s283_7 | tr '\n' ';'); mutations: drop [ \"\$PASS\" -gt 0 ]; make note count a pass)" \
+    test -z "$(_s283_7)"
+
+# --- (8) wired into the integration runner as section 27 --------------------------
+_s283_8() {
+    local s t D rc
+    python3 "$_S283_ROOT/test/result_checks.py" selection "$_S283_INT" 27 '' >/dev/null 2>&1 || echo "no integration section 27"
+    s="$(awk '/^section "27\./ {f=1; next} f {print} /^fi  # section 27$/ {f=0}' "$_S283_INT")"
+    [ -n "$s" ] || { echo "section 27 slice is empty"; return 0; }
+    for t in 'SANDY="$SANDY_SCRIPT"' 'result_checks.py" acceptance'; do
+        case "$s" in *"$t"*) ;; *) echo "section 27 lacks $t" ;; esac
+    done
+    # The property: run the section's own body against a stub harness. With the
+    # key it must run the harness and report a pass; without it, skip and never
+    # call the harness; a harness that dies without a RESULT line is a fail.
+    D="$_S283_T/s27"; mkdir -p "$D/int" "$D/log"
+    cp "$_S283_ROOT/test/result_checks.py" "$D/int/"
+    _s283_8run() {   # $1 = HAS_GEMINI_API_KEY  $2 = stub harness exit  $3 = RESULT line text
+        rm -f "$D/ran" "$D/events"
+        printf '#!/bin/sh\n: > "%s/ran"\n%s\nexit %s\n' "$D" "${3:+echo '$3'}" "$2" > "$D/int/acceptance-antigravity.sh"
+        env -i PATH="$PATH" HOME="$D" "$BASH" -c '
+            set -euo pipefail
+            EV="$2"; HAS_GEMINI_API_KEY="$3"; _SECTION_ON=true; _INT_SELF_DIR="$4"; SANDY_SCRIPT=/nonexistent; SANDY_INTEG_LOG_DIR="$5"
+            skip() { echo "skip: $*" >> "$EV"; }; pass() { echo "pass: $*" >> "$EV"; }; fail() { echo "fail: $*" >> "$EV"; }
+            eval "$(cat "$1")"
+        ' _ "$D/slice" "$D/events" "$1" "$D/int" "$D/log" >/dev/null 2>&1 </dev/null || true
+    }
+    printf '%s\n' "$s" > "$D/slice"
+    _s283_8run true 0 'RESULT: 3 passed, 0 failed'
+    [ -e "$D/ran" ] || echo "key present: the harness was not run"
+    grep -q '^pass: antigravity acceptance' "$D/events" 2>/dev/null || echo "key present: no pass recorded ($(tr '\n' ' ' < "$D/events" 2>/dev/null))"
+    _s283_8run false 0 'RESULT: 3 passed, 0 failed'
+    [ ! -e "$D/ran" ] || echo "no key: the harness was run"
+    grep -q '^skip: antigravity acceptance (no GEMINI_API_KEY)' "$D/events" 2>/dev/null || echo "no key: no skip recorded ($(tr '\n' ' ' < "$D/events" 2>/dev/null))"
+    _s283_8run "" 0 'RESULT: 3 passed, 0 failed'
+    [ ! -e "$D/ran" ] || echo "empty key flag: the harness was run"
+    _s283_8run true 1 ''
+    grep -q '^fail: antigravity acceptance' "$D/events" 2>/dev/null || echo "a dead harness did not record a fail"
+    unset -f _s283_8run
+}
+check "§283(8) run-integration-tests.sh section 27 RUNS test/acceptance-antigravity.sh and passes when HAS_GEMINI_API_KEY=true, skips without calling it when it is false or empty, and fails on a harness that dies without a RESULT line (its own body run against a stub harness; $(_s283_8 | tr '\n' ';'); mutations: invert the gate; replace the section's if with false; rename it to 28)" \
+    test -z "$(_s283_8)"
+
+# --- (9) the harness parses ------------------------------------------------------
+check "§283(9) test/acceptance-antigravity.sh parses (bash -n); §89 lints it" \
+    "$BASH" -n "$_S283_ACC"
+
+# --- (10) --resume no longer promises an agy picker ------------------------------
+_s283_10() {
+    local h e
+    h="$(bash "$SANDY_SCRIPT" --help 2>&1 </dev/null | awk '/^  --resume / {print; getline; print}')"
+    case "$h" in *'conversation id'*) ;; *) echo "--help --resume entry lacks 'conversation id': $h" ;; esac
+    case "$h" in *"antigravity's"*) echo "--help --resume entry still says antigravity's picker" ;; esac
+    e="$(python3 - "$_SCHEMA_CACHE" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(next((f.get('description', '') for f in d['cli_flags'] if f.get('name') == '--resume'), ''))
+PY
+)"
+    case "$e" in *'conversation id'*) ;; *) echo "cli_flags --resume description lacks 'conversation id': $e" ;; esac
+    case "$e" in *"antigravity's"*) echo "cli_flags --resume description still says antigravity's picker" ;; esac
+}
+check "§283(10) sandy --help and the cli_flags --resume description say agy needs a conversation id and do not call it antigravity's picker ($(_s283_10 | tr '\n' ';'); mutation: restore the old help line)" \
+    test -z "$(_s283_10)"
+
+rm -rf "$_S283_T"
+unset _S283_ROOT _S283_ACC _S283_INT _S283_T _S283_FILES _S283_PY _S283_GUARD _S283_GUARD_T _S283_TALLY _S283_RESULT _s283_f _s283_t
+unset -f _s283_0 _s283_1 _s283_2 _s283_3 _s283_4 _s283_5 _s283_6 _s283_6all _s283_7 _s283_8 _s283_10 _s283_run
 _a6_done
 echo ""
 

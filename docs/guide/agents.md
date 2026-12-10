@@ -42,7 +42,8 @@ Run `ant auth login` on the host, not in the container — the browser callback 
 ## Running Gemini CLI (`SANDY_AGENT=gemini`)
 
 > **Deprecated in 2.10.0; removal in sandy 3.0.0.** Antigravity CLI (`agy`)
-> replaces Gemini CLI; its support is planned for sandy 3.0.0. Every launch that includes
+> replaces Gemini CLI and is available since sandy 2.13.0 (see
+> [Running Antigravity CLI](#running-antigravity-cli-sandy_agentantigravity-2130-experimental)). Every launch that includes
 > `gemini` (alone, in a combo, or through `all`) prints one warning saying so.
 > `GEMINI_MODEL`, `SANDY_GEMINI_AUTH` and `SANDY_GEMINI_EXTENSIONS` go with the
 > agent; `GEMINI_API_KEY` stays (Antigravity uses it), and so do the `.gemini/`
@@ -63,8 +64,8 @@ Sandy supports four Gemini auth paths, probed automatically unless `SANDY_GEMINI
 > Standard/Enterprise still work. When the credential sandy selects is the
 > Google-account OAuth file (no `GEMINI_API_KEY`, or `SANDY_GEMINI_AUTH=oauth`),
 > the launch warns that a personal account is no longer served and suggests
-> `GEMINI_API_KEY` or Vertex AI (gcloud ADC). Antigravity CLI support is planned
-> for sandy 3.0.0. It does not refuse: a Code Assist Standard/Enterprise login still
+> `GEMINI_API_KEY` or Vertex AI (gcloud ADC). Antigravity CLI, which replaces Gemini CLI, is available
+> since sandy 2.13.0 (`SANDY_AGENT=antigravity`; sign in with `sandy --login antigravity`). It does not refuse: a Code Assist Standard/Enterprise login still
 > works through that file.
 
 > **OAuth eligibility can fail independently of credential refresh.** Some
@@ -92,7 +93,7 @@ Sandy supports two Codex auth paths, probed automatically unless `SANDY_CODEX_AU
 | API key | `OPENAI_API_KEY=sk-...` in `.sandy/.secrets` — sandy writes it into an ephemeral `auth.json` (what `codex login --with-api-key` would create) and mounts it **read-only**; codex 0.139+ ignores the bare env var for auth | Simplest; works on headless servers |
 | OAuth (ChatGPT) | `sandy --login codex` in the workspace, or `codex login` **on the host** once — sandy seeds `~/.codex/auth.json` into this workspace's sandbox, where in-session refresh and later logins persist | ChatGPT Plus/Team/Enterprise accounts |
 
-**`sandy --login codex`** logs codex in for this workspace's sandbox. It runs `codex login --device-auth` — the plain `codex login` waits on a `localhost:1455` callback that a browser on the host can never reach — and the credential lands in the sandbox's own `codex/auth.json`, which wins over the host's on every later launch. If a sandy session already runs for the workspace, the login runs inside it; otherwise sandy starts a one-shot launch whose only pane is the login. The session is OAuth by definition, so `OPENAI_API_KEY` is withheld from it. `--workspace PATH` and `--dry-run` (print the route, run nothing) are accepted; it needs a terminal. Other agents already have a route: claude is read from the host at every launch (log in there), `grok login` works inside the session, gemini and opencode authenticate on the host.
+**`sandy --login codex`** logs codex in for this workspace's sandbox. It runs `codex login --device-auth` — the plain `codex login` waits on a `localhost:1455` callback that a browser on the host can never reach — and the credential lands in the sandbox's own `codex/auth.json`, which wins over the host's on every later launch. If a sandy session already runs for the workspace, the login runs inside it; otherwise sandy starts a one-shot launch whose only pane is the login. The session is OAuth by definition, so `OPENAI_API_KEY` is withheld from it. `--workspace PATH` and `--dry-run` (print the route, run nothing) are accepted; it needs a terminal. Other agents already have a route: claude is read from the host at every launch (log in there), `grok login` works inside the session, gemini and opencode authenticate on the host, and antigravity has `sandy --login antigravity` (2.13.0).
 
 With no Codex credential at all, a `--start`, headless or non-terminal launch is refused (exit 1; a `--start` client exits 6) and names `sandy --login codex`. In a combo, a headless `-p` launch refuses only when Codex is the first agent (the one `-p` runs); `--start` and a non-terminal stdin refuse for any agent in the combo; on a terminal it starts with a warning. A `sandy --login codex` session is never refused.
 
@@ -163,9 +164,36 @@ No other provider key reaches a Mirror sandbox. To use Mirror's web search or Op
 - **Never use `--log-level debug`:** Mirror's debug logs include request headers, with the API key, and they persist in the sandbox.
 - Not supported with `mirror` yet: multi-agent combos, `--remote`, `SANDY_SKILL_PACKS`, synthkit commands, Mirror's `/sandbox` (it needs `/dev/kvm`, which sandy containers do not have). Strict egress allows `api.reflection.ai` only.
 
+## Running Antigravity CLI (`SANDY_AGENT=antigravity`, 2.13.0, experimental)
+
+[Antigravity CLI](https://antigravity.google) (`agy`) is Google's coding agent and the replacement for Gemini CLI. In 2.13.0 it is experimental, and it is not part of the `all` alias. It keeps its own state in the sandbox, apart from Gemini CLI's.
+
+| Credential | How | Notes |
+|---|---|---|
+| Google sign-in | `sandy --login antigravity` in the workspace | Kept in this project's sandbox. A sign-in on your host cannot be reused: agy keeps it in the OS keyring |
+| API key | `GEMINI_API_KEY` in `.sandy/.secrets` or the environment | Sandy also sets `modelProvider: "gemini"` in agy's settings, which agy needs to use the key |
+| ADC | `gcloud auth application-default login` on the host | Mounted read-only, with `AGY_ADC_AUTH=true` |
+
+Under `auto` sandy tries them in this order, the sign-in first, and exactly one credential reaches the container. `SANDY_ANTIGRAVITY_AUTH=auto|oauth|api_key|adc` forces one; a workspace `.sandy/config` that sets it needs your approval, as the [configuration guide](configuration.md) says. With a sign-in and a key both present, `auto` uses the sign-in and warns. The sign-in stays in the home under `api_key` and `adc`, but agy does not use it.
+
+- **Install and updates:** the image follows Google's release manifest, and the download is sha512-verified against it. Sandy pins no version. A launch checks the manifest and rebuilds `sandy-antigravity` when a newer release exists (skipped with `SANDY_OFFLINE=1` or `--no-update-check`). The build fails if `agy --help` no longer lists a flag sandy passes. agy's own auto-update is off.
+- **`sandy --login antigravity`:** a one-shot session whose pane is agy's sign-in (paste-the-code OAuth). It reports whether the sign-in was saved. It needs a terminal, and a non-terminal one is refused. It is refused while a session for the workspace is running ("stop it first"). `--workspace PATH` and `--dry-run` are accepted.
+- **No credential:** a `--start`, a headless run or a non-terminal launch is refused (exit 1; a `--start` client exits 6) and the error names `sandy --login antigravity`. On a terminal the launch starts and agy shows its sign-in.
+- **Model and effort:** `ANTIGRAVITY_MODEL` passes `--model` (it may not start with `-`). `SANDY_MODEL` is Claude's key and is never used for agy. `SANDY_EFFORT` passes `--effort` with the same level name. With both unset sandy passes neither. Your own `--model` or `--effort` in the args wins, with a note.
+- **Permissions:** with `SANDY_SKIP_PERMISSIONS=true` (the default) agy gets `--dangerously-skip-permissions`; with `false` it gets nothing. In a one-shot `-p` run agy denies an action that needs approval without failing, so sandy prints a NOTE when such a run exits 0 without the bypass. Exit 3 is an API or model error, and sandy prints a hint.
+- **Sessions:** an interactive launch continues the workspace's last conversation (`--continue`) when this sandbox holds one, and `sandy --new` starts fresh. **`sandy --resume <conversation-id>` opens a specific conversation**: agy's `--resume` needs an id, and `agy conversations list` inside the session shows them. A bare `sandy --resume` makes agy exit at once, because agy has no picker. Headless runs never continue, unless you pass `-c` yourself.
+- **First run and the Terms of Service:** sandy marks agy's onboarding complete and trusts the workspace on every non-headless launch, so no colour, Terms of Service or trust screen appears. **This means sandy passes agy's "Terms of Service & Data Use" screen for you.** That screen's checkbox, ticked by default, agrees to let Google collect and use your Interactions data to improve Antigravity CLI. Read the [Terms of Service](https://antigravity.google/terms) and the [Google Privacy Policy](https://policies.google.com/privacy). No local file records that choice; it appears to belong to your Google account, so if you do not want it, do not use antigravity in sandy, or opt out as Google describes.
+- **Readiness:** a `--start` session is reported ready only when agy shows its prompt. A sign-in, a Settings Error, an unrecognised screen or an exited agy makes `--start` exit `6`, with a message that names the screen and the fix (see [daemon mode](daemon.md)).
+- **Telemetry:** agy sends usage telemetry to `play.googleapis.com` from its first start, on by default. There is no environment opt-out, and **sandy does not disable it**. Strict egress allows it (`*.googleapis.com`). It is separate from the Terms of Service choice.
+- **Strict egress:** with antigravity selected, strict also allows `www.gstatic.com` (agy's plugin marketplace), and the launch says so. Everything else agy uses is in the default list.
+- **What is protected:** `hooks.json`, `mcp_config.json` and `plugins.json` in `.agents/`, `.agent/`, `_agents/` and `_agent/`, their `plugins/` folders, and `.gemini/config.json` are read-only in every session when they exist. A launch warns when `plugins.json` or `.gemini/config.json` exists, because sandy does not protect the folders they name. `skills/`, `agents/` and `rules/` in those four directories stay writable and are reported at session end. agy reads neither `.env` nor `.gemini/.env`. See [Security notes](security.md).
+- **Home:** the sandbox holds its own `antigravity/gemini/` (at `~/.gemini`) and `antigravity/config/` (at `~/.config/antigravity`), never Gemini CLI's `gemini/`. Conversations and the sign-in persist across launches.
+- **Combos:** antigravity can share a session with any agent except `gemini` (refused: both keep their state in `~/.gemini`) and `mirror` (which runs alone). A combo uses `sandy-full`.
+- **Known limits:** experimental. `--remote`, skill packs and Discord channels are not supported, as for codex. `sandy --accounts` shows no account for it. Under ADC, `GOOGLE_CLOUD_PROJECT` is not forwarded; forward it with `SANDY_EXTRA_ENV=GOOGLE_CLOUD_PROJECT` if agy asks for a project. A first run under valid ADC was not measured. An expired sign-in in a `--start` session ends in exit `6` at readiness; run `sandy --login antigravity` again. A combo with `gemini` is refused.
+
 ## Multi-agent mode
 
-Sandy runs any combination of Claude, Gemini, Codex, OpenCode, and Grok (not Mirror, which runs alone) side-by-side in a single tmux session — **up to 4 at once** (the layout is a 2×2 grid) — selected via comma-separated values in `SANDY_AGENT`:
+Sandy runs any combination of Claude, Gemini, Codex, OpenCode, Grok and Antigravity (not Mirror, which runs alone, and not Gemini with Antigravity) side-by-side in a single tmux session — **up to 4 at once** (the layout is a 2×2 grid) — selected via comma-separated values in `SANDY_AGENT`:
 
 ```bash
 SANDY_AGENT=claude,gemini              # two panes
@@ -179,7 +207,7 @@ SANDY_AGENT=all                        # deprecated (2.13.0, removal 3.0.0): ali
 
 `gemini` and `antigravity` never share a session: both keep their state in `~/.gemini`, so a combo naming both is refused. Run them in separate sessions (each has its own home in the sandbox).
 
-Panes appear in the order listed. Each agent has its own config dir(s): `~/.claude`, `~/.gemini`, `~/.codex`, and `~/.config/opencode` + `~/.local/share/opencode`. All panes share the same workspace mount. Exiting one pane leaves the others running. Single-agent modes use their own Docker images (`sandy-claude-code`, `sandy-gemini-cli`, `sandy-codex`, `sandy-opencode`, `sandy-grok`); any multi-agent combo uses the `sandy-full` image, which bundles all five CLIs. **Note:** in the 4-agent 2×2 grid, tmux's pane-index numbering does not match the order panes were spawned in — sandy publishes a stable pane-identity contract for anything that needs to tell agents apart in-container (session name, pane option, spawn order); see "Pane-identity contract" in `SPECIFICATION.md`.
+Panes appear in the order listed. Each agent has its own config dir(s): `~/.claude`, `~/.gemini`, `~/.codex`, and `~/.config/opencode` + `~/.local/share/opencode`, and antigravity's own `~/.gemini` and `~/.config/antigravity` (never Gemini CLI's). All panes share the same workspace mount. Exiting one pane leaves the others running. Single-agent modes use their own Docker images (`sandy-claude-code`, `sandy-gemini-cli`, `sandy-codex`, `sandy-opencode`, `sandy-grok`, `sandy-antigravity`); any multi-agent combo uses the `sandy-full` image, which bundles all six CLIs. **Note:** in the 4-agent 2×2 grid, tmux's pane-index numbering does not match the order panes were spawned in — sandy publishes a stable pane-identity contract for anything that needs to tell agents apart in-container (session name, pane option, spawn order); see "Pane-identity contract" in `SPECIFICATION.md`.
 
 **Resizing panes**: `prefix` + `H` / `J` / `K` / `L` (the prefix is tmux's default, `Ctrl-b`) resizes the active pane by 5 cells, moving its border left / down / up / right, and repeats — press the prefix once, then tap the letter as many times as you need. Sandy adds these because tmux's own resize keys do not work on macOS out of the box: `prefix` + Ctrl-Arrow is captured by Mission Control, and `prefix` + Option-Arrow needs the terminal's "Option as Meta" setting. Dragging a pane border with the mouse also works.
 

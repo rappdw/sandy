@@ -7015,7 +7015,7 @@ _sandy_emit_schema() {
     printf ','
     printf '{'; _json_kv name '"--new"';          printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Start a fresh session (default: resume last). Applies to claude, (#427) codex, which resumes with codex resume --last when this sandbox holds an interactive codex session for the workspace, and (#611) antigravity, which passes agy --continue only when this sandbox holds an agy conversation."'; printf '}'
     printf ','
-    printf '{'; _json_kv name '"--resume"';       printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Open session picker. For codex (#427) this is codex resume, its own picker. For antigravity (#611) it reaches agy verbatim (agy --resume)."'; printf '}'
+    printf '{'; _json_kv name '"--resume"';       printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Open session picker. For codex (#427) this is codex resume, its own picker. For antigravity (#611) it reaches agy verbatim; agy has no picker and needs a conversation id after it (sandy --resume <id>)."'; printf '}'
     printf ','
     printf '{'; _json_kv name '"--remote"';       printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Run as a remote-controlled Claude session."';     printf ','; _json_kv agents '["claude"]'; printf '}'
     printf ','
@@ -13630,8 +13630,8 @@ Flags:
                      (missing image, changed inputs) still run.
   --new              Start a fresh session (default: resume last; claude,
                      codex, mirror and antigravity)
-  --resume           Open session picker (claude, codex's own picker, and
-                     antigravity's, passed to agy as is)
+  --resume           Open session picker (claude, codex's own picker; for
+                     antigravity, agy needs a conversation id: sandy --resume <id>)
   --remote           Start in remote-control server mode
   --upgrade          Update sandy to the latest release (SANDY_CHANNEL=dev:
                      the head of main, recording its commit)
@@ -26587,7 +26587,7 @@ load_gemini_credentials() {
     # cannot tell the two apart, so the warning is conditional and the launch
     # is never refused.
     if [ "$GEMINI_SELECTED_AUTH" = "oauth-personal" ]; then
-        warn "Gemini will use your host Google-account login (~/.gemini OAuth). If this is a personal Google account (free, Google AI Pro/Ultra), Gemini CLI no longer serves it (since 2026-06-18): set GEMINI_API_KEY or use Vertex AI (gcloud ADC). Gemini Code Assist Standard/Enterprise logins still work. Antigravity CLI support is planned for sandy 3.0.0."
+        warn "Gemini will use your host Google-account login (~/.gemini OAuth). If this is a personal Google account (free, Google AI Pro/Ultra), Gemini CLI no longer serves it (since 2026-06-18): set GEMINI_API_KEY or use Vertex AI (gcloud ADC). Gemini Code Assist Standard/Enterprise logins still work. Antigravity CLI, which replaces Gemini CLI, is available since sandy 2.13.0 (SANDY_AGENT=antigravity; sign in with sandy --login antigravity)."
     fi
     # oauth and adc withhold GEMINI_API_KEY from Gemini (2.10.0), so the mode's
     # own file is the only credential it can have: a pinned mode whose file is
@@ -27290,7 +27290,7 @@ if _sandy_agent_has gemini; then
     # Announced in README ## Deprecated (2.10.0, removal 3.0.0). Once per
     # launch: the --start approval pre-pass exits long before this point, and
     # introspection never reaches it.
-    warn "The gemini agent (Gemini CLI) is deprecated and will be removed in sandy 3.0.0; Antigravity CLI, planned for 3.0.0, replaces it. This launch selected it through SANDY_AGENT, --agent or 'all' (see README ## Deprecated)."
+    warn "The gemini agent (Gemini CLI) is deprecated and will be removed in sandy 3.0.0; Antigravity CLI (SANDY_AGENT=antigravity), available since sandy 2.13.0, replaces it. This launch selected it through SANDY_AGENT, --agent or 'all' (see README ## Deprecated)."
     load_gemini_credentials
     _sandy_stage_commit "$SANDBOX_DIR/gemini/settings.json"
 fi
