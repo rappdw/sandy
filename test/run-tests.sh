@@ -41988,6 +41988,447 @@ unset _s281_k _s281_e _s281_f _s281_p
 _a6_done
 echo ""
 
+# ============================================================
+section "§282: antigravity in combos and under strict egress: with antigravity in any position of a 2-4 agent combo each pane runs the agent its @sandy_pane_agent names, panes follow SANDY_AGENT order with the published 2x2 index mapping, a headless combo runs only its first agent, and the host passes that order to the container and the marker; strict egress allows www.gstatic.com exactly when antigravity runs and changes nothing else, and covers every host agy was seen to contact; five agents are refused naming the limit (.fatal under --start, the client exits 6); SPEC and the threat model say agy's telemetry is on, has no environment opt-out, and is not disabled by sandy (#611)"
+# ============================================================
+_fx_a6
+# Real code throughout, behind stubs: the multi-agent block of the user-setup
+# template runs against a fake tmux (shell function, state in files); the
+# allowlist, agent-list and append slices of the real sandy feed the real
+# start_proxy_sidecar against a stub docker; launches run the real sandy behind
+# the A6 stubs. The shell matcher in part 3 is a FAKE of proxy/allowlist.go
+# (the Go matcher has its own tests).
+_S282_T="$(cd "$(mktemp -d)" && pwd -P)"
+_S282_TMPL="$(dirname "$SANDY_SCRIPT")/templates/user-setup.sh.tmpl"
+_S282_SPEC="$(dirname "$SANDY_SCRIPT")/SPECIFICATION.md"
+_S282_ROOT="$(dirname "$SANDY_SCRIPT")"
+
+# --- part 1: panes, from the real template block, fake tmux ------------------
+awk 'index($0,"    # --- Multi-agent launch (2-4 panes) ---")==1{f=1} f&&$0=="fi"{exit} f{print}' "$_S282_TMPL" > "$_S282_T/slice.sh"
+cat > "$_S282_T/harness.sh" <<'S282H'
+#!/bin/bash
+set -euo pipefail
+SLICE="$1"; LIST="$2"; HEADLESS="$3"; D="$4"
+LOG="$D/log"; : > "$LOG"; : > "$D/panes"; echo 0 > "$D/ctr"; echo "" > "$D/active"
+_newid() { local n; n="$(cat "$D/ctr")"; n=$((n + 1)); echo "$n" > "$D/ctr"; printf '%%%s' "$n"; }
+tmux() {
+    local sub="$1" cmd="" t="" id a prev="" i=0
+    shift
+    for a in "$@"; do [ "$prev" = -t ] && t="$a"; prev="$a"; done
+    case "$sub" in
+        new-session)
+            cmd="${!#}"; cmd="${cmd% 2>&1}"; id="$(_newid)"
+            printf '%s||%s\n' "$id" "$cmd" > "$D/panes"; echo "$id" > "$D/active"
+            printf 'create %s %s\n' "$id" "$cmd" >> "$LOG"; printf '%s\n' "$id" ;;
+        split-window)
+            cmd="${!#}"; cmd="${cmd% 2>&1}"; id="$(_newid)"
+            local at
+            case "$t" in
+                sandy) at="$(cat "$D/active")" ;;
+                sandy.*) at="$(awk -F'|' -v k="${t#sandy.}" 'NR==k+1{print $1}' "$D/panes")" ;;
+                *) at="" ;;
+            esac
+            [ -n "$at" ] || { printf 'bad-split %s\n' "$t" >> "$LOG"; exit 9; }
+            awk -F'|' -v at="$at" -v nl="$id||$cmd" '{print} $1==at{print nl}' "$D/panes" > "$D/panes.n"; mv "$D/panes.n" "$D/panes"
+            echo "$id" > "$D/active"
+            printf 'create %s %s\n' "$id" "$cmd" >> "$LOG"; printf '%s\n' "$id" ;;
+        set-option)
+            if [ "$#" -eq 5 ] && [ "$1" = -p ] && [ "$2" = -t ] && [ "$4" = @sandy_pane_agent ]; then
+                printf 'tag %s %s\n' "$3" "$5" >> "$LOG"
+                awk -F'|' -v OFS='|' -v id="$3" -v v="$5" '$1==id{$2=v} {print}' "$D/panes" > "$D/panes.n"; mv "$D/panes.n" "$D/panes"
+            else printf 'bad-set-option %s\n' "$*" >> "$LOG"; fi ;;
+        select-pane) printf 'select-pane %s\n' "$*" >> "$LOG" ;;
+        *) printf 'other %s %s\n' "$sub" "$*" >> "$LOG" ;;
+    esac
+    return 0
+}
+_sandy_build_agent_cmd() { printf 'run-%s' "$1"; }
+sandy_log() { :; }
+_sandy_hold_session() { echo hold >> "$LOG"; }
+exec() { printf 'exec %s\n' "$*" >> "$LOG"; exit 0; }
+IFS=, read -ra _SANDY_AGENTS <<< "$LIST"
+_SANDY_AGENT_COUNT="${#_SANDY_AGENTS[@]}"
+_sandy_is_headless="$HEADLESS"
+SANDY_PROJECT_NAME=s282; WORKSPACE=/nonexistent/s282
+unset SANDY_TEST_PANE_TAGS || true
+set --
+. "$SLICE"
+awk -F'|' '{printf "%d %s %s %s\n", NR-1, $1, $2, $3}' "$D/panes" > "$D/final"
+S282H
+# $1 = combo, $2 = headless (true|false) -> a dir holding log + final, harness rc in rc
+_s282_tmux() {
+    local d="$_S282_T/t-$(printf '%s' "$1" | tr ',' '_')-$2" rc=0
+    rm -rf "$d"; mkdir -p "$d"
+    env -i PATH="$PATH" bash "$_S282_T/harness.sh" "$_S282_T/slice.sh" "$1" "$2" "$d" > "$d/out" 2>&1 || rc=$?
+    echo "$rc" > "$d/rc"
+    printf '%s\n' "$d"
+}
+# Prints what is wrong for one combo (nothing when right).
+_s282_pane_why() {   # $1 = combo
+    local combo="$1" d n i exp="" got="" tags want cmds a
+    local -a ag
+    IFS=, read -ra ag <<< "$combo"; n="${#ag[@]}"
+    d="$(_s282_tmux "$combo" false)"
+    [ "$(cat "$d/rc")" = 0 ] || echo "harness rc $(cat "$d/rc"): $(head -c 200 "$d/out")"
+    [ "$(grep -c '^create ' "$d/log" 2>/dev/null || true)" -ge "$n" ] || echo "fewer than $n panes created (vacuous)"
+    cmds="$(awk '$1=="create"{print $3}' "$d/log" | tr '\n' ' ')"
+    want=""; for a in "${ag[@]}"; do want="$want""run-$a "; done
+    [ "$cmds" = "$want" ] || echo "creation order '$cmds' != '$want'"
+    ! grep -q -E '^bad-set-option|^other |^bad-split' "$d/log" || echo "unexpected tmux call: $(grep -m1 -E '^bad-set-option|^other |^bad-split' "$d/log")"
+    # each created pane tagged exactly once, by its own id, with the agent its command runs
+    while read -r _ id cmd; do
+        [ -n "$id" ] || continue
+        [ "$(grep -c "^tag $id " "$d/log")" = 1 ] || echo "pane $id not tagged exactly once"
+        grep -qx "tag $id ${cmd#run-}" "$d/log" || echo "pane $id (cmd $cmd) tag is '$(grep "^tag $id " "$d/log" | cut -d' ' -f3)'"
+    done < <(grep '^create ' "$d/log")
+    [ "$(grep -c '^tag ' "$d/log")" = "$n" ] || echo "tag count is not $n"
+    case "$n" in
+        2) exp="${ag[0]} ${ag[1]}" ;;
+        3) exp="${ag[0]} ${ag[1]} ${ag[2]}" ;;
+        4) exp="${ag[0]} ${ag[3]} ${ag[1]} ${ag[2]}" ;;
+    esac
+    got="$(awk '{print $3}' "$d/final" | tr '\n' ' ')"; got="${got% }"
+    [ "$got" = "$exp" ] || echo "final index order '$got' != '$exp'"
+    [ "$(grep -c '^hold$' "$d/log")" = 1 ] && [ "$(tail -n 1 "$d/log")" = hold ] && [ "$(tail -n 2 "$d/log" | head -1)" = "select-pane -t sandy.0" ] || echo "hold is not once, last, after select-pane -t sandy.0"
+}
+_S282_COMBOS="antigravity,claude claude,antigravity antigravity,codex,claude codex,antigravity,claude codex,claude,antigravity antigravity,claude,codex,grok claude,antigravity,codex,grok claude,codex,antigravity,grok claude,codex,grok,antigravity"
+_S282_BAD=""
+_S282_WHYS=""
+for _s282_c in $_S282_COMBOS; do
+    _s282_w="$(_s282_pane_why "$_s282_c" || true)"
+    if [ -n "$_s282_w" ]; then _S282_BAD="$_S282_BAD $_s282_c"; _S282_WHYS="$_S282_WHYS [$_s282_c: $(printf '%s' "$_s282_w" | tr '\n' ';')]"; fi
+done
+check "§282(1) in every position of a 2-4 agent combo antigravity gets its own pane: creation order follows SANDY_AGENT, each pane is tagged once, by its own id, with the agent its command runs, the final pane_index order is SPEC §12's mapping (a0 a1 / a0 a1 a2 / a0 a3 a1 a2), and the session is held once, last, after select-pane -t sandy.0 (failing:${_S282_BAD:- none}$_S282_WHYS)" \
+    test -z "$_S282_BAD"
+_s282_head_why() {   # $1 = combo, $2 = first agent
+    local d; d="$(_s282_tmux "$1" true)"
+    [ "$(cat "$d/rc")" = 0 ] || echo "harness rc $(cat "$d/rc")"
+    [ "$(grep -c '^exec ' "$d/log")" = 1 ] && grep -qx "exec bash -c run-$2" "$d/log" || echo "no single 'exec bash -c run-$2' in: $(tr '\n' ';' < "$d/log")"
+    ! grep -q '^create ' "$d/log" || echo "a pane was created"
+}
+check "§282(1e) a headless combo runs only its first agent, antigravity first or not, and creates no pane (antigravity,claude: '$(_s282_head_why antigravity,claude antigravity)'; claude,antigravity: '$(_s282_head_why claude,antigravity claude)')" \
+    bash -c '[ -z "$1" ] && [ -z "$2" ]' _ "$(_s282_head_why antigravity,claude antigravity)" "$(_s282_head_why claude,antigravity claude)"
+
+# --- part 2: the host passes the order on -------------------------------------
+_a6_bg c-3 _a6_launch c-3 A6_NET=1 ANTHROPIC_API_KEY=sk-fixture-a6 OPENAI_API_KEY=sk-fixture-a6 GEMINI_API_KEY=gm-fixture-a6 -- --agent claude,codex,antigravity -p fixture
+_a6_bg c-4 _a6_launch c-4 A6_NET=1 XAI_API_KEY=xai-fixture-a6 GEMINI_API_KEY=gm-fixture-a6 ANTHROPIC_API_KEY=sk-fixture-a6 -- --agent grok,antigravity,opencode,claude -p fixture
+_s282_pass_why() {   # $1 = case  $2 = the order
+    local a sb m
+    a="$(_a6_agent_args "$1")"; sb="$(_a6_sandbox "$1")"
+    [ "${_A6_RC:-}" = 0 ] || echo "rc ${_A6_RC:-none}"
+    [ -n "$a" ] || { echo "no agent run"; return 0; }
+    _a6_pair "$a" -e "SANDY_AGENT=$2" || echo "no -e SANDY_AGENT=$2"
+    grep -qx 'sandy-full' "$a" || echo "no sandy-full"
+    awk -v w="$sb/antigravity/gemini:/home/sandy/.gemini" 'p=="-v" && (index($0,w)==1) {ok=1} {p=$0} END{exit ok?0:1}' "$a" || echo "agy home not mounted at ~/.gemini"
+    m="$(python3 -c 'import json,sys; print(",".join(json.load(open(sys.argv[1]))["agents"]))' "$sb/sandy-session.json" 2>&1 || true)"
+    [ "$m" = "$2" ] || echo "marker agents '$m' != '$2'"
+}
+_a6_join c-3
+check "§282(2a) a 3-agent launch with antigravity last passes SANDY_AGENT=claude,codex,antigravity in order to the container and the marker, on sandy-full, with agy's own home at ~/.gemini ($(_s282_pass_why c-3 claude,codex,antigravity))" \
+    test -z "$(_s282_pass_why c-3 claude,codex,antigravity)"
+_a6_join c-4
+check "§282(2b) a 4-agent launch with antigravity second passes SANDY_AGENT=grok,antigravity,opencode,claude in order to the container and the marker ($(_s282_pass_why c-4 grok,antigravity,opencode,claude))" \
+    test -z "$(_s282_pass_why c-4 grok,antigravity,opencode,claude)"
+
+# --- part 3: strict egress ------------------------------------------------------
+awk 'index($0,"SANDY_DEFAULT_ALLOW_HOSTS=(")==1{f=1} index($0,"# Validate SANDY_SCREENSHOT_DIR")==1{exit} f{print}' "$SANDY_SCRIPT" > "$_S282_T/allow.sh"
+awk 'index($0,"# Parse comma-separated agent list and validate")==1{f=1} f{print} f&&$0=="_SANDY_IS_MULTI=false"{exit}' "$SANDY_SCRIPT" > "$_S282_T/agents.sh"
+awk 'index($0,"# BEGIN agent egress hosts")==1{f=1} f{print} index($0,"# END agent egress hosts")==1{exit}' "$SANDY_SCRIPT" > "$_S282_T/append.sh"
+{ sed -n '/^_sandy_launch_dir()/p' "$SANDY_SCRIPT"; sed -n '/^_sandy_term_lines() {/,/^}$/p' "$SANDY_SCRIPT"; sed -n '/^start_proxy_sidecar() {/,/^}$/p' "$SANDY_SCRIPT"; } > "$_S282_T/proxy.sh"
+mkdir -p "$_S282_T/bin"
+cat > "$_S282_T/bin/docker" <<'STUB'
+#!/bin/sh
+case "$1 $2" in "network connect") exit 0 ;; esac
+case "$1" in
+    inspect) case "$*" in *Health*) echo healthy ;; *RestartCount*) echo 0 ;; *) echo true ;; esac ;;
+esac
+exit 0
+STUB
+chmod +x "$_S282_T/bin/docker"
+cat > "$_S282_T/eg.sh" <<'S282E'
+#!/bin/bash
+# $1 = dir  $2 = mode  $3 = agents; the rest are VAR=value for the allowlist slice
+D="$1"; MODE="$2"; AGENTS="$3"; shift 3
+for kv in "$@"; do export "$kv"; done
+mkdir -p "$D"; : > "$D/info"
+info() { printf '%s\n' "$*" >> "$D/info"; }
+warn() { printf 'WARN: %s\n' "$*" >> "$D/info"; }
+error() { printf 'ERROR: %s\n' "$*" >> "$D/info"; }
+_sandy_daemon_fatal() { :; }
+set -euo pipefail
+_SANDY_PROXY_ON=true; _SANDY_PROXY_MODE="$MODE"
+. "$D/../allow.sh"
+printf '%s\n' "${SANDY_DEFAULT_ALLOW_HOSTS[@]}" > "$D/defaults"
+SANDY_AGENT="$AGENTS"
+. "$D/../agents.sh"
+. "$D/../append.sh"
+. "$D/../proxy.sh"
+SANDBOX_DIR="$D"; _sandy_launch_id=L1; SANDBOX_NAME=s282; OS=Linux
+PROXY_IP=10.200.0.2; SIDECAR_NETWORK=sc; EGRESS_NETWORK=eg; PROXY_IMAGE_NAME=sandy-proxy
+( start_proxy_sidecar ) > "$D/sidecar.out" 2>&1
+python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["allow"]))' "$D/launch/L1/sandy-proxy.json" > "$D/allow"
+S282E
+# $1 = label, $2 = mode, $3 = agents, rest VAR=value -> dir (allow, defaults, info)
+_s282_eg() {
+    local d="$_S282_T/e-$1" rc=0
+    local m="$2" a="$3"; shift 3
+    rm -rf "$d"; mkdir -p "$d"
+    env -i PATH="$_S282_T/bin:$PATH" HOME="$_S282_T" bash "$_S282_T/eg.sh" "$d" "$m" "$a" "$@" > "$d/run.out" 2>&1 || rc=$?
+    echo "$rc" > "$d/rc"
+    printf '%s\n' "$d"
+}
+# The fake of proxy/allowlist.go's AllowedName for a plain name: lower-case,
+# an exact entry or a "*.suffix" entry whose ".suffix" is a proper suffix.
+_s282_match() {   # $1 = host, then the allow file -> 0 when allowed
+    local h e suf
+    h="$(printf '%s' "$1" | tr 'A-Z' 'a-z')"
+    while IFS= read -r e; do
+        e="$(printf '%s' "$e" | tr 'A-Z' 'a-z')"
+        case "$e" in
+            "$h") return 0 ;;
+            \*.*) suf="${e#\*}"; case "$h" in *"$suf") [ "${#h}" -gt "${#suf}" ] && return 0 ;; esac ;;
+        esac
+    done < "$2"
+    return 1
+}
+_S282_G=www.gstatic.com
+_S282_AGY_ONLY="antigravity"; _S282_AGY_MIX="claude,antigravity"; _S282_AGY_FOUR="antigravity,codex,grok,opencode"
+_S282_EA="$(_s282_eg a1 strict "$_S282_AGY_ONLY")"; _S282_EB="$(_s282_eg a2 strict "$_S282_AGY_MIX")"; _S282_EC="$(_s282_eg a3 strict "$_S282_AGY_FOUR")"
+_S282_N1="$(_s282_eg n1 strict claude)"; _S282_N2="$(_s282_eg n2 strict gemini)"; _S282_N3="$(_s282_eg n3 strict codex,grok)"; _S282_N4="$(_s282_eg n4 strict claude,codex,opencode,grok)"
+_s282_ran() { [ "$(cat "$1/rc")" = 0 ] && [ -s "$1/allow" ] && [ -s "$1/defaults" ] || echo "probe $1 did not run (rc $(cat "$1/rc"): $(tail -c 300 "$1/run.out" | tr '\n' ' '))"; }
+_s282_3a() { local d; for d in "$_S282_EA" "$_S282_EB" "$_S282_EC"; do _s282_ran "$d"; grep -qxF "$_S282_G" "$d/allow" || echo "$(basename "$d"): no $_S282_G"; done; }
+check "§282(3a) under strict the proxy config's allow list holds www.gstatic.com when antigravity is selected (alone, with claude, in a four-agent combo) ($(_s282_3a | tr '\n' ';'))" \
+    test -z "$(_s282_3a)"
+_s282_3b() { local d; for d in "$_S282_N1" "$_S282_N2" "$_S282_N3" "$_S282_N4"; do _s282_ran "$d"; ! grep -qxF "$_S282_G" "$d/allow" || echo "$(basename "$d"): has $_S282_G"; done; }
+check "§282(3b) ...and does not when antigravity is not selected (claude, gemini, codex+grok, claude+codex+opencode+grok) ($(_s282_3b | tr '\n' ';'))" \
+    test -z "$(_s282_3b)"
+_s282_3c() {
+    local d base want
+    want="$(bash -c "$(sed -n '/^_sandy_agent_egress_hosts() {/,/^}$/p' "$SANDY_SCRIPT")"$'\n''_sandy_agent_egress_hosts antigravity')"
+    [ -n "$want" ] || echo "the function printed nothing for antigravity"
+    for d in "$_S282_N1" "$_S282_N2" "$_S282_N3" "$_S282_N4"; do
+        _s282_ran "$d"; cmp -s "$d/allow" "$d/defaults" || echo "$(basename "$d"): allow differs from the defaults"
+    done
+    for d in "$_S282_EA:$_S282_N1" "$_S282_EB:$_S282_N1" "$_S282_EC:$_S282_N3"; do
+        _s282_ran "${d%%:*}"
+        # antigravity's list minus the same case without it
+        if [ "$(diff <(sort "${d#*:}/allow") <(sort "${d%%:*}/allow") | grep -c '^<' || true)" != 0 ]; then echo "$(basename "${d%%:*}"): lost entries"; fi
+        [ "$(diff <(sort -u "${d#*:}/allow") <(sort -u "${d%%:*}/allow") | grep '^>' | sed 's/^> //' | tr '\n' ' ')" = "$want " ] || echo "$(basename "${d%%:*}"): added entries are not exactly '$want'"
+    done
+}
+check "§282(3c) antigravity opens nothing else: its list minus the same session without it is exactly what _sandy_agent_egress_hosts antigravity prints (www.gstatic.com), and the lists without it equal the defaults ($(_s282_3c | tr '\n' ';'))" \
+    test -z "$(_s282_3c)"
+_s282_3d() {
+    local h
+    _s282_ran "$_S282_EA"
+    for h in play.googleapis.com generativelanguage.googleapis.com oauth2.googleapis.com www.gstatic.com daily-cloudcode-pa.googleapis.com jetski-webchannel.googleapis.com accounts.google.com; do
+        _s282_match "$h" "$_S282_EA/allow" || echo "$h not allowed"
+    done
+    ! _s282_match www.gstatic.com "$_S282_N1/allow" || echo "control: the matcher allowed www.gstatic.com without antigravity"
+    ! _s282_match example.invalid "$_S282_EA/allow" || echo "control: the matcher allowed example.invalid"
+}
+check "§282(3d) every host agy was seen to contact (measured and logged) is matched by the strict antigravity list under a copy of the proxy's matcher; the same matcher refuses www.gstatic.com without antigravity and an unrelated name ($(_s282_3d | tr '\n' ';'))" \
+    test -z "$(_s282_3d)"
+_S282_UE="$(_s282_eg u1 strict antigravity SANDY_ALLOW_HOSTS=example.org,*.corp.test SANDY_LOCAL_LLM_HOST=127.0.0.1:11434)"
+_s282_3e() {
+    local h; _s282_ran "$_S282_UE"
+    for h in example.org '*.corp.test' host.docker.internal www.gstatic.com; do grep -qxF "$h" "$_S282_UE/allow" || echo "no $h"; done
+}
+check "§282(3e) SANDY_ALLOW_HOSTS entries and the local-LLM name still reach the config beside www.gstatic.com ($(_s282_3e | tr '\n' ';'))" \
+    test -z "$(_s282_3e)"
+_S282_LINE='Strict egress also allows, for the agents in this session: www.gstatic.com (antigravity)'
+_S282_IA="$(_s282_eg i1 strict claude,antigravity)"; _S282_IB="$(_s282_eg i2 permissive antigravity)"; _S282_IC="$(_s282_eg i3 strict claude)"
+_s282_3f() {
+    _s282_ran "$_S282_IA"; _s282_ran "$_S282_IB"; _s282_ran "$_S282_IC"
+    [ "$(grep -cxF "$_S282_LINE" "$_S282_IA/info")" = 1 ] || echo "strict+antigravity: the line is not printed exactly once"
+    ! grep -q 'Strict egress also allows' "$_S282_IB/info" || echo "permissive+antigravity printed it"
+    ! grep -q 'Strict egress also allows' "$_S282_IC/info" || echo "strict+claude printed it"
+}
+check "§282(3f) the posture line 'Strict egress also allows, for the agents in this session: www.gstatic.com (antigravity)' prints once under strict with antigravity, and not under permissive or without it ($(_s282_3f | tr '\n' ';'))" \
+    test -z "$(_s282_3f)"
+
+# --- part 3g: a real launch under strict writes the config with the agent's hosts ---
+# The slices above are sourced in the test's own order, so they cannot show that
+# sandy runs the append block before the proxy config is written. This runs the
+# whole real sandy under SANDY_EGRESS=strict behind a docker stub (section-local,
+# wrapping the A6 one) that answers the proxy health query and keeps the config
+# the proxy's docker run mounts at /etc/sandy-proxy.json.
+mkdir -p "$_S282_T/pbin"
+cat > "$_S282_T/pbin/docker" <<'S282D'
+#!/bin/bash
+case "$1" in
+    inspect)
+        case "$*" in
+            *Health*) echo healthy; exit 0 ;;
+            *RestartCount*) echo 0; exit 0 ;;
+            *State.Running*) echo true; exit 0 ;;
+        esac ;;
+    run)
+        for _a in "$@"; do
+            case "$_a" in *:/etc/sandy-proxy.json:ro) cp "${_a%:/etc/sandy-proxy.json:ro}" "$A6_LOG/proxy-config.json" ;; esac
+        done ;;
+esac
+exec "$S282_A6_DOCKER" "$@"
+S282D
+chmod +x "$_S282_T/pbin/docker"
+_s282_strict() {   # $1 = case  $2 = agents
+    _a6_launch "$1" A6_NET=1 SANDY_EGRESS=strict "S282_A6_DOCKER=$_A6_DIR/bin/docker" "PATH=$_S282_T/pbin:$_A6_DIR/bin:$PATH" \
+        ANTHROPIC_API_KEY=sk-fixture-a6 OPENAI_API_KEY=sk-fixture-a6 GEMINI_API_KEY=gm-fixture-a6 -- --agent "$2" -p fixture
+}
+_a6_bg g-a _s282_strict g-a antigravity
+_a6_bg g-ca _s282_strict g-ca claude,antigravity
+_a6_bg g-cc _s282_strict g-cc claude,codex
+_s282_3g() {   # $1 = case  $2 = want (yes|no)
+    local f="$_A6_DIR/$1/proxy-config.json" has
+    [ "${_A6_RC:-}" = 0 ] || echo "$1: rc ${_A6_RC:-none}"
+    [ -s "$f" ] || { echo "$1: no proxy config captured (the launch never reached the proxy: vacuous)"; return 0; }
+    grep -q '^docker run.*sandy-proxy\|sandy-proxy' "$_A6_DIR/$1/events.log" || echo "$1: no proxy docker call"
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("mode")=="strict" and "api.anthropic.com" in d["allow"] else 1)' "$f" || echo "$1: config is not a strict one with the defaults"
+    has=no; python3 -I -c 'import json,sys; sys.exit(0 if "www.gstatic.com" in json.load(open(sys.argv[1]))["allow"] else 1)' "$f" && has=yes
+    [ "$has" = "$2" ] || echo "$1: www.gstatic.com in allow is '$has', want '$2'"
+}
+_a6_join g-a
+_S282_3G="$(_s282_3g g-a yes)"
+_a6_join g-ca
+_S282_3G="$_S282_3G$(_s282_3g g-ca yes)"
+_a6_join g-cc
+_S282_3G="$_S282_3G$(_s282_3g g-cc no)"
+check "§282(3g) a real strict launch writes the proxy config with www.gstatic.com for --agent antigravity and claude,antigravity and without it for claude,codex, so the append block runs before the config is written ($(printf '%s' "$_S282_3G" | tr '\n' ';'))" \
+    test -z "$_S282_3G"
+
+# --- part 4: the cap -------------------------------------------------------------
+_S282_KEYS="A6_NET=1 ANTHROPIC_API_KEY=sk-fixture-a6 OPENAI_API_KEY=sk-fixture-a6 XAI_API_KEY=xai-fixture-a6 GEMINI_API_KEY=gm-fixture-a6"
+# shellcheck disable=SC2086
+_a6_bg f-5a _a6_launch f-5a $_S282_KEYS -- --agent claude,codex,opencode,grok,antigravity -p fixture
+# shellcheck disable=SC2086
+_a6_bg f-5b _a6_launch f-5b $_S282_KEYS -- --agent antigravity,claude,codex,opencode,grok -p fixture
+# shellcheck disable=SC2086
+_a6_bg f-6 _a6_launch f-6 $_S282_KEYS -- --agent claude,codex,opencode,grok,antigravity,gemini -p fixture
+_s282_refused() {   # $1 = case  $2 = text  $3 = rc (default 1)
+    local c="$1" o="$_A6_DIR/$1/out"
+    [ "${_A6_RC:-}" = "${3:-1}" ] || echo "rc is ${_A6_RC:-none}, not ${3:-1}"
+    [ -s "$o" ] || echo "no output: the probe did not run"
+    grep -qF -- "at most 4 agents per session" "$o" 2>/dev/null || echo "no 'at most 4 agents per session'"
+    grep -qF -- "$2" "$o" 2>/dev/null || echo "no '$2'"
+    [ -z "$(_a6_agent_args "$c")" ] || echo "an agent container was run"
+    ! grep -q -E '^docker build|^docker run' "$_A6_DIR/$c/events.log" 2>/dev/null || echo "docker build or run was recorded"
+    [ ! -e "$_A6_DIR/$c/sh/Dockerfile.full" ] || echo "Dockerfile.full was written"
+    [ ! -e "$(_a6_sandbox "$c")" ] || echo "a sandbox directory was made"
+    return 0
+}
+_a6_join f-5a
+check "§282(4a) five agents (antigravity last) are refused with exit 1, the message naming 'at most 4 agents per session' and 'got 5', before any build, container, Dockerfile or sandbox ($(_s282_refused f-5a 'got 5' | tr '\n' ';'))" \
+    test -z "$(_s282_refused f-5a 'got 5')"
+_a6_join f-5b
+check "§282(4a2) five agents (antigravity first) are refused the same way ($(_s282_refused f-5b 'got 5' | tr '\n' ';'))" \
+    test -z "$(_s282_refused f-5b 'got 5')"
+_a6_join f-6
+check "§282(4b) six agents are refused naming 'got 6' (the cap runs before the gemini rule) ($(_s282_refused f-6 'got 6' | tr '\n' ';'))" \
+    test -z "$(_s282_refused f-6 'got 6')"
+# The supervisor of --start writes the .fatal marker for every refusal of the agent-list block.
+_S282_FAT=""
+for _s282_c in "s-5:claude,codex,opencode,grok,antigravity" "s-mirror:claude,mirror" "s-dup:claude,claude" "s-nope:claude,nope" "s-both:both"; do
+    _s282_n="${_s282_c%%:*}"
+    _a6_bg "$_s282_n" _a6_launch "$_s282_n" $_S282_KEYS "SANDY_AGENT=${_s282_c#*:}" SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_A6_DIR/$_s282_n/d.log" A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/$_s282_n/ws"
+done
+for _s282_c in s-5 s-mirror s-dup s-nope s-both; do
+    _a6_join "$_s282_c"
+    if [ "$_A6_RC" != 1 ] || [ ! -e "$_A6_DIR/$_s282_c/d.log.fatal" ] || [ -n "$(_a6_agent_args "$_s282_c")" ]; then
+        _S282_FAT="$_S282_FAT $_s282_c(rc $_A6_RC,fatal $([ -e "$_A6_DIR/$_s282_c/d.log.fatal" ] && echo yes || echo no))"
+    fi
+done
+check "§282(4c) under a --start supervisor each refusal of the agent-list block (five agents, mirror in a combo, a duplicate, an unknown name, the removed 'both') exits 1, starts nothing and writes the .fatal marker (failing:${_S282_FAT:- none})" \
+    test -z "$_S282_FAT"
+# A bounded launcher (a poll loop, no GNU timeout), as §278's.
+_s282_kill_tree() {
+    local k
+    for k in $(pgrep -P "$1" 2>/dev/null || true); do _s282_kill_tree "$k"; done
+    kill -9 "$1" 2>/dev/null || true
+}
+_s282_bounded() {   # $1 = secs  $2 = case ...
+    local secs="$1" c="$2" p n=0
+    shift 2
+    rm -f "$_A6_DIR/$c.rc"
+    ( _a6_launch "$c" "$@"; printf '%s\n' "$_A6_RC" > "$_A6_DIR/$c.rc" ) &
+    p=$!
+    while kill -0 "$p" 2>/dev/null && [ ! -f "$_A6_DIR/$c.rc" ] && [ "$n" -lt $((secs * 10)) ]; do
+        sleep 0.1; n=$((n + 1))
+    done
+    if [ -f "$_A6_DIR/$c.rc" ]; then
+        wait "$p" 2>/dev/null || true
+        _A6_RC="$(cat "$_A6_DIR/$c.rc")"
+    else
+        _s282_kill_tree "$p"
+        wait "$p" 2>/dev/null || true
+        _A6_RC="hung-${secs}s"
+    fi
+}
+# shellcheck disable=SC2086
+_s282_bounded 60 f-cli $_S282_KEYS SANDY_AGENT=claude,codex,opencode,grok,antigravity -- --start --workspace "$_A6_DIR/f-cli/ws"
+check "§282(4d) the real --start client exits 6 on the five-agent refusal, not hung-60s, and runs no agent (rc ${_A6_RC:-none})" \
+    test -z "$(_s282_refused f-cli 'got 5' 6)"
+_s282_4e() {
+    local n_exit n_fatal
+    awk 'index($0,"# Aliases for common combos")==1{f=1} f{print} f&&$0=="_SANDY_IS_MULTI=false"{exit}' "$SANDY_SCRIPT" > "$_S282_T/block.sh"
+    n_exit="$(grep -c 'exit 1' "$_S282_T/block.sh" || true)"
+    n_fatal="$(grep -c '_sandy_daemon_fatal' "$_S282_T/block.sh" || true)"
+    [ "$n_exit" = "$n_fatal" ] && [ "$n_exit" -ge 5 ] || echo "exit 1: $n_exit, _sandy_daemon_fatal: $n_fatal"
+    # and each marker sits right before its exit, on the same line or the line above
+    awk '/exit 1/{ if (!(prev ~ /_sandy_daemon_fatal/ || $0 ~ /_sandy_daemon_fatal[^\n]*exit 1/)) bad++ } {prev=$0} END{exit bad?1:0}' "$_S282_T/block.sh" || echo "an exit 1 is not preceded by _sandy_daemon_fatal"
+}
+check "§282(4e) every exit 1 of the agent-list block (aliases through the cap) is paired with _sandy_daemon_fatal, and there are at least five ($(_s282_4e | tr '\n' ';'))" \
+    test -z "$(_s282_4e)"
+
+# --- part 5: telemetry, documented and not disabled ------------------------------
+_S282_SPECSLICE="$(awk 'index($0,"**Per-agent hosts")==1{f=1} f&&index($0,"### ")==1{exit} f{print}' "$_S282_SPEC")"
+_s282_5a() {
+    local w
+    for w in play.googleapis.com telemetry 'no environment variable' 'Sandy does not disable it'; do
+        printf '%s' "$_S282_SPECSLICE" | grep -qF -- "$w" || echo "SPEC per-agent section lacks '$w'"
+    done
+}
+check "§282(5a) SPEC §8 'Per-agent hosts' names play.googleapis.com, telemetry, 'no environment variable' and 'Sandy does not disable it' ($(_s282_5a | tr '\n' ';'))" \
+    test -z "$(_s282_5a)"
+check "§282(5b) THREAT_MODEL has an R8 row naming Antigravity, telemetry and 'does not disable'" \
+    bash -c 'grep "^| R8 |" "$1" | grep -q Antigravity && grep "^| R8 |" "$1" | grep -q telemetry && grep "^| R8 |" "$1" | grep -q "does not disable"' _ "$_S282_ROOT/docs/security/THREAT_MODEL.md"
+_a6_bg h-agy _a6_launch h-agy A6_NET=1 SANDY_AGENT=antigravity GEMINI_API_KEY=gm-fixture-a6 -- -p fixture
+_s282_5c() {
+    local a sb f
+    a="$(_a6_agent_args h-agy)"; sb="$(_a6_sandbox h-agy)"
+    [ "${_A6_RC:-}" = 0 ] && [ -n "$a" ] || { echo "the launch did not run (rc ${_A6_RC:-none})"; return 0; }
+    ! grep -qiE 'TELEMETRY|ANALYTICS|CLEARCUT' "$a" || echo "argv names telemetry/analytics/clearcut"
+    for f in "$_A6_DIR/h-agy"/runs/*.envfile; do
+        [ -f "$f" ] || continue
+        ! cut -d= -f1 "$f" | grep -qiE 'TELEMETRY|ANALYTICS|CLEARCUT' || echo "env-file has such a variable"
+    done
+    f="$sb/antigravity/gemini/antigravity-cli/settings.json"
+    if [ ! -s "$f" ]; then echo "agy settings.json missing or empty (the check would be vacuous): $f"
+    elif ! grep -q modelProvider "$f"; then echo "agy settings.json is not the file sandy seeds (no modelProvider)"
+    else ! grep -qiE 'telemetry|analytics|clearcut' "$f" || echo "agy settings.json has such a key"; fi
+}
+_a6_join h-agy
+check "§282(5c) an antigravity launch passes no telemetry, analytics or clearcut variable or flag and writes no such setting: sandy does not claim to disable it ($(_s282_5c | tr '\n' ';'))" \
+    test -z "$(_s282_5c)"
+
+# --- part 6: docs and code agree ---------------------------------------------------
+_s282_6() {
+    local code docs net
+    code="$(bash -c "$(sed -n '/^_sandy_agent_egress_hosts() {/,/^}$/p' "$SANDY_SCRIPT")"$'\n''_sandy_agent_egress_hosts antigravity' | LC_ALL=C sort | tr '\n' ' ')"
+    docs="$(grep -F 'Added only when antigravity runs:' "$_S282_SPEC" | grep -o '`[^`]*`' | tr -d '`' | LC_ALL=C sort | tr '\n' ' ')"
+    [ -n "$code" ] && [ "$code" = "$docs" ] || echo "code '$code' != SPEC '$docs'"
+    for h in $code; do grep -F 'SANDY_EGRESS=strict' "$_S282_ROOT/docs/guide/network.md" | grep -qF -- "$h" || echo "network.md strict row lacks $h"; done
+}
+check "§282(6) SPEC's 'Added only when antigravity runs:' line lists exactly the hosts _sandy_agent_egress_hosts antigravity prints, and docs/guide/network.md's strict row names each ($(_s282_6 | tr '\n' ';'))" \
+    test -z "$(_s282_6)"
+
+rm -rf "$_S282_T"
+unset _S282_T _S282_TMPL _S282_SPEC _S282_ROOT _S282_COMBOS _S282_BAD _S282_WHYS _S282_G _S282_AGY_ONLY _S282_AGY_MIX _S282_AGY_FOUR _S282_EA _S282_EB _S282_EC \
+    _S282_N1 _S282_N2 _S282_N3 _S282_N4 _S282_UE _S282_LINE _S282_IA _S282_IB _S282_IC _S282_KEYS _S282_FAT _S282_3G _S282_SPECSLICE _s282_c _s282_w _s282_n
+unset -f _s282_tmux _s282_pane_why _s282_head_why _s282_pass_why _s282_eg _s282_match _s282_ran _s282_3a _s282_3b _s282_3c _s282_3d _s282_3e _s282_3f _s282_strict _s282_3g \
+    _s282_refused _s282_kill_tree _s282_bounded _s282_4e _s282_5a _s282_5c _s282_6
+_a6_done
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary

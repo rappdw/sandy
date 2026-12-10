@@ -117,6 +117,7 @@ Judged against the **primary** adversary, these are mostly accepted; against the
 | R5 | **Within-sandbox persistence.** RW persistent mounts (`cargo`/`npm`/`pip` bins on PATH, `.claude` plugins/commands) let a malicious tool fire in a later session for that project. | determined | Open; bounded to the sandbox (not the host). |
 | R6 | **Coarse resource isolation.** No disk-IO / network-bandwidth caps; tmpfs is host-RAM-backed. | wrong-agent (noisy) | Accepted for now. |
 | R7 | **Defense-in-depth left on the table.** Custom seccomp allowlist, `userns-remap`, custom AppArmor/SELinux, more `/proc` masking. | determined | Optional hardening, not yet applied. |
+| R8 | **Agent telemetry (Antigravity).** agy sends usage telemetry to Google (play.googleapis.com) from its first start, on by default, with no environment opt-out; strict egress allows it (*.googleapis.com). | wrong-agent (privacy) | Accepted with disclosure (SPEC §8 "Per-agent hosts"). Sandy does not disable it. Use another agent where that matters. |
 
 ## 6. Hardening roadmap → which residual it closes
 

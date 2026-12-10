@@ -6246,7 +6246,7 @@ SANDY_VERBOSE|int|0||0.8.0|stable|Verbosity (0=quiet, 1=verbose, 2=debug, 3=full
 SANDY_VENV_OVERLAY|bool|1||0.10.0|stable|Bind-mount a sandbox-owned .venv over the workspace's .venv inside the container.
 SANDY_EGRESS_NO_ISOLATION|bool|0||1.0.0|deprecated|Turn the egress proxy OFF — legacy path (Linux iptables-only; NO network isolation on macOS). WEAKENS isolation, so from a workspace .sandy/config it is quarantined to the per-workspace approval prompt (a committed config cannot silently disable isolation). Mutually exclusive with SANDY_EGRESS_STRICT. Default 0 (proxy on).
 SANDY_EGRESS_STRICT|bool|0||1.0.0|deprecated|Run the egress proxy in strict mode (allow only the built-in default allowlist + SANDY_ALLOW_HOSTS; deny all other internet). STRENGTHENS isolation, so =1 is passive-safe from any source; =0 (downgrading a host-configured strict) is approval-gated from a workspace source. Mutually exclusive with SANDY_EGRESS_NO_ISOLATION. Default 0 (permissive).
-SANDY_EGRESS|enum:off,permissive,strict|permissive||2.0.0|stable|Egress posture, ONE key as of 2.0.0. off = proxy off (legacy: Linux iptables only, NO network isolation on macOS). permissive (default) = proxy on, blocking private/LAN/link-local/CGNAT/cloud-metadata destinations while allowing the internet. strict = proxy on with an allowlist only (model providers, GitHub, npm, PyPI, crates, Go, Debian) plus SANDY_ALLOW_HOSTS. Replaces a three-way choice encoded as TWO MUTUALLY EXCLUSIVE BOOLEANS (SANDY_EGRESS_NO_ISOLATION, SANDY_EGRESS_STRICT) plus a deprecated tri-state whose 0/1/2 were opaque (SANDY_EGRESS_PROXY) -- all three still work, are listed in README's Deprecated section, and are IGNORED WITH A NOTICE when this key is set (never merged; the winner is named). Value-aware tier: only strict is passive-safe. off and permissive are approval-gated from a workspace .sandy/config, exactly as SANDY_EGRESS_NO_ISOLATION=1 and SANDY_EGRESS_STRICT=0 are -- a workspace value outranks the host config for the same key, so an ungated permissive would silently downgrade a host that chose strict (#371, fixed in 2.4.0; 2.0.0-2.3.x gated only off). Like STRICT=0 it prompts even where the host is already permissive. SANDY_SUSPICIOUS=1 still defaults the posture to strict; an explicit choice wins and a weaker one is named loudly.
+SANDY_EGRESS|enum:off,permissive,strict|permissive||2.0.0|stable|Egress posture, ONE key as of 2.0.0. off = proxy off (legacy: Linux iptables only, NO network isolation on macOS). permissive (default) = proxy on, blocking private/LAN/link-local/CGNAT/cloud-metadata destinations while allowing the internet. strict = proxy on with an allowlist only (model providers, GitHub, npm, PyPI, crates, Go, Debian), (2.13.0) the hosts a selected agent needs beyond it (antigravity: www.gstatic.com, its plugin marketplace), plus SANDY_ALLOW_HOSTS. Replaces a three-way choice encoded as TWO MUTUALLY EXCLUSIVE BOOLEANS (SANDY_EGRESS_NO_ISOLATION, SANDY_EGRESS_STRICT) plus a deprecated tri-state whose 0/1/2 were opaque (SANDY_EGRESS_PROXY) -- all three still work, are listed in README's Deprecated section, and are IGNORED WITH A NOTICE when this key is set (never merged; the winner is named). Value-aware tier: only strict is passive-safe. off and permissive are approval-gated from a workspace .sandy/config, exactly as SANDY_EGRESS_NO_ISOLATION=1 and SANDY_EGRESS_STRICT=0 are -- a workspace value outranks the host config for the same key, so an ungated permissive would silently downgrade a host that chose strict (#371, fixed in 2.4.0; 2.0.0-2.3.x gated only off). Like STRICT=0 it prompts even where the host is already permissive. SANDY_SUSPICIOUS=1 still defaults the posture to strict; an explicit choice wins and a weaker one is named loudly.
 SANDY_EGRESS_PROXY|enum:0,1,2|1||0.14.0|deprecated|DEPRECATED — use SANDY_EGRESS=off,permissive,strict. Kept as a back-compat alias: 0->NO_ISOLATION=1 (off), 1->permissive (default), 2->STRICT=1 (strict). From a workspace .sandy/config, =0 (off) and =1 (permissive: a downgrade of a host-set =2) are approval-gated, matching SANDY_EGRESS; only =2 is free (#371).
 SANDY_EGRESS_LOG|enum:0,1,summary|0||1.4.0|stable|Log which hosts the agent's egress actually reached (HF-incident Issue 4). The proxy logs each DISTINCT allowed host:port once (deduped) to proxy.log; at session end sandy prints an egress summary (distinct hosts reached + denial count). 0=off (deny-only, the pre-1.4 behavior); 1=per-connection allow lines + session-end summary; summary=session-end summary only (the proxy still records allows to build it). Passive-safe: it only ADDS visibility. Hostnames only — TLS is never terminated, no payload; the log stays in $SANDBOX_DIR.
 SANDY_ALLOW_WORKFLOW_EDIT|bool|0||0.11.1|stable|Remove .github/workflows from the read-only protection list.
@@ -20567,6 +20567,19 @@ SANDY_DEFAULT_ALLOW_HOSTS=(
     "api.reflection.ai"
 )
 
+# Hosts an agent needs under strict egress that the default list above does not
+# already cover. Added to the effective allowlist only when that agent runs
+# (# BEGIN agent egress hosts). One host per line; nothing for most agents.
+# antigravity: agy's TUI fetches its plugin marketplace from www.gstatic.com at
+# every start (measured on 1.5.27, #611); its model, sign-in and telemetry hosts
+# are under *.googleapis.com / accounts.google.com above.
+_sandy_agent_egress_hosts() {
+    case "$1" in
+        antigravity) printf '%s\n' www.gstatic.com ;;
+    esac
+    return 0
+}
+
 # Collect the effective allowlist (defaults + user SANDY_ALLOW_HOSTS). Each
 # user entry is lightly validated: an exact host, a "*.suffix" wildcard, or a
 # "host:port" literal. Garbage is dropped with a warning rather than failing
@@ -20706,6 +20719,7 @@ case "$SANDY_AGENT" in
     both)
         error "SANDY_AGENT=both is no longer supported."
         error "  Use SANDY_AGENT=claude,gemini (or any comma-separated combo) instead."
+        _sandy_daemon_fatal
         exit 1
         ;;
 esac
@@ -20716,7 +20730,7 @@ for _a in "${_SANDY_AGENTS[@]}"; do
     case "$_a" in
         claude|gemini|codex|opencode|grok|mirror) ;;
         antigravity) ;;
-        *) echo "[sandy] ERROR: Invalid agent '$_a' in SANDY_AGENT='$SANDY_AGENT' (valid: claude, gemini, codex, opencode, grok, mirror, antigravity, or comma-separated combo)" >&2; exit 1 ;;
+        *) echo "[sandy] ERROR: Invalid agent '$_a' in SANDY_AGENT='$SANDY_AGENT' (valid: claude, gemini, codex, opencode, grok, mirror, antigravity, or comma-separated combo)" >&2; _sandy_daemon_fatal; exit 1 ;;
     esac
 done
 # `read -ra` drops ONE trailing empty field, so `claude,` validated as
@@ -20734,6 +20748,7 @@ if [ "$_SANDY_AGENT_COUNT" -gt 1 ]; then
     for _a in "${_SANDY_AGENTS[@]}"; do
         if [ "$_a" = mirror ]; then
             echo "[sandy] ERROR: mirror runs alone for now (SANDY_AGENT=mirror); it is not available in a multi-agent combo (got '$SANDY_AGENT'). See https://github.com/rappdw/sandy/issues/464" >&2
+            _sandy_daemon_fatal
             exit 1
         fi
     done
@@ -20742,15 +20757,16 @@ fi
 if [ "$_SANDY_AGENT_COUNT" -ge 2 ]; then
     _seen=""
     for _a in "${_SANDY_AGENTS[@]}"; do
-        case ",$_seen," in *,"$_a",*) echo "[sandy] ERROR: Duplicate agent '$_a' in SANDY_AGENT='$SANDY_AGENT'" >&2; exit 1 ;; esac
+        case ",$_seen," in *,"$_a",*) echo "[sandy] ERROR: Duplicate agent '$_a' in SANDY_AGENT='$SANDY_AGENT'" >&2; _sandy_daemon_fatal; exit 1 ;; esac
         _seen="$_seen,$_a"
     done
 fi
-# Cap at 4: the multi-agent tmux layout tops out at a 2x2 grid (agents 2/3/4 are
-# splits of the first pane). With five selectable agents now (grok added), reject
-# a 5+ combo up front rather than silently dropping the extra agents' panes.
+# Cap at 4: the multi-agent tmux layout tops out at a 2x2 grid. Seven agents
+# exist; mirror runs alone and gemini never runs beside antigravity, so up to
+# five can still be named together. Refuse rather than drop panes.
 if [ "$_SANDY_AGENT_COUNT" -gt 4 ]; then
     echo "[sandy] ERROR: at most 4 agents per session (the multi-agent layout is a 2x2 grid); got $_SANDY_AGENT_COUNT in SANDY_AGENT='$SANDY_AGENT'" >&2
+    _sandy_daemon_fatal
     exit 1
 fi
 _SANDY_IS_MULTI=false
@@ -20813,6 +20829,25 @@ if [ "$SANDY_REMOTE_CONTROL" = true ]; then
         exit 1
     fi
 fi
+# BEGIN agent egress hosts
+# A selected agent's own hosts join the allowlist (#611). After the agent list is
+# resolved and every refusal above has run; before start_proxy_sidecar reads it.
+_SANDY_AGENT_EGRESS_ADDED=()
+for _a in "${_SANDY_AGENTS[@]}"; do
+    while IFS= read -r _h; do
+        [ -n "$_h" ] || continue
+        _SANDY_ALLOW_EFFECTIVE+=("$_h")
+        _SANDY_AGENT_EGRESS_ADDED+=("$_h ($_a)")
+    done < <(_sandy_agent_egress_hosts "$_a")
+done
+if [ "$_SANDY_PROXY_ON" = true ] && [ "$_SANDY_PROXY_MODE" = strict ] \
+   && [ "${#_SANDY_AGENT_EGRESS_ADDED[@]}" -gt 0 ] && [ -z "${_SANDY_APPROVE_PASS:-}" ]; then
+    _s_added=""
+    for _h in "${_SANDY_AGENT_EGRESS_ADDED[@]}"; do _s_added="${_s_added:+$_s_added, }$_h"; done
+    info "Strict egress also allows, for the agents in this session: $_s_added"
+    unset _s_added
+fi
+# END agent egress hosts
 export SANDY_AGENT
 
 [ -n "${_SANDY_APPROVE_PASS:-}" ] || ensure_agent_dockerfile

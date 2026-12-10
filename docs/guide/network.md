@@ -14,7 +14,7 @@ The egress proxy is the recommended isolation mechanism and the **only** one tha
 | Setting | Mode | Behavior |
 |---|---|---|
 | `SANDY_EGRESS=permissive` *(or unset)* | permissive (default) | Blocks private/LAN/host/cloud-metadata destinations and well-known DNS-over-HTTPS resolvers, allows all other internet. Closes the macOS LAN gap with ~zero friction. |
-| `SANDY_EGRESS=strict` | strict | Allows only a built-in default allowlist (model providers, GitHub incl. SSH, npm/PyPI/crates/Go/Debian) plus `SANDY_ALLOW_HOSTS`. Fails closed on everything else. **Strengthens isolation — safe to commit in a workspace config.** |
+| `SANDY_EGRESS=strict` | strict | Allows only a built-in default allowlist (model providers, GitHub incl. SSH, npm/PyPI/crates/Go/Debian), plus the hosts a selected agent needs beyond that list (antigravity: `www.gstatic.com`, its plugin marketplace), plus `SANDY_ALLOW_HOSTS`. Fails closed on everything else. **Strengthens isolation — safe to commit in a workspace config.** |
 | `SANDY_EGRESS=off` | off | Linux iptables only; macOS has no network isolation (see below). **Weakens isolation — a workspace `.sandy/config` setting it triggers an approval prompt** so a cloned repo can't silently disable your sandbox. |
 
 ```sh
