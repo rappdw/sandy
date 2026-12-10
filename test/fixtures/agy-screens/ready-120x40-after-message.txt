@@ -1,0 +1,21 @@
+
+      ▄▀▀▄        Antigravity CLI 1.5.27
+     ▀▀▀▀▀▀       Gemini API key
+    ▀▀▀▀▀▀▀▀      Gemini 3.1 Pro (Low)
+   ▄▀▀    ▀▀▄     /home/sandy/ws
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> hello
+
+⚠ agent executor error: generating and executing: Error 400, Message: API key not valid. Please pass a valid API key.,
+Status: INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:googleapis.com
+metadata:map[service:generativelanguage.googleapis.com] reason:API_KEY_INVALID]
+map[@type:type.googleapis.com/google.rpc.LocalizedMessage locale:en-US message:API key not valid. Please pass a valid
+API key.]]
+Error ID: a87cc08b-acf7-4867-86ee-b68b876a2732-1
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                                     Gemini 3.1 Pro · low

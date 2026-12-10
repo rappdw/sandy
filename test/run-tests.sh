@@ -39487,7 +39487,7 @@ _s279_pty() {
         unset GH_TOKEN GITHUB_TOKEN GH_HOST XDG_CONFIG_HOME SSH_AUTH_SOCK
         cd "$c/ws" && env PATH="$_A6_DIR/bin:$PATH" HOME="$c" SANDY_HOME="$c/sh" \
             A6_LOG="$c" A6_WS="$c/ws" A6_CWS=/home/sandy/ws A6_OS=Linux SANDY_EGRESS=off SANDY_OFFLINE=1 A6_NET=1 \
-            ${envs[@]+"${envs[@]}"} python3 "$_S279_PTY" bash "$_S279_L" ${args[@]+"${args[@]}"} </dev/null >"$c/out" 2>&1
+            ${envs[@]+"${envs[@]}"} python3 "$_S279_PTY" bash "${_S279_PTY_SCRIPT:-$_S279_L}" ${args[@]+"${args[@]}"} </dev/null >"$c/out" 2>&1
     ) || true
     _A6_RC="$(sed -n 's/^PTYDRIVE_RC=\([0-9][0-9]*\).*/\1/p' "$c/out")"
     [ -n "$_A6_RC" ] || _A6_RC=lost
@@ -39555,6 +39555,15 @@ _s279_go() {
     # shellcheck disable=SC2086
     _s279_fx "$c" $w
     _s279_launch "$c" "$@"
+}
+# _s279_go_pty CASE "WORDS" [VAR=value ...] [-- args]: _s279_go with the final launch on a pty (an attended launch, #611 step 10).
+_s279_go_pty() {
+    local c="$1" w="$2"; shift 2
+    _a6_launch "$c" A6_NET=1 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+    [ "$_A6_RC" = 0 ] || echo "seed launch of $c failed: rc $_A6_RC" > "$_A6_DIR/$c.seedfail"
+    # shellcheck disable=SC2086
+    _s279_fx "$c" $w
+    _s279_pty "$c" "$@"
 }
 _S279_ARGS=(-- --agent antigravity -p fixture)
 _s279_mp() {   # CASE -> gemini | other | none | nofile | bad (the top-level modelProvider of the final settings.json)
@@ -39941,16 +39950,16 @@ check "§279(13f) the carrier with --agent claude refuses: exit 1, 'must run SAN
     bash -c 'case "$1" in "1|"*"must run SANDY_AGENT=antigravity alone"*) exit 0 ;; esac; exit 1' _ "$(_s279_carrier --agent claude)"
 
 # --- (14) the login session passes nothing and is never refused ---------------------------------
-_a6_bg g14 _s279_go g14 "login adc settings=gem" GEMINI_API_KEY=$_S279_K SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
-_a6_bg g14c _s279_go g14c "" SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
+_a6_bg g14 _s279_go_pty g14 "login adc settings=gem" GEMINI_API_KEY=$_S279_K SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
+_a6_bg g14c _s279_go_pty g14c "" SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
 _a6_join g14
 _S279_SUM="$(_s279_summary g14)"
-check "§279(14) a login session with a sign-in, a key, an ADC file and a planted modelProvider on a non-terminal stdin: runs, forwards SANDY_LOGIN_AGENT, passes no credential, removes modelProvider (keeping the other key), and says it is a sign-in session and that the sandbox already holds one (mutation: the session takes the normal path; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+check "§279(14) a login session with a sign-in, a key, an ADC file and a planted modelProvider on a terminal: runs, forwards SANDY_LOGIN_AGENT, passes no credential, removes modelProvider (keeping the other key), and says it is a sign-in session and that the sandbox already holds one (mutation: the session takes the normal path; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
     bash -c '[ "$1" = 0 ] && [ "$2" = "K=0 ADC=0 RO=0 AGY=0 GAC=0 MP=none LEFT=0" ] && grep -qF "Antigravity sign-in session" "$3/g14/out" && grep -qF "already holds an Antigravity sign-in" "$3/g14/out" && [ "$4" = trustedWorkspaces ]' _ "${_A6_RC:-none}" "$_S279_SUM" "$_A6_DIR" "$(_s279_keys g14)"
 check "§279(14b) ... and the pane carries the carrier (-e SANDY_LOGIN_AGENT=antigravity)" \
     bash -c 'a="$1"; [ -n "$a" ] && awk "p==\"-e\" && \$0==\"SANDY_LOGIN_AGENT=antigravity\" {ok=1} {p=\$0} END {exit ok?0:1}" "$a"' _ "$(_a6_agent_args g14)"
 _a6_join g14c
-check "§279(14c) the control: a login session with no sign-in, key or ADC on a non-terminal stdin is still not refused (mutation: refuse above the login return; rc ${_A6_RC:-none})" \
+check "§279(14c) the control: a login session with no sign-in, key or ADC on a terminal is still not refused (mutation: refuse above the login return; rc ${_A6_RC:-none})" \
     test -z "$(_s279_started g14c)"
 
 # --- (15) the sign-in pane -----------------------------------------------------------------------
@@ -39990,7 +39999,7 @@ _s279_v16_ok() {   # CASE ENV-PAIR: rc 0, an agent run carrying -e ENV-PAIR, the
 }
 check "§279(16a) the real sandy now starts a headless antigravity run with a key: rc 0, an agent run with -e SANDY_AGENT=antigravity, no not-complete-yet refusal (mutation: re-add step 06's block; rc ${_A6_RC:-none})" \
     test -z "$(_s279_v16_ok v16a SANDY_AGENT=antigravity)"
-_a6_launch v16b A6_NET=1 SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
+_S279_PTY_SCRIPT="$_A6_SCRIPT" _s279_pty v16b SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
 check "§279(16b) ... and the login session runs on the real sandy: an agent run with -e SANDY_LOGIN_AGENT=antigravity (rc ${_A6_RC:-none})" \
     test -z "$(_s279_v16_ok v16b SANDY_LOGIN_AGENT=antigravity)"
 
@@ -40041,7 +40050,7 @@ rm -rf "$_S279_T"
 unset _S279_T _S279_L _S279_K _S279_TOK _S279_ADCJ _S279_ADCP _S279_NOTOOL_NODE _S279_NOTOOL _S279_SUM_L _S279_SUM_KEY _S279_SUM_ADC _S279_CASELIST \
     _S279_PTY _S279_ARGS _S279_SUM _S279_DEFS _S279_A _S279_DL_C _S279_NP _S279_NT _S279_UNIT _S279_U _S279_UF _S279_INO _S279_UO _S279_U2 _S279_UO2 _S279_TMPL \
     _S279_LOOP _S279_LO _S279_APPLY _S279_LEAK _S279_OUTS _S279_ENVF _S279_PS _S279_LG _S279_BA _S279_PANE _S279_P1 _S279_P2 _S279_P3 _S279_P3RC _S279_P4 _c
-unset -f _s279_launch _s279_pty _s279_kill_tree _s279_bounded _s279_settings _s279_fx _s279_go _s279_mp _s279_keys _s279_summary _s279_adc_src _s279_ran \
+unset -f _s279_launch _s279_pty _s279_kill_tree _s279_bounded _s279_settings _s279_fx _s279_go _s279_go_pty _s279_mp _s279_keys _s279_summary _s279_adc_src _s279_ran \
     _s279_refused _s279_started _s279_v16_ok _s279_block_gone _s279_load _s279_vc _s279_9 _s279_unit _s279_lg _s279_carrier _s279_pane _s279_one_cred
 _a6_done
 echo ""
@@ -40662,6 +40671,1320 @@ unset _S280_T _S280_TMPL _S280_FN _S280_N _S280_PRE _S280_ENTRY _S280_D _S280_BP
 unset -f _s280_run _s280_conv _s280_convlink _s280_want _s280_argv_is _s280_got _s280_c1 _s280_c4 _s280_c5 _s280_c8 _s280_c9a _s280_c9b _s280_c9c _s280_c9d _s280_c9e \
     _s280_c10 _s280_c11 _s280_aa _s280_launch _s280_sup _s280_has _s280_haspfx _s280_k14a _s280_k14e _s280_pty _s280_ran_ok _s280_n15d _s280_n15e _s280_n15f _s280_n15g \
     _s280_flagrun _s280_c16a _s280_runflag _s280_c17 _s280_val
+_a6_done
+echo ""
+
+
+# ============================================================
+section "§281: antigravity's first-run screens: a non-headless launch writes the measured seeds into agy's home (onboardingComplete forced, the workspace added to trustedWorkspaces), staged and never through a link, and refuses an unattended launch whose seed cannot be written (.fatal, the client exits 6); a --start pane must reach agy's prompt before the session is reported ready, the lowest matching line decides, and a sign-in, first-run, settings-error, unknown or exited screen tears it down with exit 6 while an unanswered pane read stays unknown; a non-terminal sign-in session is refused; agy's hook, MCP and plugin config in .agents/.agent/_agents/_agent and .gemini/config.json are protected like the other agent-read paths, and their skills, agents and rules dirs are reported when created or changed (#611)"
+# ============================================================
+_fx_a6; _fx_s248; _fx_schema
+# WHY. Step 10 restores "a daemon session must never come up inert" for agy
+# (seeds + a readiness guard) and protects what a HOST-side agy runs from the
+# workspace (M8). Everything here runs the shipped code: the real sandy behind
+# the A6 docker stub, functions sliced out of sandy by name, and the
+# container-side entry window sliced out of the generated template, against a
+# stub tmux that serves the REAL agy 1.5.27 screens (test/fixtures/agy-screens).
+# agy, docker and tmux are never real. Only a subshell or env -i ever unsets
+# an inherited SANDY_* (SANDY_SCRIPT is the harness's own).
+_S281_T="$(cd "$(mktemp -d)" && pwd -P)"
+_S281_TMPL="$(cd "$(dirname "$0")/.." && pwd)/templates/user-setup.sh.tmpl"
+_S281_FIX="$(cd "$(dirname "$0")" && pwd)/fixtures/agy-screens"
+_S281_P="$_S248_PATH"; _S281_CWS=/home/sandy/ws
+_S281_FILES=(.gemini/config.json .agents/hooks.json .agents/mcp_config.json .agents/plugins.json .agent/hooks.json .agent/mcp_config.json .agent/plugins.json _agents/hooks.json _agents/mcp_config.json _agents/plugins.json _agent/hooks.json _agent/mcp_config.json _agent/plugins.json)
+_S281_PDIRS=(.agents/plugins .agent/plugins _agents/plugins _agent/plugins)
+_S281_DET11=(.agents/agents .agents/rules .agent/skills .agent/agents .agent/rules _agents/skills _agents/agents _agents/rules _agent/skills _agent/agents _agent/rules)
+_S281_DET12=(.agents/skills "${_S281_DET11[@]}")
+
+# Slices of sandy and of the template (run on their own, as §245 and §235 do).
+python3 - "$SANDY_SCRIPT" "$_S281_T" <<'S281_EXTRACT'
+import sys
+src = open(sys.argv[1]).read()
+out = sys.argv[2]
+lines = src.split('\n')
+def fn(name):
+    for i, l in enumerate(lines):
+        if l.startswith(name + '()'):
+            if l.rstrip().endswith('}'):
+                return l + '\n'
+            j = i
+            while lines[j] != '}':
+                j += 1
+            return '\n'.join(lines[i:j + 1]) + '\n'
+    raise SystemExit('missing function ' + name)
+def block(a, b):
+    i = src.index(a)
+    j = src.index(b, i) + len(b)
+    return src[i:j] + '\n'
+# (A) what the seed unit checks run: the seed block and the staging helpers.
+host = ['GREEN=""; YELLOW=""; NC=""; RED=""\n_sandy_launch_id=""; _SANDY_STAGED=""\n']
+for n in ['info', 'warn', '_sandy_staged_name', '_sandy_stage_begin', '_sandy_same_content', '_sandy_stage_commit',
+          '_sandy_launch_apply_staged', '_sandy_json_set_top', '_sandy_json_array_add_top',
+          '_sandy_path_symlink_component', '_sandy_daemon_fatal', '_sandy_agy_settings_refuse', '_sandy_agy_settings_sync']:
+    host.append(fn(n))
+host.append(block('# BEGIN agy first-run seeds\n', '# END agy first-run seeds\n'))
+open(out + '/host.sh', 'w').write(''.join(host))
+# (B) §245's slices: the launch snapshot and the session-end report.
+names = ['sha256', 'info', '_sandy_protected_dirs', '_sandy_overlay_detect_dirs',
+         '_sandy_overlay_detect_agent', '_sandy_tree_fingerprint', '_sandy_agent_has',
+         '_sandy_path_symlink_component', '_sandy_link_hex', '_sandy_path_identity', '_sandy_path_identity_prefill', '_sandy_awk_f1', '_sandy_snap_scan', '_sandy_same_object', '_sandy_replaced_since_launch',
+         '_sandy_protected_git_files', '_sandy_watched_git_files', '_sandy_file_sha256', '_sandy_hex', '_sandy_unhex', '_sandy_protected_hash_changed', '_sandy_protected_hash_report', '_sandy_uchg_record', '_sandy_uchg_write_record', '_sandy_uchg_is_set', '_sandy_file_inode', '_sandy_file_ctime', '_sandy_uchg_show', '_sandy_uchg_unlock',
+         '_sandy_protected_files', '_sandy_uchg_files', '_sandy_configured_hooks_rel', '_sandy_extra_hooks_dir',
+         '_sandy_dir_is_inert_git', '_sandy_context_hash', '_sandy_df_session_record',
+         '_sandy_slug_for', '_sandy_note_session_created_sandy_dir',
+         '_sandy_session_end_protected_report', '_sandy_session_report_path',
+         '_sandy_session_report_add', '_sandy_session_end_report',
+         '_sandy_env_scan_skip_dirs', '_sandy_env_files', '_sandy_env_file_state', '_sandy_env_file_report']
+open(out + '/fns.sh', 'w').write(''.join(fn(n) for n in names))
+a = src.index(': > "$SANDBOX_DIR/.session-created-stubs"\n')
+b = src.index('unset _lnk_snap _id_snap\n', a) + len('unset _lnk_snap _id_snap\n')
+open(out + '/snap.sh', 'w').write(src[a:b])
+open(out + '/end.sh', 'w').write(fn('_sandy_session_end_protected_report')
+                                 + '_sandy_session_end_protected_report "$SANDBOX_DIR" "$WORK_DIR"\n')
+# (C) the host half of the entry window (--start readiness and the supervisor poll).
+h = block('# BEGIN entry window host\n', '# END entry window host\n')
+h += block('# BEGIN bounded exec\n', '# END bounded exec\n')
+h += fn('_sandy_daemon_fatal')
+for l in lines:
+    if l.startswith('info()') or l.startswith('error()'):
+        h += l + '\n'
+open(out + '/ewhost.sh', 'w').write(h)
+S281_EXTRACT
+# (D) the container half: the entry window block and _sandy_has_antigravity, the 90 s
+# budget rewritten to 4 s (the copy only; the real constant is asserted in (8l)).
+{ grep -m1 '^_sandy_has_antigravity()' "$_S281_TMPL"
+  sed -n '/^# BEGIN entry window$/,/^# END entry window$/p' "$_S281_TMPL" | sed 's/^_SANDY_AGY_READY_S=90$/_SANDY_AGY_READY_S=4/'; } > "$_S281_T/ew.sh"
+check "§281(pre) every slice was extracted and is non-empty: the seed block, the staging helpers, the session-end report, the host entry-window block and the container window with its 4 s test budget (mutation: a renamed marker or function empties one and the checks below would pass vacuously)" \
+    bash -c 'set -e; for f in host.sh fns.sh snap.sh end.sh ewhost.sh ew.sh; do [ -s "$1/$f" ] && bash -n "$1/$f"; done
+             grep -q "^_sandy_agy_first_run_seeds() {" "$1/host.sh" && grep -q "^_sandy_json_array_add_top() {" "$1/host.sh"
+             grep -q "^_sandy_agy_ready_wait() {" "$1/ew.sh" && grep -q "^_SANDY_AGY_READY_S=4\$" "$1/ew.sh" && grep -q "^_sandy_has_antigravity() {" "$1/ew.sh"
+             grep -q "^_sandy_ew_supervise() {" "$1/ewhost.sh" && grep -q "^_sandy_exec_bounded() {" "$1/ewhost.sh"' _ "$_S281_T"
+
+# _s281_launch CASE [VAR=value ...] [-- sandy-args]: the real sandy behind the A6 stubs; the case HOME holds the {} ADC file
+# (step 08 then selects ADC, so nothing but this section's seeds touches agy's home).
+_s281_launch() {
+    mkdir -p "$_A6_DIR/$1/.config/gcloud"
+    printf '{}\n' > "$_A6_DIR/$1/.config/gcloud/application_default_credentials.json"
+    _a6_launch "$1" A6_NET=1 "${@:2}"
+}
+# The same on a pty (an attended launch), with the ADC file.
+_S281_PTYPY="$_A6_DIR/s281-ptydrive.py"
+cat > "$_S281_PTYPY" <<'PY'
+import os, pty, sys, select, time, signal
+argv = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    try: os.execvp(argv[0], argv)
+    finally: os._exit(127)
+buf = b''; deadline = time.time() + 90
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if fd in r:
+        try: d = os.read(fd, 4096)
+        except OSError: break
+        if not d: break
+        buf += d
+else:
+    os.kill(pid, signal.SIGKILL)
+_, st = os.waitpid(pid, 0)
+rc = os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st)
+sys.stdout.write(buf.decode('utf-8', 'replace'))
+sys.stdout.write('\nPTYDRIVE_RC=%d\n' % rc)
+PY
+_s281_pty() {   # CASE [VAR=value ...] [-- args]
+    local c="$_A6_DIR/$1" envs args; shift
+    envs=(); args=(-p fixture)
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+    if [ $# -gt 0 ]; then shift; args=("$@"); fi
+    rm -rf "$c/runs"; mkdir -p "$c/ws" "$c/sh" "$c/runs" "$c/.config/gcloud"; : > "$c/events.log"
+    printf '{}\n' > "$c/.config/gcloud/application_default_credentials.json"
+    (
+        for _v in $(compgen -e); do
+            case "$_v" in
+                SANDY_*|ANTHROPIC_*|CLAUDE_*|OPENAI_*|GEMINI_*|GOOGLE_*|XAI_*|REFLECTION_*|CODEX_*|OPENCODE_*|GROK_*|MIRROR_*|CMUX_*|TELEGRAM_*|DISCORD_*) unset "$_v" ;;
+            esac
+        done
+        unset GH_TOKEN GITHUB_TOKEN GH_HOST XDG_CONFIG_HOME SSH_AUTH_SOCK
+        cd "$c/ws" && env PATH="$_A6_DIR/bin:$PATH" HOME="$c" SANDY_HOME="$c/sh" \
+            A6_LOG="$c" A6_WS="$c/ws" A6_CWS=/home/sandy/ws A6_OS=Linux SANDY_EGRESS=off SANDY_OFFLINE=1 A6_NET=1 \
+            ${envs[@]+"${envs[@]}"} python3 "$_S281_PTYPY" bash "$SANDY_SCRIPT" ${args[@]+"${args[@]}"} </dev/null >"$c/out" 2>&1
+    ) || true
+    _A6_RC="$(sed -n 's/^PTYDRIVE_RC=\([0-9][0-9]*\).*/\1/p' "$c/out")"
+    [ -n "$_A6_RC" ] || _A6_RC=lost
+}
+_s281_sup() {   # CASE [VAR=value ...]: a --start supervisor ended by the stub at the detached run
+    local c="$1"; shift
+    _s281_launch "$c" A6_NET=1 SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_A6_DIR/$c/d.log" A6_TERM_ON_DETACH=1 "$@" -- --start --workspace "$_A6_DIR/$c/ws"
+}
+# CASE: a workspace with a git dir so the session-end report runs the way it does for a repository.
+_s281_git() {
+    mkdir -p "$1/.git/objects" "$1/.git/refs"
+    printf 'ref: refs/heads/main\n' > "$1/.git/HEAD"; printf '[core]\n' > "$1/.git/config"
+}
+# The session-end block "Protected paths appeared": its lines, colour and prefix stripped.
+_s281_rep() {   # every line after the header: a line another writer (the symlink-scan timer) puts inside the report must not end it
+    awk '/Protected paths appeared during this session/ { on = 1; next } on { print }' "$1" \
+        | sed 's/\x1b\[[0-9;]*m//g; s/^\[sandy\] //; s/^  //'
+}
+# Run every remediation line a report printed, in the workspace's own subshell.
+_s281_fix() {   # $1 = output file
+    sed 's/\x1b\[[0-9;]*m//g' "$1" | sed -n 's/^\[sandy\]   \((cd .*)\).*$/\1/p' > "$_S281_T/fix.sh"
+    [ -s "$_S281_T/fix.sh" ] && bash "$_S281_T/fix.sh" >/dev/null 2>&1 || true
+}
+# An agent run's -v values (one per line).
+_s281_vs() { awk 'p == "-v" { print } { p = $0 }' "$1"; }
+
+# --- (1) the lists --------------------------------------------------------------
+_S281_PP="$(bash "$SANDY_SCRIPT" --print-protected-paths </dev/null 2>/dev/null || true)"
+_s281_c1() {
+    local f d
+    [ -n "$_S281_PP" ] || { echo "--print-protected-paths printed nothing"; return 0; }
+    for f in "${_S281_FILES[@]}"; do printf '%s\n' "$_S281_PP" | grep -qxF "file:$f" || echo "no file:$f"; done
+    for d in "${_S281_PDIRS[@]}"; do printf '%s\n' "$_S281_PP" | grep -qxF "dir:$d" || echo "no dir:$d"; done
+    for d in .agents .agent _agents _agent .agents/skills; do ! printf '%s\n' "$_S281_PP" | grep -qxF "dir:$d" || echo "dir:$d is protected whole"; done
+    python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))["protected_paths"]
+files = ".gemini/config.json .agents/hooks.json .agents/mcp_config.json .agents/plugins.json .agent/hooks.json .agent/mcp_config.json .agent/plugins.json _agents/hooks.json _agents/mcp_config.json _agents/plugins.json _agent/hooks.json _agent/mcp_config.json _agent/plugins.json".split()
+dirs = ".agents/plugins .agent/plugins _agents/plugins _agent/plugins".split()
+for f in files:
+    if f not in d["files"]: print("schema protected_paths.files lacks", f)
+for x in dirs:
+    if x not in d["dirs_always_mount"]: print("schema dirs_always_mount lacks", x)
+for x in (".agents", ".agent", "_agents", "_agent", ".agents/skills"):
+    if x in d["dirs_always_mount"]: print("schema protects", x, "whole")
+' "$_SCHEMA_CACHE" || echo "the schema probe failed"
+}
+_S281_R="$(_s281_c1)"
+check "§281(1) --print-protected-paths prints file: for the 13 agy files and dir: for the 4 plugins dirs and for none of the whole agy dirs or .agents/skills; --print-schema protected_paths.files and dirs_always_mount carry them (mutation: drop .agents/hooks.json from _sandy_protected_files, or add .agents to _sandy_protected_dirs; ${_S281_PP:+probe ran}; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+
+# --- (2)/(3) mounts, pins, the macOS lock ------------------------------------------------
+_s281_ws2() {   # $1 = workspace: every kind of agy file and dir, and .agents/skills
+    _s281_git "$1"
+    mkdir -p "$1/.agents/plugins/p" "$1/.agents/skills/s" "$1/_agent/plugins/q"
+    printf '{}\n' > "$1/.agents/hooks.json"; printf '{}\n' > "$1/.agents/mcp_config.json"
+    printf '{}\n' > "$1/.agents/plugins/p/plugin.json"; printf 'x\n' > "$1/.agents/skills/s/SKILL.md"
+    printf '{}\n' > "$1/_agent/plugins.json"; printf '{}\n' > "$1/_agent/plugins/q/hooks.json"
+}
+_s281_c2() {   # CASE -> what is wrong with its agent run's mounts
+    local c="$1" w="$_A6_DIR/$1/ws" a f d vs
+    a="$(_a6_agent_args "$c")"
+    if [ "${_A6_RC:-}" != 0 ] || [ -z "$a" ]; then echo "launch rc ${_A6_RC:-none}"; return 0; fi
+    for f in .agents/hooks.json .agents/mcp_config.json _agent/plugins.json; do
+        [ "$(_s281_vs "$a" | grep -cxF "$w/$f:$_S281_CWS/$f:ro")" = 1 ] || echo "$f is not mounted :ro exactly once"
+    done
+    for d in .agents/plugins _agent/plugins; do
+        [ "$(_s281_vs "$a" | grep -cxF "$w/$d:$_S281_CWS/$d:ro")" = 1 ] || echo "$d is not mounted :ro exactly once"
+    done
+    for d in .agents _agent; do
+        _s281_vs "$a" | awk -v pin="$w/$d:$_S281_CWS/$d" -v pre="$w/$d/" 'n++ >= 0 { if ($0 == pin) { k++; pi = n } if (index($0, pre) == 1 && !fi) fi = n }
+            END { if (k != 1) { print "'"$d"' is pinned " k + 0 " times"; exit } if (fi && pi > fi) print "the '"$d"' pin is after a mount below it" }'
+    done
+    vs="$(_s281_vs "$a")"
+    case "$vs" in *"$w/.agents/skills"*) echo ".agents/skills was mounted" ;; esac
+    case "$vs" in *"$w/.agents:$_S281_CWS/.agents:ro"*) echo ".agents itself got :ro" ;; esac
+    return 0
+}
+for _s281_k in 2a 2b; do _s281_ws2 "$_A6_DIR/s281-$_s281_k/ws"; done
+mkdir -p "$_A6_DIR/s281-2c/ws"; _s281_git "$_A6_DIR/s281-2c/ws"
+_a6_bg s281-2a _a6_launch s281-2a SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 PATH="$_S281_P"
+_a6_bg s281-2b _s281_launch s281-2b SANDY_AGENT=antigravity PATH="$_S281_P"
+_a6_bg s281-2c _a6_launch s281-2c SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 PATH="$_S281_P"
+_a6_join s281-2a
+_S281_R="$(_s281_c2 s281-2a)"; [ -z "$_S281_R" ] || _a6_diag "§281(2a)" s281-2a
+check "§281(2a) codex session: each existing agy file and plugins dir is mounted :ro once, .agents and _agent are each pinned once before the mounts below them, .agents/skills is not mounted and .agents itself gets no :ro (mutation: drop .agents/hooks.json or _agent/plugins from the lists; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+_a6_join s281-2b
+_S281_R="$(_s281_c2 s281-2b)"; [ -z "$_S281_R" ] || _a6_diag "§281(2b)" s281-2b
+check "§281(2b) antigravity session: the same mounts and pins (${_S281_R:-ok})" test -z "$_S281_R"
+_a6_join s281-2c
+_S281_A="$(_a6_agent_args s281-2c)"
+check "§281(2c) none of the agy paths exist: the agent run names none of the four dirs (rc ${_A6_RC:-none}; mutation: always-mount)" \
+    bash -c '[ "$1" = 0 ] && [ -s "$2" ] && ! awk "p==\"-v\" && /[\/:](\.agents?|_agents?)(\/|:|\$)/ {f=1} {p=\$0} END {exit f?0:1}" "$2"' _ "${_A6_RC:-none}" "$_S281_A"
+
+# (3) .gemini/config.json like .gemini/settings.json (§250's three shapes), and the lock for the agy files.
+_s281_ws3() { _s281_git "$1"; mkdir -p "$1/.gemini"; printf '{"personal_customization_dir":".agents"}\n' > "$1/.gemini/config.json"; }
+_s281_ws3 "$_A6_DIR/s281-3a/ws"; _s281_ws3 "$_A6_DIR/s281-3b/ws"
+mkdir -p "$_A6_DIR/s281-3c/ws"; _s281_git "$_A6_DIR/s281-3c/ws"
+_s281_git "$_A6_DIR/s281-3d/ws"; mkdir -p "$_A6_DIR/s281-3d/ws/.agents" "$_A6_DIR/s281-3d/ws/_agent"
+printf '{}\n' > "$_A6_DIR/s281-3d/ws/.agents/hooks.json"; printf '{}\n' > "$_A6_DIR/s281-3d/ws/_agent/plugins.json"
+_a6_bg s281-3a _a6_launch s281-3a SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 S248_WRITE=.gemini/config.json PATH="$_S281_P"
+_a6_bg s281-3b _a6_launch s281-3b SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 A6_OS=Darwin PATH="$_S281_P"
+_a6_bg s281-3c _a6_launch s281-3c SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 S248_RUN='mkdir -p .gemini && printf "{}\n" > .gemini/config.json' PATH="$_S281_P"
+_a6_bg s281-3d _a6_launch s281-3d SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 A6_OS=Darwin PATH="$_S281_P"
+_a6_join s281-3a
+_S281_W="$_A6_DIR/s281-3a/ws"; _S281_A="$(_a6_agent_args s281-3a)"; _S281_O="$_A6_DIR/s281-3a/out"
+_S281_R="$( { if [ "${_A6_RC:-}" != 0 ] || [ -z "$_S281_A" ]; then echo "launch rc ${_A6_RC:-none}"; fi
+    grep -qxF "$_S281_W/.gemini/config.json:$_S281_CWS/.gemini/config.json:ro" "$_S281_A" || echo "no :ro mount of .gemini/config.json"
+    awk -v pin="$_S281_W/.gemini:$_S281_CWS/.gemini" -v ro="$_S281_W/.gemini/config.json:$_S281_CWS/.gemini/config.json:ro" \
+        'p == "-v" { n++; if ($0 == pin) { k++; pi = n } if ($0 == ro) ri = n } { p = $0 }
+         END { if (k != 1) { print ".gemini pinned " k + 0 " times"; exit } if (!(pi < ri)) print "the .gemini pin is not before the :ro mount" }' "$_S281_A"
+    _s248_block "$_S281_O" | grep -qxF .gemini/config.json || echo "the rewrite is not in the CHANGED block"; } 2>&1)" || true
+[ -z "$_S281_R" ] || _a6_diag "§281(3a)" s281-3a
+check "§281(3a) an existing .gemini/config.json is mounted :ro, .gemini is pinned once before it, and a rewrite through the rw workspace is reported as CHANGED (mutation: drop it from _sandy_protected_files; ${_S281_R:-ok})" test -z "$_S281_R"
+_a6_join s281-3b
+_S281_W="$_A6_DIR/s281-3b/ws"
+_S281_R="$( { if [ "${_A6_RC:-}" != 0 ] || [ -z "$(_a6_agent_args s281-3b)" ]; then echo "launch rc ${_A6_RC:-none}"; fi
+    grep -qxF "$_S281_W/.gemini/config.json" "$_A6_DIR/s281-3b/flags-during-run" 2>/dev/null || echo "not locked during the run"
+    grep -qF "Locked until this session ends (macOS chflags uchg): " "$_A6_DIR/s281-3b/out" && grep -F "Locked until this session ends (macOS chflags uchg): " "$_A6_DIR/s281-3b/out" | grep -qF ".gemini/config.json" || echo "not named in the lock notice"
+    if [ -s "$_A6_DIR/s281-3b/flags" ]; then echo "still locked after: $(tr '\n' ' ' < "$_A6_DIR/s281-3b/flags")"; fi; } 2>&1)" || true
+[ -z "$_S281_R" ] || _a6_diag "§281(3b)" s281-3b
+check "§281(3b) macOS: .gemini/config.json is locked (chflags uchg) while the agent runs, named in the notice, and unlocked by cleanup (mutation: drop it from _sandy_uchg_files; ${_S281_R:-ok})" test -z "$_S281_R"
+_a6_join s281-3c
+_S281_W="$_A6_DIR/s281-3c/ws"; _S281_A="$(_a6_agent_args s281-3c)"
+_S281_R="$( { if [ "${_A6_RC:-}" != 0 ] || [ -z "$_S281_A" ]; then echo "launch rc ${_A6_RC:-none}"; fi
+    [ -f "$_S281_W/.gemini/config.json" ] || echo "control: the session did not create it"
+    if grep -qF "/.gemini" "$_S281_A"; then echo "something under .gemini was mounted"; fi
+    _s281_rep "$_A6_DIR/s281-3c/out" | grep -qxF "$_S281_W/.gemini/config.json" || echo "the creation is not reported"; } 2>&1)" || true
+[ -z "$_S281_R" ] || _a6_diag "§281(3c)" s281-3c
+check "§281(3c) a .gemini/config.json created during a session that had none is reported at session end and nothing was mounted for it (mutation: drop it from _sandy_protected_files; ${_S281_R:-ok})" test -z "$_S281_R"
+_a6_join s281-3d
+_S281_W="$_A6_DIR/s281-3d/ws"
+_S281_R="$( { if [ "${_A6_RC:-}" != 0 ] || [ -z "$(_a6_agent_args s281-3d)" ]; then echo "launch rc ${_A6_RC:-none}"; fi
+    for _f in .agents/hooks.json _agent/plugins.json; do
+        grep -qxF "$_S281_W/$_f" "$_A6_DIR/s281-3d/flags-during-run" 2>/dev/null || echo "$_f not locked during the run"
+    done
+    if [ -s "$_A6_DIR/s281-3d/flags" ]; then echo "still locked after: $(tr '\n' ' ' < "$_A6_DIR/s281-3d/flags")"; fi; } 2>&1)" || true
+[ -z "$_S281_R" ] || _a6_diag "§281(3d)" s281-3d
+check "§281(3d) macOS: .agents/hooks.json and _agent/plugins.json are locked during the run and unlocked after (mutation: drop the 13 from _sandy_uchg_files; ${_S281_R:-ok})" test -z "$_S281_R"
+_s281_c3e() {   # the lock list holds exactly the 13 agy files after .gemini/.env, and they are the protected agy files
+    local lock prot want got
+    lock="$(env -i PATH="$PATH" bash -c "$(sed -n '/^_sandy_uchg_files() {/,/^}$/p' "$SANDY_SCRIPT")"$'\n''_sandy_uchg_files')"
+    prot="$(env -i PATH="$PATH" bash -c "$(sed -n '/^_sandy_protected_files() {/,/^}$/p' "$SANDY_SCRIPT")"$'\n''_sandy_protected_files')"
+    [ -n "$lock" ] && [ -n "$prot" ] || { echo "a list is empty"; return 0; }
+    want="$(printf '%s\n' "${_S281_FILES[@]}" | LC_ALL=C sort)"
+    got="$(printf '%s\n' "$lock" | grep -E '^(\.agents?|_agents?)/|^\.gemini/config\.json$' | LC_ALL=C sort)"
+    [ "$got" = "$want" ] || echo "the lock list's agy files differ: $(printf '%s' "$got" | tr '\n' ' ')"
+    got="$(printf '%s\n' "$prot" | grep -E '^(\.agents?|_agents?)/|^\.gemini/config\.json$' | LC_ALL=C sort)"
+    [ "$got" = "$want" ] || echo "the protected list's agy files differ: $(printf '%s' "$got" | tr '\n' ' ')"
+    printf '%s\n' "$lock" | awk -v want="$(printf '%s\n' "${_S281_FILES[@]}" | tr '\n' ' ')" 'BEGIN { split(want, W, " "); for (i in W) is[W[i]] = 1 } $0 == ".gemini/.env" { seen = 1; next } is[$0] && !seen { print "listed before .gemini/.env: " $0 }'
+}
+check "§281(3e) the macOS lock list holds exactly the 13 protected agy files, each after .gemini/.env (mutation: drop .gemini/config.json from _sandy_uchg_files)" test -z "$(_s281_c3e)"
+
+# --- (4) created in-session: reported, and the printed removal works ------------------------------
+# (a) .agents/hooks.json alone, (b) _agent/plugins/p/hooks.json, (c) one file in each of the 12 detection entries.
+for _s281_k in 4a 4b 4c; do mkdir -p "$_A6_DIR/s281-$_s281_k/ws"; _s281_git "$_A6_DIR/s281-$_s281_k/ws"; done
+_S281_RUN4C=""; for _s281_e in "${_S281_DET12[@]}"; do _S281_RUN4C="$_S281_RUN4C mkdir -p $_s281_e/s && printf x > $_s281_e/s/x.md;"; done
+_a6_bg s281-4a _s281_launch s281-4a SANDY_AGENT=antigravity S248_RUN='mkdir -p .agents && printf "{}\n" > .agents/hooks.json' PATH="$_S281_P"
+_a6_bg s281-4b _s281_launch s281-4b SANDY_AGENT=antigravity S248_RUN='mkdir -p _agent/plugins/p && printf "{}\n" > _agent/plugins/p/hooks.json' PATH="$_S281_P"
+_a6_bg s281-4c _s281_launch s281-4c SANDY_AGENT=antigravity "S248_RUN=$_S281_RUN4C" PATH="$_S281_P"
+_a6_join s281-4a
+_S281_W="$_A6_DIR/s281-4a/ws"; _S281_REP="$(_s281_rep "$_A6_DIR/s281-4a/out")"
+_S281_R="$( { [ "${_A6_RC:-}" = 0 ] || echo "launch rc ${_A6_RC:-none}"
+    [ -f "$_S281_W/.agents/hooks.json" ] || echo "control: the session did not create it"
+    printf '%s\n' "$_S281_REP" | grep -qxF "$_S281_W/.agents/hooks.json" || echo "the creation is not reported"
+    [ "$(printf '%s\n' "$_S281_REP" | grep -cxF "$_S281_W/.agents/")" = 0 ] || echo ".agents/ itself is reported"
+    _s281_fix "$_A6_DIR/s281-4a/out"
+    [ ! -e "$_S281_W/.agents/hooks.json" ] || echo "the printed removal left .agents/hooks.json"; } 2>&1)" || true
+[ -z "$_S281_R" ] || _a6_diag "§281(4a)" s281-4a
+check "§281(4a) a .agents/hooks.json created in-session is reported by its own name, the dir .agents is not, and running the printed removal deletes it (mutation: drop .agents/hooks.json from _sandy_protected_files; ${_S281_R:-ok})" test -z "$_S281_R"
+_a6_join s281-4b
+_S281_W="$_A6_DIR/s281-4b/ws"; _S281_REP="$(_s281_rep "$_A6_DIR/s281-4b/out")"
+_S281_R="$( { [ "${_A6_RC:-}" = 0 ] || echo "launch rc ${_A6_RC:-none}"
+    printf '%s\n' "$_S281_REP" | grep -qxF "$_S281_W/_agent/plugins/" || echo "_agent/plugins/ is not reported"
+    sed 's/\x1b\[[0-9;]*m//g' "$_A6_DIR/s281-4b/out" | grep -F "rm -rf" | grep -qF "_agent/plugins/" || echo "the printed rm -rf does not name _agent/plugins/"
+    _s281_fix "$_A6_DIR/s281-4b/out"
+    [ ! -e "$_S281_W/_agent/plugins" ] || echo "the printed removal left _agent/plugins"; } 2>&1)" || true
+[ -z "$_S281_R" ] || _a6_diag "§281(4b)" s281-4b
+check "§281(4b) a _agent/plugins/p/hooks.json created in-session reports _agent/plugins/, and the printed rm -rf removes it (mutation: drop _agent/plugins from _sandy_protected_dirs; ${_S281_R:-ok})" test -z "$_S281_R"
+_a6_join s281-4c
+_S281_W="$_A6_DIR/s281-4c/ws"; _S281_REP="$(_s281_rep "$_A6_DIR/s281-4c/out")"
+_S281_R="$( { [ "${_A6_RC:-}" = 0 ] || echo "launch rc ${_A6_RC:-none}"
+    for _e in "${_S281_DET12[@]}"; do
+        [ -f "$_S281_W/$_e/s/x.md" ] || echo "control: no $_e/s/x.md was created"
+        printf '%s\n' "$_S281_REP" | grep -qxF "$_S281_W/$_e/" || echo "$_e/ is not reported"
+        sed 's/\x1b\[[0-9;]*m//g' "$_A6_DIR/s281-4c/out" | grep -F "rm -rf" | grep -qF " $_e/" || echo "the printed rm -rf does not name $_e/"
+    done
+    _s281_fix "$_A6_DIR/s281-4c/out"
+    for _e in "${_S281_DET12[@]}"; do [ ! -e "$_S281_W/$_e" ] || echo "the printed removal left $_e"; done; } 2>&1)" || true
+[ -z "$_S281_R" ] || _a6_diag "§281(4c)" s281-4c
+check "§281(4c) a file created in each of the 12 skills/agents/rules detection entries is reported as <e>/, the printed rm -rf names each, and running it removes them all (mutation: drop .agent/rules from _sandy_overlay_detect_dirs; ${_S281_R:-ok})" test -z "$_S281_R"
+
+# --- (4b) existing entries changed ------------------------------------------------------------------
+# All 11 new entries exist; the session appends to each. A codex and an antigravity session: reported "not overlaid in
+# any session", no overlay wording, no rm -rf; the launch snapshot holds a #content line for each and no plain line.
+_s281_ws4b() {
+    local e
+    _s281_git "$1"
+    for e in "${_S281_DET11[@]}"; do mkdir -p "$1/$e/mine"; printf 'mine\n' > "$1/$e/mine/x.md"; done
+}
+_S281_APP=""; for _s281_e in "${_S281_DET11[@]}"; do _S281_APP="$_S281_APP printf more >> $_s281_e/mine/x.md;"; done
+_S281_SNAPCP='cp "$A6_LOG"/sh/sandboxes/*/.protected-existed-at-launch "$A6_LOG/snap.copy";'
+for _s281_k in 4b-codex 4b-agy 4b-same; do _s281_ws4b "$_A6_DIR/s281-$_s281_k/ws"; done
+_a6_bg s281-4b-codex _a6_launch s281-4b-codex SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 "S248_RUN=$_S281_SNAPCP$_S281_APP" PATH="$_S281_P"
+_a6_bg s281-4b-agy _s281_launch s281-4b-agy SANDY_AGENT=antigravity "S248_RUN=$_S281_SNAPCP$_S281_APP" PATH="$_S281_P"
+_a6_bg s281-4b-same _a6_launch s281-4b-same SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 PATH="$_S281_P"
+_s281_c4b() {   # CASE
+    local c="$1" w="$_A6_DIR/$1/ws" o="$_A6_DIR/$1/out" e plain
+    [ "${_A6_RC:-}" = 0 ] || echo "launch rc ${_A6_RC:-none}"
+    plain="$(sed 's/\x1b\[[0-9;]*m//g' "$o")"
+    [ -s "$_A6_DIR/$c/snap.copy" ] || echo "no launch snapshot was captured"
+    for e in "${_S281_DET11[@]}"; do
+        case "$plain" in *"$w/$e/ (existed at launch and is not overlaid in any session; its contents changed)"*) ;; *) echo "$e is not reported as changed" ;; esac
+        [ "$(awk -F'\t' -v e="$e" '$1 == "#content" && $2 == e { n++ } END { print n + 0 }' "$_A6_DIR/$c/snap.copy" 2>/dev/null)" = 1 ] || echo "no #content line for $e"
+        ! grep -qxF "$e" "$_A6_DIR/$c/snap.copy" 2>/dev/null || echo "a plain line for $e"
+    done
+    case "$plain" in *"no sandbox overlay for this agent"*) echo "overlay wording for an entry that names no agent" ;; esac
+    case "$plain" in *"rm -rf"*) echo "a removal command was offered" ;; esac
+    return 0
+}
+_a6_join s281-4b-codex
+_S281_R="$(_s281_c4b s281-4b-codex)"; [ -z "$_S281_R" ] || _a6_diag "§281(4b-1)" s281-4b-codex
+check "§281(4b-1) codex session, 11 existing agy detection entries changed: each is reported 'not overlaid in any session; its contents changed', none with overlay wording or a removal, and the snapshot fingerprints each (#content, no plain line) (mutation: drop .agent/rules from _sandy_overlay_detect_dirs, or map _agent/agents to antigravity; ${_S281_R:-ok})" test -z "$_S281_R"
+_a6_join s281-4b-agy
+_S281_R="$(_s281_c4b s281-4b-agy)"; [ -z "$_S281_R" ] || _a6_diag "§281(4b-2)" s281-4b-agy
+check "§281(4b-2) the same in an antigravity session: nothing overlays these, so the same report (mutation: map _agent/agents to antigravity in _sandy_overlay_detect_agent; ${_S281_R:-ok})" test -z "$_S281_R"
+_a6_join s281-4b-same
+check "§281(4b-3) the same fixture left unchanged: no Protected paths report (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -s "$2" ] && ! grep -q "Protected paths" "$2"' _ "${_A6_RC:-none}" "$_A6_DIR/s281-4b-same/out"
+
+# --- (4c) exactly the named subdirs and nothing more ---------------------------------------------------
+_s281_c4ci() {
+    local got want n e
+    got="$(env -i PATH="$PATH" bash -c "$(sed -n '/^_sandy_overlay_detect_dirs() {/,/^}$/p' "$SANDY_SCRIPT")"$'\n''_sandy_overlay_detect_dirs')"
+    [ -n "$got" ] || { echo "no detection list"; return 0; }
+    want=".claude/commands .claude/agents .claude/plugins .claude/skills .gemini/extensions .gemini/commands .gemini/agents .gemini/skills .gemini/policies .agents/skills"
+    [ "$(printf '%s\n' "$got" | head -n 10 | tr '\n' ' ' | sed 's/ $//')" = "$want" ] || echo "the first ten lines changed: $(printf '%s\n' "$got" | head -n 10 | tr '\n' ' ')"
+    n="$(printf '%s\n' "$got" | tail -n +11 | LC_ALL=C sort | tr '\n' ' ')"
+    [ "$n" = "$(printf '%s\n' "${_S281_DET11[@]}" | LC_ALL=C sort | tr '\n' ' ')" ] || echo "the added entries are: $n"
+    for e in "${_S281_DET12[@]}"; do
+        [ -z "$(env -i PATH="$PATH" bash -c "$(sed -n '/^_sandy_overlay_detect_agent() {/,/^}$/p' "$SANDY_SCRIPT")"$'\n''_sandy_overlay_detect_agent "$1"' _ "$e")" ] || echo "$e names an agent"
+    done
+}
+check "§281(4c-i) _sandy_overlay_detect_dirs prints the ten pre-step lines unchanged and in order, then exactly the 11 new subdirs (and no whole agy dir), and _sandy_overlay_detect_agent names no agent for any of the 12 (mutation: replace the 12 with the four whole dirs; map one to antigravity)" test -z "$(_s281_c4ci)"
+for _s281_k in 4c-new 4c-old; do mkdir -p "$_A6_DIR/s281-$_s281_k/ws"; _s281_git "$_A6_DIR/s281-$_s281_k/ws"; done
+mkdir -p "$_A6_DIR/s281-4c-old/ws/.agent/workflows"; printf 'a\n' > "$_A6_DIR/s281-4c-old/ws/.agent/workflows/w.md"
+_a6_bg s281-4c-new _s281_launch s281-4c-new SANDY_AGENT=antigravity S248_RUN='mkdir -p .agents .agent _agents _agent/workflows && printf "{}\n" > .agents/skills.json && printf "{}\n" > .agent/rules.json && printf "{}\n" > _agents/agents.json && printf "x\n" > _agent/workflows/w.md' PATH="$_S281_P"
+_a6_bg s281-4c-old _s281_launch s281-4c-old SANDY_AGENT=antigravity S248_RUN='printf "more\n" >> .agent/workflows/w.md' PATH="$_S281_P"
+_a6_join s281-4c-new
+check "§281(4c-ii) an antigravity session that creates only .agents/skills.json, .agent/rules.json, _agents/agents.json and _agent/workflows/w.md: no Protected paths report (F-lite's accepted gap; fails if whole agy dirs are watched without a plan; rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -f "$2/_agent/workflows/w.md" ] && [ -f "$2/.agents/skills.json" ] && ! grep -q "Protected paths" "$3"' _ "${_A6_RC:-none}" "$_A6_DIR/s281-4c-new/ws" "$_A6_DIR/s281-4c-new/out"
+_a6_join s281-4c-old
+check "§281(4c-iii) an existing .agent/workflows/w.md changed in-session: no report (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && grep -q more "$2/.agent/workflows/w.md" && ! grep -q "Protected paths" "$3"' _ "${_A6_RC:-none}" "$_A6_DIR/s281-4c-old/ws" "$_A6_DIR/s281-4c-old/out"
+
+# --- (5) a link at one of the dirs is the symlink gate's -----------------------------------------------
+# Non-terminal launches (stdin /dev/null): a first encounter is refused, naming the link.
+for _s281_k in 5a 5b 5c; do mkdir -p "$_A6_DIR/s281-$_s281_k/ws"; _s281_git "$_A6_DIR/s281-$_s281_k/ws"; done
+mkdir -p "$_A6_DIR/s281-5a/elsewhere" "$_A6_DIR/s281-5b/ws/real" "$_A6_DIR/s281-5c/ws/real"
+ln -s "$_A6_DIR/s281-5a/elsewhere" "$_A6_DIR/s281-5a/ws/.agents"
+ln -s real "$_A6_DIR/s281-5b/ws/_agent"
+mkdir -p "$_A6_DIR/s281-5c/ws/.agents"; ln -s ../real "$_A6_DIR/s281-5c/ws/.agents/skills"
+_a6_bg s281-5a _a6_launch s281-5a SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 PATH="$_S281_P"
+_a6_bg s281-5b _a6_launch s281-5b SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 PATH="$_S281_P"
+_a6_bg s281-5c _a6_launch s281-5c SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 PATH="$_S281_P"
+_a6_join s281-5a
+_S281_R="$( { [ "${_A6_RC:-}" = 1 ] || echo "launch rc ${_A6_RC:-none}, not 1"
+    grep -q "need interactive approval" "$_A6_DIR/s281-5a/out" || echo "not refused at the symlink gate"
+    grep -qF ".agents" "$_A6_DIR/s281-5a/out" || echo "the link is not named"
+    [ -z "$(_a6_agent_args s281-5a)" ] || echo "the agent ran"; } 2>&1)" || true
+[ -z "$_S281_R" ] || _a6_diag "§281(5a)" s281-5a
+check "§281(5a) .agents -> a directory outside the workspace, no terminal: refused at the symlink gate naming .agents, no agent run (mutation: judge only a link AT a protected path, not above it; ${_S281_R:-ok})" test -z "$_S281_R"
+_a6_join s281-5b
+_S281_R="$( { [ "${_A6_RC:-}" = 1 ] || echo "launch rc ${_A6_RC:-none}, not 1"
+    grep -q "need interactive approval" "$_A6_DIR/s281-5b/out" || echo "not refused at the symlink gate"
+    grep -qF "_agent" "$_A6_DIR/s281-5b/out" || echo "the link is not named"
+    [ -z "$(_a6_agent_args s281-5b)" ] || echo "the agent ran"; } 2>&1)" || true
+[ -z "$_S281_R" ] || _a6_diag "§281(5b)" s281-5b
+check "§281(5b) _agent -> a directory inside the workspace, no terminal: refused naming _agent, no agent run (${_S281_R:-ok})" test -z "$_S281_R"
+_a6_join s281-5c
+check "§281(5c) control: a link at .agents/skills (inside a real .agents) is not refused: rc 0 and an agent run (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -n "$2" ] && ! grep -q "need interactive approval" "$3"' _ "${_A6_RC:-none}" "$(_a6_agent_args s281-5c)" "$_A6_DIR/s281-5c/out"
+
+# --- (6) the notice names every new entry in full -----------------------------------------------------------
+cat > "$_S281_T/drive.sh" <<'S281_DRIVE'
+set -euo pipefail
+D="$1"; WORK_DIR="$2"; SANDBOX_DIR="$3"; SANDY_HOME="$4"; mode="$5"
+GREEN=""; YELLOW=""; NC=""
+. "$D/fns.sh"
+if [ "$mode" = launch ]; then
+    RUN_FLAGS=(); SANDY_WORKSPACE=/ws
+    . "$D/snap.sh"
+    printf 'FLAG:%s\n' ${RUN_FLAGS[@]+"${RUN_FLAGS[@]}"}
+else
+    . "$D/end.sh"
+fi
+echo DRIVE-OK
+S281_DRIVE
+_s281_run() {   # $1 = fixture  $2 = launch|end -> combined output
+    local T="$_S281_T/$1"
+    mkdir -p "$T/ws" "$T/sb" "$T/home"
+    env -i PATH="$PATH" HOME="$T/home" SANDY_AGENT="${3:-antigravity}" \
+        bash "$_S281_T/drive.sh" "$_S281_T" "$T/ws" "$T/sb" "$T/home" "$2" </dev/null 2>&1 || echo "DRIVE-FAILED"
+}
+_S281_L="$(_s281_run N6 launch)"
+mkdir -p "$_S281_T/N6/ws/.claude/commands"; printf 'x\n' > "$_S281_T/N6/ws/.claude/commands/x.md"
+_S281_OUT="$(_s281_run N6 end)"
+_s281_c6() {
+    local blk toks e miss="" want
+    printf '%s' "$_S281_OUT" | grep -q DRIVE-OK || { echo "the end probe did not run"; return 0; }
+    blk="$(printf '%s\n' "$_S281_OUT" | sed -n '/read by the agent CLI on your host/,/Most are kept away/p' | sed 's/Most are kept away.*//')"
+    [ -n "$blk" ] || { echo "no notice block"; return 0; }
+    toks="$(printf '%s\n' "$blk" | sed 's/^\[sandy\]//' | tr -s ' ,;()' '\n\n\n\n\n' | sed 's/\.$//')"
+    want=".gemini/config.json hooks.json mcp_config.json plugins.json .agents .agent _agents _agent ${_S281_DET12[*]} ${_S281_PDIRS[*]}"
+    for e in $want; do printf '%s\n' "$toks" | grep -qxF "$e" || miss="$miss $e"; done
+    # From the real lists, with no pattern filter: every detection line and every agy protected dir.
+    while IFS= read -r e; do
+        [ -n "$e" ] || continue
+        printf '%s\n' "$toks" | grep -qxF "$e" || miss="$miss $e"
+    done < <(env -i PATH="$PATH" bash -c ". \"\$1/fns.sh\"; _sandy_overlay_detect_dirs; _sandy_protected_dirs | grep -E '^[._]agents?/'" _ "$_S281_T")
+    [ -z "$miss" ] || echo "not named in the notice:$miss"
+}
+check "§281(6) the session-end notice names, as whole tokens in its 'read by the agent CLI on your host' list, .gemini/config.json, the 12 skills/agents/rules entries, the four plugins dirs, hooks.json, mcp_config.json, plugins.json and the four agy dirs; and every real detection-list line and agy protected dir is among them, with no pattern filter (mutation: drop _agents/plugins, _agent/rules or .agent/skills from the notice)" \
+    test -z "$(_s281_c6)"
+
+# (6b) the pointer warning.
+_s281_p6() { _s281_git "$1/ws"; }
+_s281_p6 "$_A6_DIR/s281-6b"; mkdir -p "$_A6_DIR/s281-6b/ws/.agents" "$_A6_DIR/s281-6b/ws/.gemini"
+printf '{}\n' > "$_A6_DIR/s281-6b/ws/.agents/plugins.json"; printf '{}\n' > "$_A6_DIR/s281-6b/ws/.gemini/config.json"
+_s281_p6 "$_A6_DIR/s281-6c"
+_s281_p6 "$_A6_DIR/s281-6d"; mkdir -p "$_A6_DIR/s281-6d/ws/.agents"; printf '{}\n' > "$_A6_DIR/s281-6d/ws/.agents/hooks.json"
+_a6_bg s281-6b _a6_launch s281-6b SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 PATH="$_S281_P"
+_a6_bg s281-6c _a6_launch s281-6c SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 PATH="$_S281_P"
+_a6_bg s281-6d _a6_launch s281-6d SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 PATH="$_S281_P"
+_a6_join s281-6b
+_S281_N="$(grep -c 'does not protect the folders they name' "$_A6_DIR/s281-6b/out" || true)"
+_S281_LN="$(grep -m1 'does not protect the folders they name' "$_A6_DIR/s281-6b/out" || true)"
+check "§281(6b) a codex launch with .agents/plugins.json and .gemini/config.json prints exactly one pointer-warning line, naming both files (n=$_S281_N; rc ${_A6_RC:-none}; mutation: not called, or called once per file)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 1 ] && case "$3" in *".gemini/config.json"*) true ;; *) false ;; esac && case "$3" in *".agents/plugins.json"*) true ;; *) false ;; esac' _ "${_A6_RC:-none}" "$_S281_N" "$_S281_LN"
+_a6_join s281-6c
+check "§281(6b-c) control: neither pointer file exists: no such line (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -s "$2" ] && ! grep -q "does not protect the folders they name" "$2"' _ "${_A6_RC:-none}" "$_A6_DIR/s281-6c/out"
+_a6_join s281-6d
+check "§281(6b-d) control: only .agents/hooks.json exists (protected, not a pointer): no such line (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -s "$2" ] && ! grep -q "does not protect the folders they name" "$2"' _ "${_A6_RC:-none}" "$_A6_DIR/s281-6d/out"
+
+# --- (7) the seeds ------------------------------------------------------------------------------------
+# Host unit checks: the real seed block and staging helpers (host.sh), under env -i, set -euo pipefail and an ERR trap.
+# Mechanism checks redefine _sandy_agy_seed_rows with a fixture table, so they do not depend on the measured rows.
+_S281_ROWS='_sandy_agy_seed_rows() { printf "%s\n" "antigravity-cli/cache/mgd.json|json-managed|onboardingComplete|true" "antigravity-cli/settings.json|json-array-add|trustedWorkspaces|@WORKSPACE@"; }'
+_S281_LOOP="$(sed -n '/^case "${SANDY_LAUNCH_ID:-}" in$/,/^esac$/p' "$_S281_TMPL")"
+_s281_unit() {   # NAME PATHDIR BODY [VAR=value ...]: runs BODY with host.sh sourced; stdout/stderr/rc left in the case dir
+    local n="$1" pd="${2:-$PATH}" body="$3" d; shift 3
+    d="$_S281_T/u-$n"; rm -rf "$d"; mkdir -p "$d/sbx/antigravity/gemini" "$d/home"
+    rm -f "$d/rc"
+    env -i PATH="$pd" HOME="$d/home" D="$d" SANDBOX_DIR="$d/sbx" SANDY_WORKSPACE=/home/sandy/ws HOSTSH="$_S281_T/host.sh" \
+        LOOP="$_S281_LOOP" ROWS="$_S281_ROWS" "$@" bash -c 'set -euo pipefail
+            trap "echo ERR-TRAP: \$BASH_COMMAND >&2" ERR
+            . "$HOSTSH"; _sandy_launch_id=T7; H="$SANDBOX_DIR/antigravity/gemini"; eval "$ROWS"
+            sandy_err() { echo "sandy_err: $*" >&2; }
+            '"$body" > "$d/out" 2> "$d/err" </dev/null || echo "$?" > "$d/rc"
+}
+_s281_jok() {   # FILE PYTHON-EXPR over d: true when the file is JSON and the expression holds
+    python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if eval(sys.argv[2]) else 1)' "$1" "$2" 2>/dev/null
+}
+_s281_bounded() {   # SECS CMD...: _S281_BRC = its status, or hung-<n>s
+    local secs="$1" p n=0; shift
+    "$@" & p=$!
+    while kill -0 "$p" 2>/dev/null && [ "$n" -lt $((secs * 10)) ]; do sleep 0.1; n=$((n + 1)); done
+    if kill -0 "$p" 2>/dev/null; then
+        kill -9 "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; _S281_BRC="hung-${secs}s"
+    else
+        _S281_BRC=0; wait "$p" || _S281_BRC=$?
+    fi
+}
+_S281_G="antigravity-cli"
+
+# (7a) each seed is staged: no target exists, each staged copy holds its seed, _SANDY_STAGED names each, and the container loop renames them.
+_s281_unit 7a "$PATH" '_sandy_agy_first_run_seeds
+echo "STAGED=$_SANDY_STAGED"
+mkdir -p "$D/ctr"; ln -s "$H" "$D/ctr/.gemini"
+HOME="$D/ctr" SANDY_LAUNCH_ID=T7 bash -c "$LOOP"'
+_S281_H="$_S281_T/u-7a/sbx/antigravity/gemini"
+_s281_c7a() {
+    local f
+    [ -s "$_S281_T/u-7a/out" ] || echo "the probe printed nothing"
+    [ ! -e "$_S281_T/u-7a/rc" ] || echo "the probe failed: $(head -c 300 "$_S281_T/u-7a/err")"
+    for f in $_S281_G/cache/mgd.json $_S281_G/settings.json; do
+        grep -qF "$_S281_H/$f" "$_S281_T/u-7a/out" || echo "_SANDY_STAGED does not name $f"
+        [ ! -e "$_S281_H/$f.sandy-launch.T7" ] || echo "a staged copy of $f is left after the container loop"
+    done
+    _s281_jok "$_S281_H/$_S281_G/cache/mgd.json" 'd == {"onboardingComplete": True}' || echo "the managed seed did not land"
+    _s281_jok "$_S281_H/$_S281_G/settings.json" 'd == {"trustedWorkspaces": ["/home/sandy/ws"]}' || echo "the array seed did not land"
+}
+# The staged copies themselves, before the loop: a second run without it.
+_s281_unit 7a2 "$PATH" '_sandy_agy_first_run_seeds'
+_s281_c7a2() {
+    local h="$_S281_T/u-7a2/sbx/antigravity/gemini" f
+    for f in $_S281_G/cache/mgd.json $_S281_G/settings.json; do
+        [ ! -e "$h/$f" ] || echo "the target $f was written directly"
+        [ -f "$h/$f.sandy-launch.T7" ] || echo "no staged copy of $f"
+    done
+    _s281_jok "$h/$_S281_G/cache/mgd.json.sandy-launch.T7" 'd == {"onboardingComplete": True}' || echo "the staged managed seed is wrong"
+    _s281_jok "$h/$_S281_G/settings.json.sandy-launch.T7" 'd == {"trustedWorkspaces": ["/home/sandy/ws"]}' || echo "the staged array seed is wrong"
+    [ ! -e "$_S281_T/u-7a2/rc" ] || echo "the probe failed: $(head -c 300 "$_S281_T/u-7a2/err")"
+}
+_S281_R="$(_s281_c7a2)$(_s281_c7a)"
+check "§281(7a) each seed is staged (no target written directly; each <target>.sandy-launch.T7 holds its seed, _SANDY_STAGED names each) and the container's rename loop, sliced from the template, moves each into place and leaves no staged name (mutation: the seed writes the target directly; omit cache/ from the rename loop; ; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+
+# (7b) the managed key is forced, other keys kept.
+_s281_unit 7b "$PATH" 'mkdir -p "$H/antigravity-cli/cache"
+f="$H/antigravity-cli/cache/onboarding.json"
+printf "%s" "{\"consumerOnboardingComplete\":false,\"enterpriseOnboardingComplete\":false,\"onboardingComplete\":false}" > "$f"
+_sandy_agy_seed_one antigravity-cli/cache/onboarding.json json-managed onboardingComplete true
+echo "RC1=$?"
+cp "$f.sandy-launch.T7" "$D/staged1"
+rm -f "$f.sandy-launch.T7"
+printf "%s" "{\"onboardingComplete\":true,\"k\":1}" > "$f"; cp "$f" "$D/before2"
+_sandy_agy_seed_one antigravity-cli/cache/onboarding.json json-managed onboardingComplete true
+echo "RC2=$?"
+cp "$f" "$D/after2"
+ls "$f".sandy-launch.* > "$D/ls2" 2>&1 || true
+printf "%s" "{\"onboardingComplete\":\"yes\",\"k\":1}" > "$f"
+_sandy_agy_seed_one antigravity-cli/cache/onboarding.json json-managed onboardingComplete true
+echo "RC3=$?"
+cp "$f.sandy-launch.T7" "$D/staged3"'
+_s281_c7b() {
+    local d="$_S281_T/u-7b"
+    grep -qx 'RC1=0' "$d/out" && grep -qx 'RC2=0' "$d/out" && grep -qx 'RC3=0' "$d/out" || echo "a seed call failed: $(tr '\n' ' ' < "$d/out") $(head -c 200 "$d/err")"
+    _s281_jok "$d/staged1" 'd == {"consumerOnboardingComplete": False, "enterpriseOnboardingComplete": False, "onboardingComplete": True}' || echo "false was not forced to true with the other keys kept"
+    cmp -s "$d/before2" "$d/after2" || echo "a target already true was rewritten"
+    [ ! -s "$d/ls2" ] || [ "$(grep -c 'No such file' "$d/ls2")" -ge 1 ] || echo "a staged copy was kept for an unchanged target"
+    _s281_jok "$d/staged3" 'd == {"onboardingComplete": True, "k": 1}' || echo "a non-boolean was not forced to true"
+}
+_S281_R="$(_s281_c7b)"
+check "§281(7b) json-managed: false is forced to true with the other keys kept; a target already true is not rewritten and stages nothing; a string value is forced to true (mutation: set the key only when absent; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+
+# (7c) the array: added once, other keys kept.
+_s281_unit 7c "$PATH" 'mkdir -p "$H/antigravity-cli"
+f="$H/antigravity-cli/settings.json"
+printf "%s" "{\"trustedWorkspaces\":[\"/w\"],\"x\":1}" > "$f"
+_sandy_agy_seed_one antigravity-cli/settings.json json-array-add trustedWorkspaces @WORKSPACE@; echo "RC1=$?"
+cp "$f.sandy-launch.T7" "$D/staged1"
+_sandy_agy_seed_one antigravity-cli/settings.json json-array-add trustedWorkspaces @WORKSPACE@; echo "RC2=$?"
+cp "$f.sandy-launch.T7" "$D/staged2"
+rm -f "$f.sandy-launch.T7"
+printf "%s" "{\"trustedWorkspaces\":[\"/w\",\"/home/sandy/ws\"],\"x\":1}" > "$f"
+_sandy_agy_seed_one antigravity-cli/settings.json json-array-add trustedWorkspaces @WORKSPACE@; echo "RC3=$?"
+ls "$f".sandy-launch.* > "$D/ls3" 2>&1 || true'
+_s281_c7c() {
+    local d="$_S281_T/u-7c"
+    [ "$(grep -c '^RC[123]=0$' "$d/out")" = 3 ] || echo "a seed call failed: $(tr '\n' ' ' < "$d/out") $(head -c 200 "$d/err")"
+    _s281_jok "$d/staged1" 'd == {"trustedWorkspaces": ["/w", "/home/sandy/ws"], "x": 1}' || echo "the workspace was not appended with x kept"
+    _s281_jok "$d/staged2" 'd["trustedWorkspaces"].count("/home/sandy/ws") == 1' || echo "a second run added a second element"
+    grep -q 'No such file' "$d/ls3" || echo "a staged copy was kept for a target already holding the workspace"
+}
+_S281_R="$(_s281_c7c)"
+check "§281(7c) json-array-add appends the container workspace once (a second run adds no second element), keeps other keys, and stages nothing for a target that already holds it (mutation: append without the membership test; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+
+# (7d) never through a link.
+_s281_unit 7d "$PATH" 'mkdir -p "$D/tgt" "$H/antigravity-cli"
+printf "SENTINEL" > "$D/tgt/keep"
+ln -s "$D/tgt" "$H/antigravity-cli/cache"
+_sandy_agy_seed_one antigravity-cli/cache/onboarding.json json-managed onboardingComplete true; echo "RC1=$?"
+mkdir -p "$D/tgt2"; printf "%s" "{\"onboardingComplete\":false}" > "$D/tgt2/t.json"
+rm -rf "$H/antigravity-cli/cache"; mkdir "$H/antigravity-cli/cache"
+ln -s "$D/tgt2/t.json" "$H/antigravity-cli/cache/onboarding.json"
+_sandy_agy_seed_one antigravity-cli/cache/onboarding.json json-managed onboardingComplete true; echo "RC2=$?"'
+_s281_c7d() {
+    local d="$_S281_T/u-7d" h="$_S281_T/u-7d/sbx/antigravity/gemini"
+    [ "$(grep -c '^RC[12]=0$' "$d/out")" = 2 ] || echo "a seed call failed: $(tr '\n' ' ' < "$d/out") $(head -c 200 "$d/err")"
+    grep -q 'Removed a symbolic link at antigravity/gemini/antigravity-cli/cache' "$d/out" || echo "the cache link removal is not warned about"
+    grep -q 'Removed a symbolic link at antigravity/gemini/antigravity-cli/cache/onboarding.json' "$d/out" || echo "the target link removal is not warned about"
+    [ "$(cat "$d/tgt/keep")" = SENTINEL ] && [ "$(ls "$d/tgt" | tr '\n' ' ')" = "keep " ] || echo "something was written through the cache link: $(ls "$d/tgt" | tr '\n' ' ')"
+    [ "$(cat "$d/tgt2/t.json")" = '{"onboardingComplete":false}' ] || echo "the target link's file was written through"
+    [ -d "$h/antigravity-cli/cache" ] && [ ! -L "$h/antigravity-cli/cache" ] || echo "cache is not a real directory"
+    [ -f "$h/antigravity-cli/cache/onboarding.json.sandy-launch.T7" ] || echo "the seed did not land in the real directory"
+}
+_S281_R="$(_s281_c7d)"
+check "§281(7d) a link at antigravity-cli/cache, and one at the managed target, are each removed with a warning naming it; the link targets stay byte-identical and the seed lands in a real dir and file (mutation: mkdir -p and no link removal; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+
+# (7e) a FIFO at a seed target refuses an unattended launch and only warns on a terminal; nothing ever opens it.
+_s281_fifo_unit() {   # NAME [VAR=value ...]: the FIFO case; never blocks
+    local n="$1"; shift
+    _s281_unit "$n" "$PATH" 'mkdir -p "$H/antigravity-cli/cache"; mkfifo "$H/antigravity-cli/cache/mgd.json"
+_sandy_agy_first_run_seeds; echo "SEEDS-RETURNED"' "$@"
+}
+_s281_bounded 10 _s281_fifo_unit 7e1 SANDY_DAEMON_SUPERVISOR=1 "SANDY_DAEMON_LOG=$_S281_T/u-7e1/dlog"
+_S281_B1="$_S281_BRC"
+_s281_bounded 10 _s281_fifo_unit 7e2
+_S281_B2="$_S281_BRC"
+# (iii) on a pty: the same unit through the pty driver (stdin is a terminal), bounded.
+_S281_D3="$_S281_T/u-7e3"; rm -rf "$_S281_D3"; mkdir -p "$_S281_D3/sbx/antigravity/gemini/antigravity-cli/cache" "$_S281_D3/home"
+mkfifo "$_S281_D3/sbx/antigravity/gemini/antigravity-cli/cache/mgd.json"
+cat > "$_S281_D3/run.sh" <<'S281_E3'
+set -euo pipefail
+trap 'echo ERR-TRAP: $BASH_COMMAND >&2' ERR
+. "$HOSTSH"; _sandy_launch_id=T7; H="$SANDBOX_DIR/antigravity/gemini"; eval "$ROWS"
+_sandy_agy_first_run_seeds; echo "SEEDS-RETURNED"
+S281_E3
+_s281_bounded 20 env -i PATH="$PATH" HOME="$_S281_D3/home" D="$_S281_D3" SANDBOX_DIR="$_S281_D3/sbx" SANDY_WORKSPACE=/home/sandy/ws HOSTSH="$_S281_T/host.sh" ROWS="$_S281_ROWS" \
+    python3 "$_S281_PTYPY" bash "$_S281_D3/run.sh" > "$_S281_D3/out" 2>&1
+_s281_c7e() {
+    local d1="$_S281_T/u-7e1" d2="$_S281_T/u-7e2" d3="$_S281_D3" p="antigravity/gemini/antigravity-cli/cache/mgd.json"
+    [ "$_S281_B1" = 0 ] && [ "$(cat "$d1/rc" 2>/dev/null)" = 1 ] || echo "(i) the supervisor launch did not exit 1 (bound: $_S281_B1, rc: $(cat "$d1/rc" 2>/dev/null || echo none))"
+    [ -e "$d1/dlog.fatal" ] || echo "(i) no .fatal marker"
+    grep -qF "$p" "$d1/err" && grep -qF "first-run screen" "$d1/err" || echo "(i) stderr does not name the path and the first-run screen: $(head -c 300 "$d1/err")"
+    [ "$_S281_B2" = 0 ] && [ "$(cat "$d2/rc" 2>/dev/null)" = 1 ] || echo "(ii) stdin /dev/null did not exit 1 (bound: $_S281_B2, rc: $(cat "$d2/rc" 2>/dev/null || echo none))"
+    ! grep -q SEEDS-RETURNED "$d1/out" "$d2/out" || echo "an unattended launch carried on"
+    [ "$_S281_BRC" = 0 ] || echo "(iii) the pty run did not finish (bound: $_S281_BRC)"
+    grep -q 'PTYDRIVE_RC=0' "$d3/out" && grep -q SEEDS-RETURNED "$d3/out" || echo "(iii) the pty launch did not carry on: $(tail -c 300 "$d3/out")"
+    grep -qF "$p" "$d3/out" || echo "(iii) the warning does not name the path"
+    [ -p "$d1/sbx/$p" ] && [ -p "$d2/sbx/$p" ] && [ -p "$d3/sbx/$p" ] || echo "the FIFO was removed"
+}
+_S281_R="$(_s281_c7e)"
+check "§281(7e) a FIFO at a seed target: (i) a --start supervisor exits 1 with .fatal and a message naming the path and 'first-run screen'; (ii) stdin /dev/null exits 1; (iii) on a pty it warns naming the path and carries on; the FIFO stays and nothing blocks (mutations: a seed failure only warns; _sandy_launch_unattended ignores ! -t 0; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+
+# (7f) no node, no jq: every outcome of the awk writers; and the same table under node and under jq alone.
+_path_farm "$_S281_T/farm-jq" node
+_path_farm "$_S281_T/farm-none" node jq
+_s281_seedcase() {   # NAME PATHDIR KIND KEY CONTENT|-  [WS]: prints RC/WHY/NOTE; leaves the staged copy in $D/staged
+    local n="$1" pd="$2" kind="$3" key="$4" content="$5" ws="${6:-/home/sandy/ws}" rel=antigravity-cli/cache/onboarding.json val=true
+    [ "$kind" = json-array-add ] && { rel=antigravity-cli/settings.json; val=@WORKSPACE@; }
+    _s281_unit "$n" "$pd" 'mkdir -p "$H/antigravity-cli"; mkdir -p "$(dirname "$H/$REL")"
+if [ "$CONTENT" != "-" ]; then printf "%s" "$CONTENT" > "$H/$REL"; fi
+rc=0; _sandy_agy_seed_one "$REL" "$KIND" "$KEY" "$VAL" || rc=$?
+echo "RC=$rc"; echo "WHY=$_SANDY_AGY_SEED_WHY"; echo "NOTE=$_SANDY_AGY_SEED_NOTE"
+if [ -f "$H/$REL.sandy-launch.T7" ]; then cp "$H/$REL.sandy-launch.T7" "$D/staged"; echo STAGED=yes; else echo STAGED=no; fi' \
+        REL="$rel" KIND="$kind" KEY="$key" VAL="$val" CONTENT="$content" SANDY_WORKSPACE="$ws"
+}
+_s281_sc_ok() {   # NAME PYEXPR [NOTE=yes|no]: rc 0, staged, the staged JSON satisfies PYEXPR
+    local d="$_S281_T/u-$1"
+    grep -qx 'RC=0' "$d/out" && grep -qx 'STAGED=yes' "$d/out" || { echo "$1: not written (out: $(tr '\n' ' ' < "$d/out") err: $(head -c 150 "$d/err"))"; return 0; }
+    _s281_jok "$d/staged" "$2" || echo "$1: the staged JSON is wrong: $(head -c 200 "$d/staged")"
+    if [ "${3:-}" = note ]; then grep -q '^NOTE=.' "$d/out" || echo "$1: no replacement note"; fi
+}
+_s281_sc_same() { local d="$_S281_T/u-$1"; { grep -qx 'RC=0' "$d/out" && grep -qx 'STAGED=no' "$d/out"; } || echo "$1: expected nothing staged (out: $(tr '\n' ' ' < "$d/out"))"; }
+_s281_sc_fail() {   # NAME [NEEDLE]
+    local d="$_S281_T/u-$1"
+    grep -qx 'RC=1' "$d/out" || echo "$1: expected a failure (out: $(tr '\n' ' ' < "$d/out"))"
+    [ -z "${2:-}" ] || grep -q "^WHY=.*$2" "$d/out" || echo "$1: the cause does not say '$2'"
+}
+_s281_c7f() {
+    local tool pd
+    for tool in none jq node; do
+        case "$tool" in none) pd="$_S281_T/farm-none" ;; jq) pd="$_S281_T/farm-jq"; command -v jq >/dev/null 2>&1 || continue ;; node) pd="$PATH"; command -v node >/dev/null 2>&1 || continue ;; esac
+        _s281_seedcase "f-$tool-m1" "$pd" json-managed onboardingComplete -
+        _s281_seedcase "f-$tool-m2" "$pd" json-managed onboardingComplete '{"a":1,"onboardingComplete":false}'
+        _s281_seedcase "f-$tool-m3" "$pd" json-managed onboardingComplete '{"a":1,"onboardingComplete":"yes"}'
+        _s281_seedcase "f-$tool-m4" "$pd" json-managed onboardingComplete 'not json'
+        _s281_seedcase "f-$tool-a1" "$pd" json-array-add trustedWorkspaces -
+        _s281_seedcase "f-$tool-a2" "$pd" json-array-add trustedWorkspaces '{"x":1}'
+        _s281_seedcase "f-$tool-a3" "$pd" json-array-add trustedWorkspaces '{"trustedWorkspaces":["/w"],"x":1}'
+        _s281_seedcase "f-$tool-a4" "$pd" json-array-add trustedWorkspaces '{"trustedWorkspaces":["/home/sandy/ws"],"x":1}'
+        _s281_seedcase "f-$tool-a5" "$pd" json-array-add trustedWorkspaces '{"trustedWorkspaces":"s"}'
+        _s281_sc_ok "f-$tool-m1" 'd == {"onboardingComplete": True}'
+        _s281_sc_ok "f-$tool-m2" 'd == {"a": 1, "onboardingComplete": True}'
+        if [ "$tool" = none ]; then _s281_sc_ok "f-$tool-m3" 'd == {"onboardingComplete": True}' note; else _s281_sc_ok "f-$tool-m3" 'd == {"a": 1, "onboardingComplete": True}'; fi
+        _s281_sc_ok "f-$tool-m4" 'd == {"onboardingComplete": True}' note
+        _s281_sc_ok "f-$tool-a1" 'd == {"trustedWorkspaces": ["/home/sandy/ws"]}'
+        _s281_sc_ok "f-$tool-a2" 'd == {"x": 1, "trustedWorkspaces": ["/home/sandy/ws"]}'
+        _s281_sc_ok "f-$tool-a3" 'd == {"trustedWorkspaces": ["/w", "/home/sandy/ws"], "x": 1}'
+        _s281_sc_same "f-$tool-a4"
+        _s281_sc_fail "f-$tool-a5"
+    done
+    _s281_seedcase "f-quote" "$_S281_T/farm-none" json-array-add trustedWorkspaces '{"x":1}' "/home/sandy/w'x"
+    _s281_sc_fail "f-quote" "needs node or jq"
+}
+_S281_R="$(_s281_c7f)"
+check "§281(7f) the no-tool branches: managed on an absent file, on false, on a non-boolean and on 'not json' (replaced, with the note); array-add on an absent file, an object lacking the key, an array lacking the value, an array holding it (nothing staged), a non-array (failure), and a workspace path with a quote (failure naming node or jq); jq alone and node give the same outcomes (mutation: _sandy_json_array_add_top appends without checking membership); ${_S281_R:-ok}" \
+    test -z "$_S281_R"
+
+# (7o) a workspace path holding '&': bash 5.2 patsub_replacement must not expand it in the seed value.
+_s281_c7o() {
+    local tool pd
+    for tool in jq node; do
+        case "$tool" in jq) pd="$_S281_T/farm-jq"; command -v jq >/dev/null 2>&1 || continue ;; node) pd="$PATH"; command -v node >/dev/null 2>&1 || continue ;; esac
+        _s281_seedcase "o-$tool" "$pd" json-array-add trustedWorkspaces '{"x":1}' "/home/a&b"
+        _s281_sc_ok "o-$tool" 'd == {"x": 1, "trustedWorkspaces": ["/home/a&b"]}'
+        _s281_seedcase "o2-$tool" "$pd" json-array-add trustedWorkspaces '{"trustedWorkspaces":["/w"]}' "/home/a&b&"
+        _s281_sc_ok "o2-$tool" 'd == {"trustedWorkspaces": ["/w", "/home/a&b&"]}'
+    done
+}
+_S281_R="$(_s281_c7o)"
+check "§281(7o) a workspace path containing & is added to trustedWorkspaces as written (not as '@WORKSPACE@' under bash 5.2 patsub_replacement), under jq and under node (mutation: leave the replacement unquoted; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+
+# (7p) the no-tool managed branch with a non-boolean value never deletes a staged copy an earlier writer made.
+_s281_unit 7p "$_S281_T/farm-none" 'mkdir -p "$H/antigravity-cli/cache"
+f="$H/antigravity-cli/cache/onboarding.json"
+printf "%s" "{\"a\":1}" > "$f"
+w="$(_sandy_stage_begin "$f")"; printf "EARLIER" > "$w"
+rc=0; _sandy_agy_seed_one antigravity-cli/cache/onboarding.json json-managed onboardingComplete "\"str\"" || rc=$?
+echo "RC1=$rc"; echo "JOINED=$(cat "$w" 2>/dev/null || echo GONE)"
+rm -f "$w"
+rc=0; _sandy_agy_seed_one antigravity-cli/cache/onboarding.json json-managed onboardingComplete "\"str\"" || rc=$?
+echo "RC2=$rc"; ls "$f".sandy-launch.* > "$D/ls" 2>&1 || true'
+_s281_c7p() {
+    local d="$_S281_T/u-7p"
+    grep -qx 'RC1=1' "$d/out" && grep -qx 'RC2=1' "$d/out" || echo "the seed did not refuse: $(tr '\n' ' ' < "$d/out") $(head -c 200 "$d/err")"
+    grep -qx 'JOINED=EARLIER' "$d/out" || echo "the earlier writer's staged copy was deleted or changed: $(grep JOINED "$d/out")"
+    grep -q 'No such file' "$d/ls" || echo "a staged copy this call began was left behind"
+}
+_S281_R="$(_s281_c7p)"
+check "§281(7p) with no node or jq and a non-boolean managed value, the seed refuses, leaves the staged copy an earlier writer made intact, and leaves none it began itself (mutation: rm -f the working copy in that branch; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+
+# (7g) one staged file per target: the modelProvider sync, then the seed, edit the same staged copy.
+_s281_unit 7g "$PATH" 'mkdir -p "$H/antigravity-cli"
+eval "$ROWS"
+_sandy_agy_settings_sync gemini; echo "SYNC=$?"
+_sandy_agy_first_run_seeds; echo "SEEDS=$?"
+ls "$H/antigravity-cli/" > "$D/ls"
+cp "$H/antigravity-cli/settings.json.sandy-launch.T7" "$D/staged"'
+_s281_c7g() {
+    local d="$_S281_T/u-7g"
+    grep -qx 'SYNC=0' "$d/out" && grep -qx 'SEEDS=0' "$d/out" || echo "a step failed: $(tr '\n' ' ' < "$d/out") $(head -c 200 "$d/err")"
+    _s281_jok "$d/staged" 'd.get("modelProvider") == "gemini" and d.get("trustedWorkspaces") == ["/home/sandy/ws"]' || echo "the staged settings.json lacks the sync or the seed: $(head -c 200 "$d/staged" 2>/dev/null)"
+    [ "$(grep -c '^settings.json.sandy-launch' "$d/ls")" = 1 ] || echo "not exactly one staged settings.json: $(tr '\n' ' ' < "$d/ls")"
+}
+_S281_R="$(_s281_c7g)"
+check "§281(7g) with the modelProvider sync and the trustedWorkspaces seed both writing settings.json in one launch, the one staged copy holds modelProvider and the seed (mutation: the second writer calls _sandy_stage_begin again; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+
+# (7h) a headless launch writes nothing; a pty launch writes both real seeds.
+_s281_realseed() {   # CASE -> the two real seed files exist?
+    local h; h="$(_a6_sandbox "$1")/antigravity/gemini/antigravity-cli"
+    printf '%s %s' "$([ -e "$h/cache/onboarding.json" ] && echo onb || echo -)" "$([ -e "$h/settings.json" ] && echo set || echo -)"
+}
+_a6_bg s281-7h _s281_launch s281-7h -- --agent antigravity -p fixture
+_a6_bg s281-7hc _s281_pty s281-7hc -- --agent antigravity
+_a6_join s281-7h
+check "§281(7h-1) a headless -p launch on a fresh sandbox writes neither real seed file (got: $(_s281_realseed s281-7h); rc ${_A6_RC:-none}; mutation: seed on headless too)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "- -" ] && [ -n "$3" ]' _ "${_A6_RC:-none}" "$(_s281_realseed s281-7h)" "$(_a6_agent_args s281-7h)"
+_a6_join s281-7hc
+_S281_H="$(_a6_sandbox s281-7hc)/antigravity/gemini/antigravity-cli"
+check "§281(7h-2) control: a pty launch without -p leaves onboarding.json with onboardingComplete true and settings.json with the container workspace in trustedWorkspaces (rc ${_A6_RC:-none}; got: $(_s281_realseed s281-7hc))" \
+    bash -c '[ "$1" = 0 ] && python3 -I -c "
+import json, sys
+a = json.load(open(sys.argv[1])); b = json.load(open(sys.argv[2]))
+sys.exit(0 if a.get(\"onboardingComplete\") is True and \"/home/sandy/ws\" in b.get(\"trustedWorkspaces\", []) else 1)" "$2/cache/onboarding.json" "$2/settings.json"' _ "${_A6_RC:-none}" "$_S281_H"
+
+# (7i) a --start supervisor seeds and reaches the detached docker run.
+_a6_bg s281-7i _s281_sup s281-7i SANDY_AGENT=antigravity
+_a6_join s281-7i
+_S281_H="$(_a6_sandbox s281-7i)/antigravity/gemini/antigravity-cli"
+check "§281(7i) a --start supervisor on a fresh sandbox: a detached run is recorded, no .fatal, and both real seeds are in place (rc ${_A6_RC:-none}; got: $(_s281_realseed s281-7i); mutation: skip the seeds under the daemon)" \
+    bash -c '[ -n "$1" ] && awk "\$0==\"-d\" {f=1} END {exit f?0:1}" "$1" && [ ! -e "$2/d.log.fatal" ] && [ -f "$3/cache/onboarding.json" ] && [ -f "$3/settings.json" ]' _ "$(_a6_agent_args s281-7i)" "$_A6_DIR/s281-7i" "$_S281_H"
+
+# (7j) a FIFO at the managed target under --start: the supervisor refuses with .fatal, the real client exits exactly 6.
+_s281_7j() {   # CASE: the sandbox is made by a claude seed launch, the FIFO planted, then the supervisor
+    _a6_launch "$1" A6_NET=1 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+    mkdir -p "$(_a6_sandbox "$1")/antigravity/gemini/antigravity-cli/cache"
+    mkfifo "$(_a6_sandbox "$1")/antigravity/gemini/antigravity-cli/cache/onboarding.json"
+    _s281_sup "$1" SANDY_AGENT=antigravity
+}
+_a6_bg s281-7j _s281_7j s281-7j
+_s281_client() {   # SECS CASE [VAR=value ...] -- args: a launch bounded by a poll loop (no GNU timeout)
+    local secs="$1" c="$2" p n=0 k; shift 2
+    rm -f "$_A6_DIR/$c.rc"
+    ( _s281_launch "$c" "$@"; printf '%s\n' "$_A6_RC" > "$_A6_DIR/$c.rc" ) &
+    p=$!
+    while kill -0 "$p" 2>/dev/null && [ ! -f "$_A6_DIR/$c.rc" ] && [ "$n" -lt $((secs * 10)) ]; do sleep 0.1; n=$((n + 1)); done
+    if [ -f "$_A6_DIR/$c.rc" ]; then wait "$p" 2>/dev/null || true; _A6_RC="$(cat "$_A6_DIR/$c.rc")"
+    else
+        for k in $(pgrep -P "$p" 2>/dev/null || true); do kill -9 "$k" 2>/dev/null || true; done
+        kill -9 "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; _A6_RC="hung-${secs}s"
+    fi
+}
+_a6_join s281-7j
+_S281_RC7J="${_A6_RC:-none}"
+check "§281(7j-1) a FIFO at antigravity-cli/cache/onboarding.json under a --start supervisor: rc 1, the .fatal marker, the refusal naming the file and the first-run screen, no agent run (rc $_S281_RC7J; mutation: a seed failure only warns)" \
+    bash -c '[ "$1" = 1 ] && [ -e "$2/s281-7j/d.log.fatal" ] && grep -qF "Refusing to start Antigravity" "$2/s281-7j/out" && grep -qF "onboarding.json" "$2/s281-7j/out" && [ -z "$3" ]' _ "$_S281_RC7J" "$_A6_DIR" "$(_a6_agent_args s281-7j)"
+_a6_launch s281-7jc A6_NET=1 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+mkdir -p "$(_a6_sandbox s281-7jc)/antigravity/gemini/antigravity-cli/cache"
+mkfifo "$(_a6_sandbox s281-7jc)/antigravity/gemini/antigravity-cli/cache/onboarding.json"
+_s281_client 60 s281-7jc SANDY_AGENT=antigravity -- --start --workspace "$_A6_DIR/s281-7jc/ws"
+check "§281(7j-2) the real --start client over the same FIFO exits exactly 6 (not 8, not a hang) with the refusal text, and runs no agent (rc ${_A6_RC:-none}; mutation: drop _sandy_daemon_fatal from the refusal)" \
+    bash -c '[ "$1" = 6 ] && grep -qF "Refusing to start Antigravity" "$2/s281-7jc/out" && [ -z "$3" ]' _ "${_A6_RC:-none}" "$_A6_DIR" "$(_a6_agent_args s281-7jc)"
+
+# (7k) the staging lists cover every seed dir.
+_s281_dirs() {   # the distinct directories of the real rows, under agy's home
+    local ln
+    while IFS= read -r ln; do [ -n "$ln" ] && { ln="${ln%%|*}"; printf '%s\n' "${ln%/*}"; }; done < <(env -i PATH="$PATH" bash -c "$(sed -n '/^_sandy_agy_seed_rows() {/,/^}$/p' "$SANDY_SCRIPT")"$'\n''_sandy_agy_seed_rows') | LC_ALL=C sort -u
+}
+_s281_unit 7k "$PATH" 'for r in antigravity-cli antigravity-cli/cache; do mkdir -p "$H/$r"; printf "A-$r" > "$H/$r/f.sandy-launch.T7"; printf "B-$r" > "$H/$r/g.sandy-launch.T7"; done
+mkdir -p "$D/ctr"; ln -s "$H" "$D/ctr/.gemini"
+mv "$H/antigravity-cli/cache/g.sandy-launch.T7" "$D/g.cache"; mv "$H/antigravity-cli/g.sandy-launch.T7" "$D/g.cli"
+_sandy_launch_apply_staged "$SANDBOX_DIR"
+for r in antigravity-cli antigravity-cli/cache; do [ -f "$H/$r/f" ] && echo "HOSTAPPLY-$r"; [ ! -e "$H/$r/f.sandy-launch.T7" ] || echo "HOSTLEFT-$r"; done
+mv "$D/g.cache" "$H/antigravity-cli/cache/g.sandy-launch.T7"; mv "$D/g.cli" "$H/antigravity-cli/g.sandy-launch.T7"
+HOME="$D/ctr" SANDY_LAUNCH_ID=T7 bash -c "$LOOP"
+for r in antigravity-cli antigravity-cli/cache; do [ -f "$H/$r/g" ] && echo "CTRAPPLY-$r"; [ ! -e "$H/$r/g.sandy-launch.T7" ] || echo "CTRLEFT-$r"; done'
+_s281_c7k() {
+    local d="$_S281_T/u-7k" r want
+    [ ! -e "$d/rc" ] || echo "the probe failed: $(head -c 300 "$d/err")"
+    want="$(_s281_dirs)"
+    [ -n "$want" ] || echo "no real seed rows"
+    for r in antigravity-cli $want; do
+        grep -qx "HOSTAPPLY-$r" "$d/out" || echo "_sandy_launch_apply_staged does not apply a staged file in $r"
+        grep -qx "CTRAPPLY-$r" "$d/out" || echo "the container rename loop does not apply a staged file in $r"
+    done
+    ! grep -q 'LEFT-' "$d/out" || echo "a staged name was left: $(grep 'LEFT-' "$d/out" | tr '\n' ' ')"
+}
+mkdir -p "$_A6_DIR/s281-7ks/ws"
+_a6_launch s281-7ks A6_NET=1 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+_S281_HS="$(_a6_sandbox s281-7ks)/antigravity/gemini"
+mkdir -p "$_S281_HS/antigravity-cli/cache"; printf x > "$_S281_HS/antigravity-cli/old.sandy-launch.old"; printf x > "$_S281_HS/antigravity-cli/cache/old.sandy-launch.old"
+_a6_launch s281-7ks A6_NET=1 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+_s281_c7ks() {
+    [ "${_A6_RC:-}" = 0 ] || echo "launch rc ${_A6_RC:-none}"
+    [ ! -e "$_S281_HS/antigravity-cli/old.sandy-launch.old" ] || echo "the host sweep left antigravity-cli's leftover"
+    [ ! -e "$_S281_HS/antigravity-cli/cache/old.sandy-launch.old" ] || echo "the host sweep left cache's leftover"
+}
+_S281_R="$(_s281_c7k)$(_s281_c7ks)"
+check "§281(7k) the staging lists cover every seed dir: _sandy_launch_apply_staged and the template's rename loop each apply a staged file in antigravity-cli and in every distinct dir of the real rows, and the host's leftover sweep clears a stale one from each (mutation: omit cache from the rename loop; omit it from the sweep; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+
+# (7l) the sweep and the host fallback never follow a link planted at antigravity-cli.
+_a6_launch s281-7l A6_NET=1 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+_S281_HL="$(_a6_sandbox s281-7l)/antigravity/gemini"
+mkdir -p "$_S281_HL" "$_S281_T/out2"; printf x > "$_S281_T/out2/x.sandy-launch.old"
+rm -rf "$_S281_HL/antigravity-cli"; ln -s "$_S281_T/out2" "$_S281_HL/antigravity-cli"
+_a6_launch s281-7l A6_NET=1 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+_S281_RC7L="${_A6_RC:-none}"
+_s281_unit 7l "$PATH" 'mkdir -p "$D/out3"; printf SENT > "$D/out3/y.sandy-launch.T7"
+ln -s "$D/out3" "$H/antigravity-cli"
+_sandy_launch_apply_staged "$SANDBOX_DIR"; echo "APPLIED"'
+check "§281(7l) with antigravity-cli planted as a link to a directory holding x.sandy-launch.old, a real launch leaves that file, and _sandy_launch_apply_staged does not apply (move) a staged file through it (rc $_S281_RC7L; mutation: an unguarded sweep glob)" \
+    bash -c '[ "$1" = 0 ] && [ -f "$2/out2/x.sandy-launch.old" ] && grep -qx APPLIED "$3/u-7l/out" && [ -f "$3/u-7l/out3/y.sandy-launch.T7" ] && [ ! -e "$3/u-7l/out3/y" ]' _ "$_S281_RC7L" "$_S281_T" "$_S281_T"
+
+# (7m) finding A: agy's own post-headless shape (all three flags false) is forced.
+_a6_launch s281-7m A6_NET=1 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture
+_S281_HM="$(_a6_sandbox s281-7m)/antigravity/gemini/antigravity-cli/cache"
+mkdir -p "$_S281_HM"; printf '{"consumerOnboardingComplete":false,"enterpriseOnboardingComplete":false,"onboardingComplete":false}' > "$_S281_HM/onboarding.json"
+_s281_pty s281-7m -- --agent antigravity
+check "§281(7m) a home whose onboarding.json is agy's post-headless shape (all three false): a pty launch leaves onboardingComplete true and the two other flags as they were (rc ${_A6_RC:-none}; mutation: managed key only when absent)" \
+    bash -c '[ "$1" = 0 ] && python3 -I -c "
+import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if d == {\"consumerOnboardingComplete\": False, \"enterpriseOnboardingComplete\": False, \"onboardingComplete\": True} else 1)" "$2/onboarding.json"' _ "${_A6_RC:-none}" "$_S281_HM"
+
+# (7n) managed rows only on agy's own state; only the two kinds.
+_s281_c7n() {
+    local rows ln rel kind n=0
+    rows="$(env -i PATH="$PATH" bash -c "$(sed -n '/^_sandy_agy_seed_rows() {/,/^}$/p' "$SANDY_SCRIPT")"$'\n''_sandy_agy_seed_rows')"
+    [ -n "$rows" ] || { echo "no rows"; return 0; }
+    while IFS= read -r ln; do
+        [ -n "$ln" ] || continue
+        n=$((n + 1)); rel="${ln%%|*}"; kind="${ln#*|}"; kind="${kind%%|*}"
+        case "$kind" in json-managed|json-array-add) ;; *) echo "unknown kind $kind" ;; esac
+        if [ "$kind" = json-managed ] && [ "$rel" = antigravity-cli/settings.json ]; then echo "a managed row targets settings.json"; fi
+    done <<< "$rows"
+    [ "$n" -ge 2 ] || echo "fewer than two rows"
+}
+_S281_R="$(_s281_c7n)"
+check "§281(7n) every real seed row is one of the two kinds, and no json-managed row targets antigravity-cli/settings.json (the user's own file; mutation: add a managed row for it; ${_S281_R:-ok})" test -z "$_S281_R"
+
+# --- (8) the readiness guard, container side ---------------------------------------------------------------
+mkdir -p "$_S281_T/bin"
+cat > "$_S281_T/bin/tmux" <<'S281TMUX'
+#!/bin/sh
+v="$(head -n 1 "$HOME/.sandy-entry-window" 2>/dev/null | cut -f1)"
+case "$1" in
+    list-panes)
+        case "$*" in *" -a "*) exit 0 ;; esac
+        printf 'list-panes\n' >> "$S281_LOG"
+        [ -z "${S281_TMUX_RC:-}" ] || exit "$S281_TMUX_RC"
+        [ -z "${S281_TMUX_HANG:-}" ] || exec sleep 30
+        n=$(( $(cat "$HOME/lcnt" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$HOME/lcnt"
+        if [ -f "$S281_PANES.1" ]; then
+            m=$n; while [ ! -f "$S281_PANES.$m" ] && [ "$m" -gt 1 ]; do m=$((m - 1)); done
+            cat "$S281_PANES.$m"
+        else cat "$S281_PANES" 2>/dev/null; fi ;;
+    capture-pane)
+        id=""; prev=""; for a in "$@"; do [ "$prev" = -t ] && id="$a"; prev="$a"; done
+        printf 'capture-pane %s\n' "$id" >> "$S281_LOG"
+        [ -z "${S281_TMUX_RC:-}" ] || exit "$S281_TMUX_RC"
+        [ -z "${S281_CAP_RC:-}" ] || exit "$S281_CAP_RC"
+        [ -z "${S281_TMUX_HANG:-}" ] || exec sleep 30
+        n=$(( $(cat "$HOME/cnt.$id" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$HOME/cnt.$id"
+        m=$n; while [ ! -f "$S281_SCR/$id.$m" ] && [ "$m" -gt 1 ]; do m=$((m - 1)); done
+        cat "$S281_SCR/$id.$m" 2>/dev/null ;;
+    kill-server) printf 'kill-server verdict=%s\n' "${v:-<none>}" >> "$S281_LOG" ;;
+    *) printf 'tmux %s\n' "$1" >> "$S281_LOG" ;;
+esac
+exit 0
+S281TMUX
+chmod +x "$_S281_T/bin/tmux"
+# A bash poll-loop timeout for hosts without one (macOS): kills its child and exits 124.
+cat > "$_S281_T/bin/timeout" <<'S281TO'
+#!/bin/bash
+[ "$1" = -k ] && shift 2
+secs="$1"; shift
+"$@" & p=$!
+n=0
+while kill -0 "$p" 2>/dev/null && [ "$n" -lt $((secs * 10)) ]; do sleep 0.1; n=$((n + 1)); done
+if kill -0 "$p" 2>/dev/null; then kill -9 "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; exit 124; fi
+wait "$p"
+S281TO
+chmod +x "$_S281_T/bin/timeout"
+_S281_EWPATH="$_S281_T/bin:$PATH"
+command -v timeout >/dev/null 2>&1 && _S281_EWPATH="$_S281_T/bin-tmux-only:$PATH"
+if command -v timeout >/dev/null 2>&1; then mkdir -p "$_S281_T/bin-tmux-only"; cp "$_S281_T/bin/tmux" "$_S281_T/bin-tmux-only/tmux"; fi
+# _s281_ew CASE "PANES" "ENV..." SCRIPT: PANES is "%1:antigravity %2:claude"; screens are put in $h/scr/<id>.<n> by the caller before.
+_s281_ewrun() {   # CASE ENV-STRING SCRIPT: runs the container window under set -euo pipefail with the stub tmux; elapsed seconds in $h/el
+    local c="$1" envs="$2" script="$3" h="$_S281_T/c-$1" t0 rc=0
+    t0=$(date +%s)
+    # shellcheck disable=SC2086
+    env -i PATH="$_S281_EWPATH" HOME="$h" TMPDIR="$h" S281_LOG="$h/log" S281_PANES="$h/panes" S281_SCR="$h/scr" EWSH="$_S281_T/ew.sh" $envs \
+        bash -c 'set -euo pipefail
+            . "$EWSH"
+            sandy_err() { printf "[sandy] ERROR: %s\n" "$1" >&2; }
+            _sandy_await_entries() { return 0; }
+            '"$script" > "$h/out" 2> "$h/err" </dev/null || rc=$?
+    echo "$rc" > "$h/rc"; echo $(( $(date +%s) - t0 )) > "$h/el"
+}
+_s281_ewfix() {   # CASE "<id>:<agent> ..." : a fresh case dir with the pane list
+    local h="$_S281_T/c-$1" p
+    rm -rf "$h"; mkdir -p "$h/scr"; : > "$h/log"; : > "$h/panes"
+    for p in $2; do printf '%s\t%s\n' "${p%%:*}" "${p#*:}" >> "$h/panes"; done
+}
+_s281_scr() {   # CASE PANE-ID N FIXTURE-NAME|text:...: the N-th capture of a pane
+    local f="$_S281_T/c-$1/scr/$2.$3"
+    case "$4" in text:*) printf '%s\n' "${4#text:}" > "$f" ;; *) cp "$_S281_FIX/$4.txt" "$f" ;; esac
+}
+_S281_WIN='_sandy_ew_begin; rc=0; _sandy_entry_window || rc=$?; echo "RC=$rc"; echo "STATE=$(_sandy_ew_state)"; echo "MSG=$(_sandy_ew_message)"'
+_s281_state() { sed -n 's/^STATE=//p' "$_S281_T/c-$1/out"; }
+_s281_log() { cat "$_S281_T/c-$1/log"; }
+_s281_bgew() { _bg_run "s281-$2" "$@"; }   # bounded by SANDY_TEST_INNER_JOBS; $2 is the case name
+
+# (8a) never ready on a blocking screen: each blocking fixture, daemon, one antigravity pane.
+_S281_BLOCK="signin signin-bad-token signin-adc-failed settings-error trust colour tos"
+for _s281_f in $_S281_BLOCK; do
+    _s281_ewfix "8a-$_s281_f" "%1:antigravity"; _s281_scr "8a-$_s281_f" %1 1 "$_s281_f"
+    _s281_bgew _s281_ewrun "8a-$_s281_f" "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+done
+# (8b) ready at the prompt: blank, blank, ready; ready-continue; signing-in twice then ready.
+_s281_ewfix 8b1 "%1:antigravity"; _s281_scr 8b1 %1 1 blank; _s281_scr 8b1 %1 2 blank; _s281_scr 8b1 %1 3 ready
+_s281_bgew _s281_ewrun 8b1 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+_s281_ewfix 8b2 "%1:antigravity"; _s281_scr 8b2 %1 1 ready-continue
+_s281_bgew _s281_ewrun 8b2 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+_s281_ewfix 8b3 "%1:antigravity"; _s281_scr 8b3 %1 1 signing-in; _s281_scr 8b3 %1 2 signing-in; _s281_scr 8b3 %1 3 ready
+_s281_bgew _s281_ewrun 8b3 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+# (8c) an unknown screen, and a "Signing in..." that never ends, fail closed after the whole budget.
+_s281_ewfix 8c1 "%1:antigravity"; _s281_scr 8c1 %1 1 "text:Something nobody has seen before"
+_s281_bgew _s281_ewrun 8c1 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+_s281_ewfix 8c2 "%1:antigravity"; _s281_scr 8c2 %1 1 signing-in
+_s281_bgew _s281_ewrun 8c2 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+# (8d) every read times out (124): unknown. (8e) every read hangs: bounded.
+_s281_ewfix 8d "%1:antigravity"; _s281_scr 8d %1 1 ready
+_s281_bgew _s281_ewrun 8d "SANDY_DAEMON=1 SANDY_AGENT=antigravity S281_TMUX_RC=124" "$_S281_WIN"
+_s281_ewfix 8d2 "%1:antigravity"; _s281_scr 8d2 %1 1 ready
+_s281_bgew _s281_ewrun 8d2 "SANDY_DAEMON=1 SANDY_AGENT=antigravity S281_CAP_RC=124" "$_S281_WIN"
+_s281_ewfix 8e "%1:antigravity"; _s281_scr 8e %1 1 ready
+_s281_bgew _s281_ewrun 8e "SANDY_DAEMON=1 SANDY_AGENT=antigravity S281_TMUX_HANG=1" "$_S281_WIN"
+# (8f) combos read only antigravity panes.
+_s281_ewfix 8f1 "%1:claude %2:antigravity"; _s281_scr 8f1 %1 1 signin; _s281_scr 8f1 %2 1 ready
+_s281_bgew _s281_ewrun 8f1 "SANDY_DAEMON=1 SANDY_AGENT=claude,antigravity" "$_S281_WIN"
+_s281_ewfix 8f2 "%1:claude %2:antigravity"; _s281_scr 8f2 %1 1 ready; _s281_scr 8f2 %2 1 signin
+_s281_bgew _s281_ewrun 8f2 "SANDY_DAEMON=1 SANDY_AGENT=claude,antigravity" "$_S281_WIN"
+# (8g) no antigravity: no pane read. (8h) a terminal foreground pane is not guarded.
+_s281_ewfix 8g "%1:claude"; _s281_scr 8g %1 1 signin
+_s281_bgew _s281_ewrun 8g "SANDY_DAEMON=1 SANDY_AGENT=claude" "$_S281_WIN"
+_s281_ewfix 8h "%1:antigravity"; _s281_scr 8h %1 1 signin
+_s281_bgew _s281_ewrun 8h "SANDY_AGENT=antigravity" "$_S281_WIN"
+# (8i) named sessions cannot report ready early.
+_s281_ewfix 8i1 "%1:antigravity"; _s281_scr 8i1 %1 1 ready
+_s281_bgew _s281_ewrun 8i1 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" '_sandy_ew_begin; rc=0; _SANDY_EW_EARLY=1; _sandy_entry_window || rc=$?; echo "RC1=$rc"; echo "STATE1=$(_sandy_ew_state)"; echo "CAPS1=$(grep -c capture-pane "$S281_LOG" || true)"; rc=0; _sandy_entry_window || rc=$?; echo "RC=$rc"; echo "STATE=$(_sandy_ew_state)"'
+_s281_ewfix 8i2 "%1:antigravity"; _s281_scr 8i2 %1 1 signin
+_s281_bgew _s281_ewrun 8i2 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" '_sandy_ew_begin; rc=0; _SANDY_EW_EARLY=1; _sandy_entry_window || rc=$?; echo "STATE1=$(_sandy_ew_state)"; rc=0; _sandy_entry_window || rc=$?; echo "RC=$rc"; echo "STATE=$(_sandy_ew_state)"'
+_s281_ewfix 8i3 "%1:claude"; _s281_scr 8i3 %1 1 signin
+_s281_bgew _s281_ewrun 8i3 "SANDY_DAEMON=1 SANDY_AGENT=claude" '_sandy_ew_begin; rc=0; _SANDY_EW_EARLY=1; _sandy_entry_window || rc=$?; echo "RC=$rc"; echo "STATE=$(_sandy_ew_state)"'
+# (8j) the lowest line decides: a blocking line below the prompt blocks.
+_s281_ewfix 8j1 "%1:antigravity"; { cat "$_S281_FIX/ready.txt"; grep -m1 'Select login method:' "$_S281_FIX/signin.txt"; } > "$_S281_T/c-8j1/scr/%1.1"
+_s281_bgew _s281_ewrun 8j1 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+_s281_ewfix 8j2 "%1:antigravity"; { cat "$_S281_FIX/ready.txt"; cat "$_S281_FIX/trust.txt"; } > "$_S281_T/c-8j2/scr/%1.1"
+_s281_bgew _s281_ewrun 8j2 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+# (8m) a prompt below an answered dialog's leftover text is ready.
+_s281_ewfix 8m "%1:antigravity"; _s281_scr 8m %1 1 ready-after-first-run
+_s281_bgew _s281_ewrun 8m "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+# (8k) a vanished or exited agy.
+_s281_ewfix 8n "%1:antigravity"; _s281_scr 8n %1 1 "text:Do you trust the contents of this project?
+┃ Auto is now the default agent mode
+┃ Press Shift+Tab to switch agent modes
+┃ esc to dismiss
+
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+>
+? for shortcuts                          auto · Gemini 4 Neon · high"
+_s281_bgew _s281_ewrun 8n "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+_s281_ewfix 8k1 "%1:antigravity"; printf '%%1\tantigravity\n' > "$_S281_T/c-8k1/panes.1"; : > "$_S281_T/c-8k1/panes.2"
+_s281_scr 8k1 %1 1 "text:still starting"
+_s281_bgew _s281_ewrun 8k1 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+_s281_ewfix 8k2 "%1:antigravity"; _s281_scr 8k2 %1 1 "text:some output
+[sandy] Antigravity CLI exited (code: 1)"
+_s281_bgew _s281_ewrun 8k2 "SANDY_DAEMON=1 SANDY_AGENT=antigravity" "$_S281_WIN"
+_bg_reap
+_s281_c8a() {   # SCREEN
+    local c="8a-$1" h="$_S281_T/c-8a-$1" want
+    [ -s "$h/out" ] || { echo "the probe did not run"; return 0; }
+    [ "$(_s281_state "$c")" = failed ] || echo "verdict is '$(_s281_state "$c")', not failed"
+    grep -q '^RC=1$' "$h/out" || echo "the window did not return 1"
+    case "$1" in
+        signin*) want="its sign-in screen" ;;
+        settings-error) want="its Settings Error screen" ;;
+        *) want="a first-run screen sandy did not get past ($1)" ;;
+    esac
+    grep -qF "pane shows $want" "$h/out" || echo "the message does not say '$want': $(grep '^MSG=' "$h/out" | head -c 300)"
+    [ "$(cat "$h/el")" -lt 4 ] || echo "took $(cat "$h/el") s (budget 4 s)"
+    grep -qx 'kill-server verdict=pending' "$h/log" || echo "no kill-server while the verdict was still pending: $(tr '\n' ';' < "$h/log" | head -c 200)"
+    verdict_label="$(head -n 1 "$h/.sandy-entry-window" | cut -f2)"
+    [ "$verdict_label" = agent:antigravity ] || echo "the verdict label is '$verdict_label'"
+}
+_s281_c8a_all() { local f; for f in $_S281_BLOCK; do _s281_c8a "$f"; done; }
+check "§281(8a) each blocking screen (signin, signin-bad-token, signin-adc-failed, settings-error, trust, colour, tos) of a daemon antigravity pane: the verdict is failed<TAB>agent:antigravity<TAB>0<TAB>... naming the screen, kill-server is logged while the verdict is still pending, and it ends inside the 4 s budget (mutations: _sandy_agy_ready_owed always false; passed written before the wait; delete the trust row)" \
+    test -z "$(_s281_c8a_all)"
+_s281_c8b() {
+    local h
+    [ "$(_s281_state 8b1)" = passed ] && grep -qx 'RC=0' "$_S281_T/c-8b1/out" || echo "(1) not passed: $(tr '\n' ' ' < "$_S281_T/c-8b1/out")"
+    [ "$(_s281_log 8b1 | grep -c '^capture-pane')" = 3 ] || echo "(1) capture-pane was not called 3 times: $(_s281_log 8b1 | grep -c '^capture-pane')"
+    ! _s281_log 8b1 | grep -q kill-server || echo "(1) a teardown ran"
+    [ "$(_s281_state 8b2)" = passed ] || echo "(2) ready-continue is not passed"
+    [ "$(_s281_state 8b3)" = passed ] || echo "(3) signing-in then ready is not passed: $(tr '\n' ' ' < "$_S281_T/c-8b3/out")"
+    for h in 8b2 8b3; do ! _s281_log "$h" | grep -q kill-server || echo "$h: a teardown ran"; done
+}
+check "§281(8b) ready at the prompt: two blank captures then ready, ready-continue, and signing-in twice then ready each give passed with no kill-server (capture-pane called 3 times in the first; mutation: write passed before the wait)" \
+    test -z "$(_s281_c8b)"
+_s281_c8c() {
+    local h
+    for h in 8c1 8c2; do
+        [ "$(_s281_state $h)" = failed ] || echo "$h: verdict '$(_s281_state $h)', not failed"
+        grep -q 'a screen sandy does not recognise' "$_S281_T/c-$h/out" || echo "$h: the message does not say 'does not recognise'"
+        [ "$(cat "$_S281_T/c-$h/el")" -ge 3 ] || echo "$h: gave up after $(cat "$_S281_T/c-$h/el") s, before the budget"
+    done
+}
+check "§281(8c) an unknown screen for the whole budget, and a Signing-in screen that never ends, fail closed: failed, 'a screen sandy does not recognise', only after the budget (integer-second clock: at least 3 s of the 4 s budget; mutation: unknown counted as ready)" \
+    test -z "$(_s281_c8c)"
+_s281_c8d() {
+    local h="$_S281_T/c-8d"
+    [ "$(_s281_state 8d)" = pending ] && grep -q '^RC=0$' "$h/out" || echo "not pending with rc 0: $(tr '\n' ' ' < "$h/out")"
+    ! _s281_log 8d | grep -q kill-server || echo "unknown led to a teardown"
+    grep -q 'did not answer' "$h/err" || echo "stderr does not say the pane did not answer: $(head -c 200 "$h/err")"
+}
+check "§281(8d) (#255) every pane read times out (exit 124): the verdict stays pending, the window returns 0, no kill-server, and stderr says the pane did not answer (mutation: unknown treated as ready, or as a reason to tear down)" \
+    test -z "$(_s281_c8d)"
+_s281_c8e() {
+    local h="$_S281_T/c-8e"
+    [ "$(cat "$h/el")" -le 10 ] || echo "took $(cat "$h/el") s (budget 4 s + 6)"
+    [ "$(_s281_state 8e)" = pending ] || echo "state '$(_s281_state 8e)', not pending"
+    ! _s281_log 8e | grep -q kill-server || echo "a hang led to a teardown"
+}
+_s281_c8d2() {
+    local h="$_S281_T/c-8d2"
+    [ "$(_s281_state 8d2)" = pending ] && grep -q '^RC=0$' "$h/out" || echo "not pending with rc 0: $(tr '\n' ' ' < "$h/out")"
+    _s281_log 8d2 | grep -qx 'capture-pane %1' || echo "the pane was never read, so the probe proves nothing"
+    ! _s281_log 8d2 | grep -q kill-server || echo "a failed read led to a teardown"
+}
+_S281_R="$(_s281_c8d2)"
+check "§281(8d2) (#255) the pane list answers but every capture-pane exits 124: the pane is read, the verdict stays pending (never passed, never failed), rc 0, no kill-server (mutation: a failed capture counted as ready; ${_S281_R:-ok})" \
+    test -z "$_S281_R"
+check "§281(8e) (#255) every read hangs (sleeps 30 s): the window returns within the budget plus 6 s, pending, with no teardown (mutation: no timeout on the reads)" \
+    test -z "$(_s281_c8e)"
+_s281_c8f() {
+    [ "$(_s281_state 8f1)" = passed ] || echo "(1) not passed: $(tr '\n' ' ' < "$_S281_T/c-8f1/out")"
+    ! _s281_log 8f1 | grep -qx 'capture-pane %1' || echo "(1) the claude pane was read"
+    _s281_log 8f1 | grep -qx 'capture-pane %2' || echo "(1) the antigravity pane was not read"
+    [ "$(_s281_state 8f2)" = failed ] || echo "(2) a signin antigravity pane did not fail: $(tr '\n' ' ' < "$_S281_T/c-8f2/out")"
+    ! _s281_log 8f2 | grep -qx 'capture-pane %1' || echo "(2) the claude pane was read"
+}
+check "§281(8f) combos read only antigravity panes: claude on signin and antigravity ready is passed with capture-pane %1 never called; antigravity on signin is failed (mutation: read every pane)" \
+    test -z "$(_s281_c8f)"
+check "§281(8g) SANDY_AGENT=claude under the daemon: no pane read, passed (mutation: _sandy_agy_ready_owed ignores the agent)" \
+    bash -c '[ "$(sed -n "s/^STATE=//p" "$1/out")" = passed ] && ! grep -Eq "capture-pane|list-panes" "$1/log"' _ "$_S281_T/c-8g"
+check "§281(8h) a terminal foreground pane (SANDY_DAEMON unset) on a sign-in screen is not guarded: passed, no capture-pane (mutation: guard the foreground too)" \
+    bash -c '[ "$(sed -n "s/^STATE=//p" "$1/out")" = passed ] && ! grep -Eq "capture-pane|list-panes" "$1/log"' _ "$_S281_T/c-8h"
+_s281_c8i() {
+    local h
+    h="$_S281_T/c-8i1"
+    grep -qx 'STATE1=pending' "$h/out" && grep -qx 'CAPS1=0' "$h/out" || echo "(1) entries-only is not pending with no pane read: $(tr '\n' ' ' < "$h/out")"
+    grep -qx 'STATE=passed' "$h/out" || echo "(1) the full call is not passed"
+    h="$_S281_T/c-8i2"
+    grep -qx 'STATE1=pending' "$h/out" && grep -qx 'STATE=failed' "$h/out" || echo "(2) pending then failed expected: $(tr '\n' ' ' < "$h/out")"
+    h="$_S281_T/c-8i3"
+    grep -qx 'STATE=passed' "$h/out" || echo "(3) the control (claude) is not passed after entries-only"
+}
+check "§281(8i) named sessions cannot report ready early: entries-only with antigravity under the daemon leaves pending and reads no pane; the full call then gives passed (ready) or failed (signin); with claude, entries-only gives passed (mutation: entries-only writes passed)" \
+    test -z "$(_s281_c8i)"
+check "§281(8i-2) the real named-sessions call site in sandy sets _SANDY_EW_EARLY=1 on its guard line and calls the window next, so an antigravity verdict is left to the hold (mutation: drop the assignment)" \
+    awk 'index($0, "if [ \"${SANDY_CLAUDE_SESSIONS_ACTIVE:-0}\" = \"1\" ]") == 1 && index($0, "_SANDY_EW_EARLY=1") { g = NR } $0 == "    _sandy_entry_window || _sandy_ew_fail_exit" && g == NR - 1 { ok = 1 } END { exit !ok }' "$SANDY_SCRIPT"
+check "§281(8j) a blocking line below the prompt blocks: ready.txt with signin's 'Select login method:' line appended is failed, and ready.txt with trust.txt appended is failed (mutation: any ready match wins)" \
+    bash -c '[ "$(sed -n "s/^STATE=//p" "$1/c-8j1/out")" = failed ] && grep -q "sign-in screen" "$1/c-8j1/out" && [ "$(sed -n "s/^STATE=//p" "$1/c-8j2/out")" = failed ] && grep -q "(trust)" "$1/c-8j2/out"' _ "$_S281_T"
+_s281_c8m() {
+    local f
+    [ "$(_s281_state 8m)" = passed ] || echo "the after-first-run screen is not passed: $(tr '\n' ' ' < "$_S281_T/c-8m/out")"
+    f="$(env -i PATH="$PATH" HOME="$_S281_T" EWSH="$_S281_T/ew.sh" FIX="$_S281_FIX" bash -c 'set -euo pipefail; . "$EWSH"; _sandy_agy_classify "$FIX/ready-after-first-run.txt"')"
+    [ "$f" = ready ] || echo "the classifier says '$f' for ready-after-first-run.txt"
+}
+check "§281(8n) the OAuth account's TUI (M11): an Auto-mode notice and an Auto-mode line above the prompt, an answered trust line higher up, and a last line '? for shortcuts ... auto · Gemini 4 Neon · high' read ready (passed; the capture is built by hand, no account details)" \
+    bash -c '[ "$(sed -n "s/^STATE=//p" "$1/out")" = passed ] && ! grep -q kill-server "$1/log"' _ "$_S281_T/c-8n"
+check "§281(8m) a prompt below an answered trust dialog's leftover text (ready-after-first-run.txt) is passed, and the classifier alone prints ready (mutation: any blocking match beats ready)" \
+    test -z "$(_s281_c8m)"
+_s281_c8k() {
+    [ "$(_s281_state 8k1)" = failed ] && grep -q 'that agy exited' "$_S281_T/c-8k1/out" || echo "(a) a vanished pane did not fail as 'that agy exited': $(tr '\n' ' ' < "$_S281_T/c-8k1/out")"
+    [ "$(_s281_state 8k2)" = failed ] && grep -q 'that agy exited' "$_S281_T/c-8k2/out" || echo "(b) an exited agy did not fail as 'that agy exited': $(tr '\n' ' ' < "$_S281_T/c-8k2/out")"
+}
+check "§281(8k) after one 'wait' capture a pane that is gone from list-panes is failed 'that agy exited', and a capture ending '[sandy] Antigravity CLI exited (code: 1)' is the same (mutation: a missing pane treated as wait)" \
+    test -z "$(_s281_c8k)"
+_s281_c8l() {
+    local f want got rows n r bl
+    for f in "$_S281_FIX"/*.txt; do
+        n="$(basename "$f" .txt)"
+        case "$n" in
+            ready|ready-*) want=ready ;;
+            blank|signing-in) want=wait ;;
+            signin|signin-*) want=blocking:signin ;;
+            colour|settings-error|tos|trust) want="blocking:$n" ;;
+            *) echo "an unexpected fixture name: $n"; continue ;;
+        esac
+        got="$(env -i PATH="$PATH" HOME="$_S281_T" EWSH="$_S281_T/ew.sh" F="$f" bash -c 'set -euo pipefail; . "$EWSH"; _sandy_agy_classify "$F"')"
+        [ "$got" = "$want" ] || echo "$n: classified '$got', not '$want'"
+    done
+    rows="$(env -i PATH="$PATH" HOME="$_S281_T" EWSH="$_S281_T/ew.sh" bash -c 'set -euo pipefail; . "$EWSH"; _sandy_agy_screen_rows')"
+    bl="$(printf '%s\n' "$rows" | awk -F'|' '$2 == "blocking" { print $1 }')"
+    for r in $bl; do
+        [ -f "$_S281_FIX/$r.txt" ] || ls "$_S281_FIX/$r-"*.txt >/dev/null 2>&1 || echo "no fixture for the blocking row $r"
+    done
+    [ "$(ls "$_S281_FIX"/*.txt | wc -l | tr -d ' ')" = 13 ] || echo "the fixture directory does not hold the 13 captures"
+    # The real constant, as shipped.
+    grep -q '^_SANDY_AGY_READY_S=90$' "$_S281_TMPL" || echo "_SANDY_AGY_READY_S is not 90 in the template"
+}
+check "§281(8l) every real agy 1.5.27 capture in test/fixtures/agy-screens goes through the real classifier and table: ready* is ready, blank and signing-in are wait, signin* is signin, every other name is its own row; every blocking row has a fixture, the directory holds the 13 captures, and the shipped budget is 90 s (mutation: delete the trust row; change the ERE of any row)" \
+    test -z "$(_s281_c8l)"
+
+# --- (9) --start reports an agent verdict as refused ---------------------------------------------------------
+_S281_V="$(printf 'failed\tagent:antigravity\t0\tAntigravity CLI (agy 1.5.27) did not reach its prompt within 90s: its pane shows its sign-in screen. Run sandy --login antigravity.')"
+_S281_VE="$(printf 'failed\tsandy-entry w\t3\tsandy-entry w exited 3 within 5s of starting.')"
+_S281_VF="$(printf 'failed\tagent:antigravity\t0\tbad \033]52;c;ZQ==\007 \033[2J end')"
+_s281_h() {   # BODY: the host entry-window block under set -euo pipefail with an ERR trap
+    env -i PATH="$PATH" HOME="$_S281_T" EWH="$_S281_T/ewhost.sh" V="$_S281_V" VE="$_S281_VE" VF="$_S281_VF" \
+        bash -c 'set -euo pipefail; trap "echo ERR-TRAP: \$BASH_COMMAND >&2" ERR; RED=""; NC=""; . "$EWH"; '"$1" 2>&1 </dev/null || echo "HOSTFAILED"
+}
+_S281_9A="$(_s281_h 'echo "CLASS=$(_sandy_ew_classify "$V")"; _sandy_ew_report "$V"; echo ---; _sandy_ew_report "$VE"; echo ---; _sandy_ew_report "$VF"; echo DONE')"
+_s281_c9a() {
+    local a b c
+    printf '%s\n' "$_S281_9A" | grep -qx 'CLASS=fatal' || echo "the agent verdict is not fatal: $(printf '%s' "$_S281_9A" | head -c 200)"
+    printf '%s\n' "$_S281_9A" | grep -qx DONE || echo "the probe did not run to its end"
+    a="$(printf '%s\n' "$_S281_9A" | sed -n '/^CLASS=/,/^---$/p')"
+    b="$(printf '%s\n' "$_S281_9A" | awk '/^---$/ { n++; next } n == 1')"
+    c="$(printf '%s\n' "$_S281_9A" | awk '/^---$/ { n++; next } n == 2')"
+    case "$a" in *"An agent did not reach its prompt during the startup window: Antigravity CLI (agy 1.5.27) did not reach its prompt"*) ;; *) echo "the agent report text is wrong: $a" ;; esac
+    case "$b" in *"A feature entry exited during its startup window: sandy-entry w exited 3"*) ;; *) echo "an entry label no longer prints the entry text: $b" ;; esac
+    case "$c" in *"An agent did not reach its prompt"*) ;; *) echo "the forged agent verdict is not an agent report: $c" ;; esac
+    case "$c" in *$'\033'*|*$'\007'*) echo "control bytes reached the report" ;; esac
+    case "$c" in *"agent:antigravity"*) echo "the label was printed" ;; esac
+}
+check "§281(9a) _sandy_ew_classify takes failed<TAB>agent:antigravity as fatal (exit 6); _sandy_ew_report prints 'An agent did not reach its prompt during the startup window:' and the sanitized message (no ESC or BEL, label never printed), and an entry label still prints the entry text (mutation: _sandy_ew_report ignores the label)" \
+    test -z "$(_s281_c9a)"
+mkdir -p "$_S281_T/9b/bin"
+cat > "$_S281_T/9b/bin/docker" <<'S281DOCKER'
+#!/bin/sh
+case "$1" in
+    inspect) echo true ;;
+    exec) printf '%s\n' "$S281_VERDICT" ;;
+esac
+exit 0
+S281DOCKER
+chmod +x "$_S281_T/9b/bin/docker"
+_S281_9B="$(env -i PATH="$_S281_T/9b/bin:$PATH" HOME="$_S281_T" EWH="$_S281_T/ewhost.sh" S281_VERDICT="$_S281_V" SANDY_DAEMON_LOG="$_S281_T/9b/dlog" \
+    bash -c 'set -euo pipefail; RED=""; NC=""; . "$EWH"; rc=0; _sandy_ew_supervise sandy-ws-x || rc=$?; echo "SUPRC=$rc"' 2>&1 </dev/null || true)"
+check "§281(9b) the supervisor poll over a failed<TAB>agent:antigravity verdict: it returns 1, writes the .fatal marker the --start client exits 6 on, and prints the agent message (mutation: the supervisor ignores a failed agent verdict)" \
+    bash -c 'printf "%s\n" "$1" | grep -qx "SUPRC=1" && [ -e "$2/9b/dlog.fatal" ] && printf "%s" "$1" | grep -qF "An agent did not reach its prompt during the startup window: Antigravity CLI"' _ "$_S281_9B" "$_S281_T"
+
+# --- (10) a non-terminal sign-in session is refused ---------------------------------------------------------------
+mkdir -p "$_A6_DIR/s281-10/ws"
+_a6_bg s281-10 _s281_launch s281-10 SANDY_LOGIN_AGENT=antigravity "SANDY_DAEMON_LOG=$_A6_DIR/s281-10/d.log" -- --agent antigravity
+_a6_bg s281-10p _s281_pty s281-10p SANDY_LOGIN_AGENT=antigravity -- --agent antigravity
+_a6_join s281-10
+check "§281(10-1) SANDY_LOGIN_AGENT=antigravity with stdin /dev/null and a daemon log: rc 1, 'needs an interactive terminal', the .fatal marker, no docker run (rc ${_A6_RC:-none}; mutation: drop the carrier's ! -t 0 check)" \
+    bash -c '[ "$1" = 1 ] && grep -qF "An Antigravity sign-in session needs an interactive terminal" "$2/s281-10/out" && [ -e "$2/s281-10/d.log.fatal" ] && ! grep -q "^docker run" "$2/s281-10/events.log"' _ "${_A6_RC:-none}" "$_A6_DIR"
+_a6_join s281-10p
+check "§281(10-2) control: on a pty the login session runs: rc 0 and an agent run carrying -e SANDY_LOGIN_AGENT=antigravity (rc ${_A6_RC:-none})" \
+    bash -c '[ "$1" = 0 ] && [ -n "$2" ] && awk "p==\"-e\" && \$0==\"SANDY_LOGIN_AGENT=antigravity\" {ok=1} {p=\$0} END {exit ok?0:1}" "$2"' _ "${_A6_RC:-none}" "$(_a6_agent_args s281-10p)"
+
+# --- (11) the docs match -------------------------------------------------------------------------------------------
+_S281_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+_s281_c11() {
+    local spec="$_S281_ROOT/SPECIFICATION.md" sec rows ln rel kind key val n f d name want
+    [ -s "$spec" ] || { echo "no SPECIFICATION.md"; return 0; }
+    ! grep -q 'First-run caveat' "$spec" || echo "SPEC still has 'First-run caveat'"
+    ! grep -q 'not yet seeded' "$spec" || echo "SPEC still has 'not yet seeded'"
+    sec="$(awk '/^### C\.7e /{on=1;next} on&&/^### /{exit} on' "$spec")"
+    rows="$(env -i PATH="$PATH" bash -c "$(sed -n '/^_sandy_agy_seed_rows() {/,/^}$/p' "$SANDY_SCRIPT")"$'\n''_sandy_agy_seed_rows')"
+    [ -n "$sec" ] && [ -n "$rows" ] || { echo "C.7e or the real rows are empty"; return 0; }
+    n=0
+    while IFS= read -r ln; do
+        [ -n "$ln" ] || continue
+        rel="${ln%%|*}"; ln="${ln#*|}"; kind="${ln%%|*}"; ln="${ln#*|}"; key="${ln%%|*}"; val="${ln#*|}"
+        printf '%s\n' "$sec" | grep -qF "| \`$rel\` | \`$kind\` | \`$key\` | \`$val\` |" || echo "C.7e lacks the row $rel|$kind|$key|$val"
+        n=$((n + 1))
+    done <<< "$rows"
+    [ "$(printf '%s\n' "$sec" | grep -c '^| `antigravity-cli/')" = "$n" ] || echo "C.7e lists a different number of rows than the code ($n)"
+    sec="$(awk '/^\*\*Antigravity readiness /{on=1} on&&/^$/{exit} on' "$spec")"
+    [ -n "$sec" ] || echo "SPEC has no 'Antigravity readiness' paragraph"
+    for name in $(env -i PATH="$PATH" HOME="$_S281_T" EWSH="$_S281_T/ew.sh" bash -c 'set -euo pipefail; . "$EWSH"; _sandy_agy_screen_rows' | cut -d'|' -f1) exited gone; do
+        want="\`$name\`"; [ "$name" != exited ] || want='`blocking:exited`'
+        case "$sec" in *"$want"*) ;; *) echo "SPEC section 12 does not name the screen '$name'" ;; esac
+    done
+    sec="$(awk '/^### Antigravity first-run seeds/{on=1;next} on&&/^(### |---)/{exit} on' "$spec")"
+    for f in "Terms of Service" "ticked by default" "Interactions data" "https://antigravity.google/terms"; do
+        case "$sec" in *"$f"*) ;; *) echo "SPEC section 4 (seeds) lacks '$f'" ;; esac
+    done
+    grep -qF "agy's prompt" "$_S281_ROOT/docs/guide/daemon.md" || echo "docs/guide/daemon.md does not mention agy's prompt under exit 6"
+    for f in "${_S281_FILES[@]}"; do grep -qF "\`$f\`" "$spec" || echo "SPEC does not name $f"; done
+    for d in "${_S281_PDIRS[@]}"; do grep -qF "\`$d/\`" "$spec" || echo "SPEC does not name the dir $d/"; done
+}
+_S281_R="$(_s281_c11)"
+check "§281(11) docs match: SPEC holds neither 'First-run caveat' nor 'not yet seeded'; C.7e lists exactly the real seed rows; section 12 names every screen row; section 4's seeds subsection carries the Terms of Service disclosure (Terms of Service, ticked by default, Interactions data, the terms URL); daemon.md mentions agy's prompt under exit 6; SPEC section 9 names each of the 13 files and 4 dirs; ${_S281_R:-ok}" \
+    test -z "$_S281_R"
+
+# --- (13) generated files are current --------------------------------------------------------------------------------
+check "§281(13a) test/regen-config-docs.sh --check passes" bash "$_S281_ROOT/test/regen-config-docs.sh" --check
+check "§281(13b) test/regen-template.sh --check passes" bash "$_S281_ROOT/test/regen-template.sh" --check
+check "§281(13c) test/regen-doctor.sh --check passes" bash "$_S281_ROOT/test/regen-doctor.sh" --check
+
+# --- (15) a session that spans an upgrade ------------------------------------------------------------------------------
+_s281_ws15() {   # $1 = fixture: every one of the 28 new entries, each with content, plus two older ones
+    local T="$_S281_T/$1" f d e
+    mkdir -p "$T/ws" "$T/sb" "$T/home"
+    for f in "${_S281_FILES[@]}"; do mkdir -p "$T/ws/$(dirname "$f")"; printf '{}\n' > "$T/ws/$f"; done
+    for d in "${_S281_PDIRS[@]}"; do mkdir -p "$T/ws/$d/p"; printf 'x\n' > "$T/ws/$d/p/f"; done
+    for e in "${_S281_DET11[@]}"; do mkdir -p "$T/ws/$e/s"; printf 'x\n' > "$T/ws/$e/s/f"; done
+    mkdir -p "$T/ws/.claude/commands" "$T/ws/.agents/skills/s"; printf 'x\n' > "$T/ws/.claude/commands/x.md"; printf 'x\n' > "$T/ws/.agents/skills/s/f"
+}
+_s281_ws15 N15a; : > "$_S281_T/N15a/sb/.protected-existed-at-launch"
+_s281_ws15 N15b; printf '#agy-paths-recorded\n' > "$_S281_T/N15b/sb/.protected-existed-at-launch"
+_s281_run N15a end > "$_S281_T/N15a.out"
+_s281_run N15b end > "$_S281_T/N15b.out"
+_s281_c15() {
+    local w e n out
+    for n in N15a N15b; do
+        w="$_S281_T/$n/ws"; out="$_S281_T/$n.out"
+        grep -q DRIVE-OK "$out" || { echo "$n: the end probe did not run"; continue; }
+        _s281_rep "$out" > "$_S281_T/$n.rep"
+        grep -qxF "$w/.claude/commands/" "$_S281_T/$n.rep" || echo "$n: .claude/commands (created) is not reported"
+        grep -qxF "$w/.agents/skills/" "$_S281_T/$n.rep" || echo "$n: .agents/skills (created) is not reported"
+    done
+    for e in "${_S281_FILES[@]}"; do
+        ! grep -qxF "$_S281_T/N15a/ws/$e" "$_S281_T/N15a.rep" || echo "N15a (no marker): $e is reported"
+        grep -qxF "$_S281_T/N15b/ws/$e" "$_S281_T/N15b.rep" || echo "N15b (marker): $e is not reported"
+    done
+    for e in "${_S281_PDIRS[@]}" "${_S281_DET11[@]}"; do
+        ! grep -qxF "$_S281_T/N15a/ws/$e/" "$_S281_T/N15a.rep" || echo "N15a (no marker): $e/ is reported"
+        grep -qxF "$_S281_T/N15b/ws/$e/" "$_S281_T/N15b.rep" || echo "N15b (marker): $e/ is not reported"
+    done
+}
+check "§281(15) a snapshot with no #agy-paths-recorded line (a session begun by an older sandy) judges none of the 28 entries this step adds (13 files, 4 plugins dirs, 11 detection dirs), while the same workspace with the marker reports all 28 and the older .claude/commands and .agents/skills are reported in both (mutation: skip the marker gate)" \
+    test -z "$(_s281_c15)"
+
+rm -rf "$_S281_T"
+unset _S281_T _S281_TMPL _S281_FIX _S281_P _S281_CWS _S281_FILES _S281_PDIRS _S281_DET11 _S281_DET12 _S281_PP _S281_R _S281_W _S281_A _S281_O _S281_REP \
+    _S281_RUN4C _S281_APP _S281_SNAPCP _S281_PTYPY _S281_ROWS _S281_LOOP _S281_G _S281_H _S281_D3 _S281_B1 _S281_B2 _S281_BRC _S281_HS _S281_HL _S281_HM \
+    _S281_RC7J _S281_RC7L _S281_EWPATH _S281_BLOCK _S281_WIN _S281_V _S281_VE _S281_VF _S281_9A _S281_9B _S281_ROOT _S281_OUT _S281_L _S281_N _S281_LN
+unset -f _s281_launch _s281_pty _s281_sup _s281_git _s281_rep _s281_fix _s281_vs _s281_ws2 _s281_c1 _s281_c2 _s281_ws3 _s281_c3e _s281_ws4b _s281_c4b _s281_c4ci \
+    _s281_run _s281_c6 _s281_p6 _s281_unit _s281_jok _s281_bounded _s281_fifo_unit _s281_seedcase _s281_sc_ok _s281_sc_same _s281_sc_fail _s281_c7a _s281_c7a2 _s281_c7b \
+    _s281_c7c _s281_c7d _s281_c7e _s281_c7f _s281_c7g _s281_c7k _s281_c7ks _s281_c7n _s281_c7o _s281_c7p _s281_dirs _s281_realseed _s281_7j _s281_client _s281_ewrun _s281_ewfix _s281_scr \
+    _s281_state _s281_log _s281_bgew _s281_c8a _s281_c8a_all _s281_c8b _s281_c8c _s281_c8d _s281_c8d2 _s281_c8e _s281_c8f _s281_c8i _s281_c8m _s281_c8k _s281_c8l _s281_h _s281_c9a \
+    _s281_c11 _s281_ws15 _s281_c15
+unset _s281_k _s281_e _s281_f _s281_p
 _a6_done
 echo ""
 

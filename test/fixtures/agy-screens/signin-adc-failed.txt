@@ -1,0 +1,18 @@
+
+     ▄▀▀▄
+    ▀▀▀▀▀▀
+   ▀▀▀▀▀▀▀▀
+  ▄▀▀    ▀▀▄
+ ▄▀▀      ▀▀▄
+
+ Welcome to the Antigravity CLI. You are currently not signed in.
+
+ No authentication methods available.
+
+ ADC authentication failed. Please verify your Application Default Credentials:
+
+   1. Run: gcloud auth application-default login
+   2. Or check GOOGLE_APPLICATION_CREDENTIALS env var.
+   3. Or unset AGY_ADC_AUTH env var to use other sign in methods.
+
+ Press ctrl+c or ctrl+d twice to exit.

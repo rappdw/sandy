@@ -1,0 +1,13 @@
+⚠ Settings Error
+
+  /home/sandy/.gemini/antigravity-cli/se
+  └ invalid settings: colorScheme: invalid value 5
+
+Nothing has been written to your file yet.
+
+> Exit and fix manually
+  Continue with defaults this session
+  Overwrite the file with defaults
+
+  enter Confirm · esc Exit
+                                                            Gemini 3.1 Pro · low

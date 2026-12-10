@@ -98,7 +98,7 @@ the container was ready, and the error names the cause: most often an approval
 to answer, a missing or expired credential the agent would prompt for (a Codex or Grok workspace, or a combo including one, with no credential that reaches the container is refused with an error naming the agent and its login command, such as `sandy --login codex`, and no container is left running; `--provision` goes through `--start` and fails too, with exit `1`), or a
 sandbox below the compatibility floor, but also a config, feature,
 named-session or network-isolation error, or (2.9.0; `7` before) a feature
-entry that started and then exited inside its startup window, `7` = the
+entry that started and then exited inside its startup window, or (2.13.0) an Antigravity pane that did not reach agy's prompt: it showed a sign-in, Settings Error, first-run or unrecognised screen, or agy exited (the message names the screen and the fix, usually `sandy --login antigravity` and then `--start` again; a pane that merely does not answer a read leaves the session running and the client ends with `8`), `7` = the
 container is crash-looping
 (including a feature entry that cannot start at all), `8` = timed out (600s, wall clock) waiting
 for the session, `9` = a named Claude session (`.sandy/sessions/`) did not come
