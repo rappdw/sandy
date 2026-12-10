@@ -48,6 +48,7 @@
 #                           │   (pinned SANDY_CODEX_AUTH=api_key, #429)
 #   + ~/.codex/auth.json    │ + §9: OAuth seeding (pinned SANDY_CODEX_AUTH=oauth)
 #   GEMINI_API_KEY          │ §5-6: gemini build/headless/container
+#                           │ + §27: antigravity acceptance (test/acceptance-antigravity.sh)
 #   + ~/.gemini/tokens.json │ + §10: OAuth detection
 #   ANTHROPIC_API_KEY       │ §7: claude headless regression
 #   XAI_API_KEY             │ §12b: grok build/headless (§12c builds w/o creds)
@@ -2556,6 +2557,38 @@ else
 fi
 
 fi  # section 26
+
+# ============================================================
+section "27. Antigravity acceptance (#611) — test/acceptance-antigravity.sh"
+# ============================================================
+if [ "$_SECTION_ON" = true ]; then
+# run-tests.sh §283 proves the harness refuses inside a sandy sandbox and
+# fails on a failed or empty run; this proves against the agy the image really
+# ships that it builds, answers headless, reaches its prompt on a first
+# --start with no first-run screen, keeps its state across launches, and what
+# strict egress reaches. API-key phases only: the Google sign-in and ADC phases
+# need a person at a terminal, so the runner never sets ACC_AGY_LOGIN or
+# ACC_AGY_ADC.
+_acc_agy="$_INT_SELF_DIR/acceptance-antigravity.sh"
+if [ "$HAS_GEMINI_API_KEY" != true ]; then
+    skip "antigravity acceptance (no GEMINI_API_KEY)"
+elif [ -f "$_acc_agy" ]; then
+    _acc_out="$(mktemp "$SANDY_INTEG_LOG_DIR/acceptance.XXXXXX")"
+    set +e
+    SANDY="$SANDY_SCRIPT" bash "$_acc_agy" 2>&1 | tee "$_acc_out"
+    _acc_rc=${PIPESTATUS[0]}
+    set -e
+    _acc_res="$(grep -oE 'RESULT: [0-9]+ passed, [0-9]+ failed' "$_acc_out" | tail -1 || true)"
+    if python3 "$_INT_SELF_DIR/result_checks.py" acceptance "$_acc_rc" < "$_acc_out"; then
+        pass "antigravity acceptance (${_acc_res:-all assertions passed})"
+    else
+        fail "antigravity acceptance (${_acc_res:-NO RESULT LINE — the harness died before printing one; exited $_acc_rc}) — see harness output above"
+    fi
+else
+    skip "antigravity acceptance (acceptance-antigravity.sh not found)"
+fi
+
+fi  # section 27
 
 # ============================================================
 # Summary

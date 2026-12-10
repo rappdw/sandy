@@ -67,7 +67,7 @@ Several good tools now attack the same problem from different angles. Here is an
 **Choose sandy when:**
 - **You want it on the Docker you already have**, with no VM layer, no daemon of its own and no account, on a laptop or a remote Linux box.
 - **You open repositories you didn't write.** Sandy is built for the agent that is wrong rather than evil, and follows an instruction planted in the repo. A committed config can tighten the sandbox but never loosen it without asking you, and the files that run on your next git or IDE action are read-only.
-- **You run several agents.** Claude, Codex, Gemini, OpenCode and Grok run side by side in one workspace, each with its own logins.
+- **You run several agents.** Claude, Codex, Gemini, OpenCode, Grok and Antigravity run side by side in one workspace, each with its own logins.
 - **You want each project's agent setup kept separate**: a per-project `~/.claude`, the venv model below. That's useful even if you trust the agent completely.
 - **You want to audit the whole thing**: one script, a specification, and a record in every session of what it is running under.
 
@@ -89,16 +89,19 @@ Sandy fixes this with **per-project sandboxes** — the same idea as Python virt
 │   │   └── settings.json    # settings don't leak across projects
 │   ├── gemini/              # mounted at ~/.gemini (only if SANDY_AGENT uses gemini)
 │   ├── codex/               # mounted at ~/.codex  (only if SANDY_AGENT uses codex)
-│   └── opencode/            # mounted at ~/.config/opencode + ~/.local/share/opencode
-│       │                    # (only if SANDY_AGENT uses opencode)
-│       ├── config/
-│       └── share/
+│   ├── opencode/            # mounted at ~/.config/opencode + ~/.local/share/opencode
+│   │   │                    # (only if SANDY_AGENT uses opencode)
+│   │   ├── config/
+│   │   └── share/
+│   └── antigravity/         # only if SANDY_AGENT uses antigravity
+│       ├── gemini/          # mounted at ~/.gemini (agy's own, never gemini/ above)
+│       └── config/          # mounted at ~/.config/antigravity
 └── ml-pipeline-e5f6g7h8/    # project B is completely independent
     └── claude/
         └── ...
 ```
 
-Each project sandbox also gets **isolated package storage** — pip, npm, go, cargo, and uv installs persist across sessions but never leak between projects. Credentials sandy reads from the host for Claude, Gemini and OpenCode are read fresh each launch and mounted for that launch only, never written to the sandbox. A Claude or Gemini login done inside the container is kept in that project's sandbox only when no host credential was mounted; otherwise it is discarded at exit, so log in on the host. Codex OAuth, a `grok login` and a saved Mirror (2.9.0) key always persist in the sandbox across launches (see **Credentials** below).
+Each project sandbox also gets **isolated package storage** — pip, npm, go, cargo, and uv installs persist across sessions but never leak between projects. Credentials sandy reads from the host for Claude, Gemini and OpenCode are read fresh each launch and mounted for that launch only, never written to the sandbox. A Claude or Gemini login done inside the container is kept in that project's sandbox only when no host credential was mounted; otherwise it is discarded at exit, so log in on the host. Codex OAuth, an Antigravity sign-in (`sandy --login antigravity`, 2.13.0), a `grok login` and a saved Mirror (2.9.0) key always persist in the sandbox across launches (see **Credentials** below).
 
 This means you can run multiple sandy sessions across different projects simultaneously, each with its own plugins, memory, context, and installed tools — just like activating different Python venvs.
 
@@ -203,11 +206,12 @@ The keys most people use:
 | Agent | `SANDY_AGENT=` | Signs in with |
 |---|---|---|
 | Claude Code | `claude` (default) | Your Claude login from the host (Pro, Max, Team, Enterprise), a long-lived token, an API key, or an Anthropic Console profile |
-| Gemini CLI (**deprecated** in 2.10.0, removal in 3.0.0; Antigravity CLI, planned for sandy 3.0.0, replaces it, see [Deprecated](#deprecated)) | `gemini` | `GEMINI_API_KEY`, or gcloud / Vertex AI credentials. A Google-account login works only for Gemini Code Assist Standard/Enterprise: since 2026-06-18 Google no longer serves Gemini CLI to free or Google AI Pro/Ultra accounts, and sandy warns when it would use one |
+| Gemini CLI (**deprecated** in 2.10.0, removal in 3.0.0; Antigravity CLI (`antigravity`, available since 2.13.0) replaces it, see [Deprecated](#deprecated)) | `gemini` | `GEMINI_API_KEY`, or gcloud / Vertex AI credentials. A Google-account login works only for Gemini Code Assist Standard/Enterprise: since 2026-06-18 Google no longer serves Gemini CLI to free or Google AI Pro/Ultra accounts, and sandy warns when it would use one |
 | OpenAI Codex CLI | `codex` | `OPENAI_API_KEY`, or a ChatGPT login kept per project (`sandy --login codex`, 2.8.0) |
 | OpenCode | `opencode` | Any provider's API key, or a local model on your network (`SANDY_LOCAL_LLM_HOST`) |
 | Grok Build | `grok` | `XAI_API_KEY`, or `grok login` |
 | Mirror (Reflection AI, 2.9.0, experimental, runs alone) | `mirror` | `REFLECTION_API_KEY`, or the key you paste at Mirror's prompt |
+| Antigravity CLI (Google, 2.13.0, experimental; never with Gemini CLI) | `antigravity` | A Google sign-in kept per project (`sandy --login antigravity`), `GEMINI_API_KEY`, or gcloud ADC |
 
 Each agent gets its own home directory and credentials inside the project's sandbox. [Agents and credentials](docs/guide/agents.md) covers each one in detail, multi-agent sessions, claude.ai connectors, and Console profiles.
 
@@ -257,7 +261,7 @@ An entry may also be **withdrawn** in any release — it is struck through and m
 | ~~`SANDY_CROSS_SESSION_INBOUND`: the relay-conditional unset default (`cross_session_inbound_source: "relay-legacy"`)~~ **— REMOVED in 2.6.0** | 2.5.0 (exception) | declare `"receives": ["cross_session"]` in the feature's manifest (2.4.0, #380), or set the key explicitly. The key itself is **not** deprecated — only this way of defaulting it was, and it is now removed. An entry alone now resolves `refuse` |
 | ~~`SANDY_HANDOFF_RELAY` as the internal channel a manifest `entry` travels through~~ **— REMOVED in 2.6.0** | 2.5.0 (exception) | the per-feature entry plumbing (`SANDY_FEATURE_ENTRIES`), which every adopted entry now travels through identically — there is no longer a single designated entry for this variable to carry. Already a hard error as a configuration key since 2.2.0; this row was about the internal variable, which is now gone too |
 | ~~`/usr/local/bin/sandy-handoff-sessions`~~ **— REMOVED in 2.6.0** | 2.5.0 (exception) | a consumer's own copy, built on the published pane-identity contract (`SPECIFICATION.md`, #378) |
-| the `gemini` agent (Gemini CLI): `SANDY_AGENT=gemini`, `--agent gemini`, `gemini` inside a combo, and `gemini` as a member of the `all` alias. Warns at every launch that includes it | 2.10.0 (removal: 3.0.0) | Antigravity CLI (`agy`), which replaces Gemini CLI; its support is planned for sandy 3.0.0. `GEMINI_API_KEY` is **not** deprecated (Antigravity uses it), and the `.gemini/` workspace protections stay. Since 2026-06-18 Google no longer serves Gemini CLI to personal Google accounts (free, Google AI Pro/Ultra), so a launch that would use the host's Google-account login also warns; an API key, Vertex AI and Gemini Code Assist Standard/Enterprise still work |
+| the `gemini` agent (Gemini CLI): `SANDY_AGENT=gemini`, `--agent gemini`, `gemini` inside a combo, and `gemini` as a member of the `all` alias. Warns at every launch that includes it | 2.10.0 (removal: 3.0.0) | Antigravity CLI (`agy`, `SANDY_AGENT=antigravity`), available since sandy 2.13.0 (experimental), which replaces Gemini CLI. `GEMINI_API_KEY` is **not** deprecated (Antigravity uses it), and the `.gemini/` workspace protections stay. Since 2026-06-18 Google no longer serves Gemini CLI to personal Google accounts (free, Google AI Pro/Ultra), so a launch that would use the host's Google-account login also warns; an API key, Vertex AI and Gemini Code Assist Standard/Enterprise still work |
 | `GEMINI_MODEL` | 2.10.0 (removal: 3.0.0) | goes with the `gemini` agent above |
 | `SANDY_AGENT=all` and `--agent all`: the `all` agent alias, from any source (environment, host or workspace config, the flag). Warns at every launch that uses it | 2.13.0 (removal: 3.0.0) | name the agents: an explicit list such as `SANDY_AGENT=claude,codex`, or `SANDY_AGENT=claude,gemini,codex,opencode` for the four panes `all` opens today. Agents added after 2.12 (Antigravity first) never join `all`, so its meaning would otherwise change with every lineup change. In 3.0.0 `all` becomes a hard error naming this replacement, in the same release that removes the `gemini` agent it includes |
 | `SANDY_GEMINI_AUTH` | 2.10.0 (removal: 3.0.0) | goes with the `gemini` agent above |

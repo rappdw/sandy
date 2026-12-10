@@ -27,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       skip:
-        description: 'SANDY_INTEG_SKIP (comma-separated section ids). Empty runs the full suite; use 19,20,21 for a shorter run.'
+        description: 'SANDY_INTEG_SKIP (comma-separated section ids). Empty runs the full suite; use 19,20,21,27 for a shorter run.'
         required: false
         default: ''
       only:
@@ -187,7 +187,7 @@ jobs:
           XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
           # Weekdays use the smoke profile. Sunday and blank manual input
           # include all acceptance harnesses; an empty input must stay empty.
-          SANDY_INTEG_SKIP: ${{ github.event_name == 'schedule' && github.event.schedule != '0 7 * * 0' && '19,20,21' || github.event.inputs.skip || '' }}
+          SANDY_INTEG_SKIP: ${{ github.event_name == 'schedule' && github.event.schedule != '0 7 * * 0' && '19,20,21,27' || github.event.inputs.skip || '' }}
           SANDY_INTEG_ONLY: ${{ github.event.inputs.only || '' }}
           SANDY_INTEG_NO_MODEL_PIN: ${{ github.event.inputs.no_model_pin || '' }}
           # CI runners are slower than the maintainer host; the default 300s
