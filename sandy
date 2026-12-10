@@ -15345,6 +15345,23 @@ chown "$RUN_UID:$RUN_GID" /home/sandy/.local /home/sandy/.local/bin \
     /home/sandy/.local/share 2>/dev/null || true
 [ -L /home/sandy/.local/share/claude ] && chown "$RUN_UID:$RUN_GID" /home/sandy/.local/share/claude 2>/dev/null || true
 
+# BEGIN config-dir-owner (#611)
+# Docker creates the missing parents of a bind mount target as root, so an agent
+# mount under ~/.config (opencode, antigravity, the ADC file under gcloud, the
+# anthropic profile) leaves ~/.config, and ~/.config/gcloud, root-owned and
+# unwritable for tools that keep their own dir there. Hand those two to the agent
+# user. Non-recursive on purpose: the children are bind mounts from the host
+# sandbox, and -R would write through to host files. A symlink is left alone.
+# Absence is left alone too: tools create the directory themselves.
+if [ -d /home/sandy/.config ] && [ ! -L /home/sandy/.config ]; then
+    chown -h "$RUN_UID:$RUN_GID" /home/sandy/.config 2>/dev/null || true
+    # gcloud is only looked at below a real ~/.config, never through a link
+    if [ -d /home/sandy/.config/gcloud ] && [ ! -L /home/sandy/.config/gcloud ]; then
+        chown -h "$RUN_UID:$RUN_GID" /home/sandy/.config/gcloud 2>/dev/null || true
+    fi
+fi
+# END config-dir-owner
+
 # Create pip/pip3 wrappers that auto-add --user for install commands when NOT
 # inside a virtualenv. Created here (root section) because the user section is
 # inside bash -c '...' where heredoc quoting breaks.
