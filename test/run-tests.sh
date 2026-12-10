@@ -42691,6 +42691,72 @@ unset -f _s283_0 _s283_1 _s283_2 _s283_3 _s283_4 _s283_5 _s283_6 _s283_6all _s28
 _a6_done
 echo ""
 
+section "§284: the generated entrypoint hands ~/.config and ~/.config/gcloud (the parents Docker creates as root for mounts under them) to the agent user, non-recursively, never through a symlink, never creating them, before the privilege drop (#611)"
+# ============================================================
+_S284_T="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$_S284_T/h"
+awk '/^generate_entrypoint[(][)] [{]$/,/^}$/' "$SANDY_SCRIPT" > "$_S284_T/gen.sh"
+env -i PATH="$PATH" bash -c 'eval "$(cat "$1")"; SANDY_HOME="$2"; generate_entrypoint' _ "$_S284_T/gen.sh" "$_S284_T/h" >/dev/null 2>&1 </dev/null || true
+_S284_EP="$_S284_T/h/entrypoint.sh.new"
+awk '/^# BEGIN config-dir-owner/ {f=1} f {print} /^# END config-dir-owner/ {f=0}' "$_S284_EP" > "$_S284_T/block.sh"
+check "§284(0) the real generator wrote an entrypoint with the config-dir-owner block (a probe that never ran proves nothing)" \
+    bash -c 'test -s "$1" && grep -q "^exec gosu" "$1" && test "$(wc -l < "$2" | tr -d " ")" -ge 4' _ "$_S284_EP" "$_S284_T/block.sh"
+
+# Run the block against a scratch root with a recording chown; $1 = case name.
+_s284_run() {
+    local r="$_S284_T/r.$1"
+    rm -rf "$r"; mkdir -p "$r"
+    case "$1" in
+        config)  mkdir -p "$r/.config" ;;
+        gcloud)  mkdir -p "$r/.config/gcloud" ;;
+        absent)  : ;;
+        link)    mkdir -p "$r/target/gcloud"; ln -s "$r/target" "$r/.config" ;;
+        gclink)  mkdir -p "$r/.config" "$r/target"; ln -s "$r/target" "$r/.config/gcloud" ;;
+    esac
+    sed "s#/home/sandy#$r#g" "$_S284_T/block.sh" > "$_S284_T/block.$1.sh"
+    env -i PATH="$PATH" bash -c '
+        set -euo pipefail
+        RUN_UID=501; RUN_GID=20
+        CALLS="$1.calls"
+        chown() { printf "chown %s\n" "$*" >> "$CALLS"; }
+        source "$2"
+        echo ran > "$1.done"
+    ' _ "$r" "$_S284_T/block.$1.sh" >/dev/null 2>&1 </dev/null || true
+    [ -f "$r.done" ] || echo "NOT-RUN"
+    cat "$r.calls" 2>/dev/null || true
+}
+_s284_expect() {   # $1 = case, then the expected calls (root-relative), one per arg
+    local c="$1" got want="" r="$_S284_T/r.$1" a; shift
+    got="$(_s284_run "$c")"
+    for a in "$@"; do want="${want}chown -h 501:20 $r/$a
+"; done
+    [ "$got" = "${want%
+}" ] || { printf 'case %s: got [%s] want [%s]\n' "$c" "$got" "${want%
+}"; return 1; }
+}
+check "§284(1) with ~/.config present: exactly one chown, no-follow, non-recursive, on ~/.config" \
+    _s284_expect config .config
+check "§284(2) with ~/.config/gcloud too: ~/.config and ~/.config/gcloud, in that order, nothing else" \
+    _s284_expect gcloud .config .config/gcloud
+_s284_absent() { _s284_expect absent && [ ! -e "$_S284_T/r.absent/.config" ]; }
+check "§284(3) with ~/.config absent: no chown and nothing created" \
+    _s284_absent
+check "§284(4) with ~/.config a symlink: it is not chowned and not followed (the linked gcloud is untouched)" \
+    _s284_expect link
+check "§284(5) with ~/.config/gcloud a symlink: only ~/.config is chowned" \
+    _s284_expect gclink .config
+check "§284(6) the block sits in the root section: after the home chown, before the exec gosu privilege drop" \
+    bash -c 'awk -v f="$1" "
+        /^chown \"\\\$RUN_UID:\\\$RUN_GID\" \\/home\\/sandy\$/ {h=NR}
+        /^# BEGIN config-dir-owner/ {b=NR}
+        /^exec gosu / {g=NR}
+        END {exit !(h && b && g && h < b && b < g)}" "$2"' _ "$_S284_T" "$_S284_EP"
+
+rm -rf "$_S284_T"
+unset _S284_T _S284_EP
+unset -f _s284_run _s284_expect _s284_absent
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary

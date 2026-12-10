@@ -858,6 +858,7 @@ Optional: `--gpus <SANDY_GPU>` if GPU passthrough is enabled.
 4. Copy host SSH config from `/tmp/host-ssh` to `~/.ssh/` (dereferences symlinks, sets correct permissions)
 5. Fix ownership of sandbox-backed persistent mount directories (pip, uv, npm, go, cargo). `~/.gstack/` is intentionally **not** chowned here — it's a workspace bind, so chown'ing inside the container would write through to the host workspace's ownership.
 6. Symlink Claude Code binary and data dir into home
+6a. Hand `~/.config` and `~/.config/gcloud` to the agent user when they exist as real directories (2.13.0, #611). Docker creates the missing parents of a bind mount target as root, so any agent mount under `~/.config` (opencode, antigravity, the gcloud ADC file, the Anthropic profile) would otherwise leave them root-owned and unwritable for tools that keep their own directory there. The chown is non-recursive (the children are bind mounts from the host sandbox), never follows a symlink, and leaves an absent directory absent. Guarded by run-tests §284.
 7. Create pip/pip3 wrapper scripts (auto-add `--user` when outside virtualenvs)
 8. Drop privileges: `exec gosu $RUN_UID:$RUN_GID /usr/local/bin/user-setup.sh "$@"`
 
