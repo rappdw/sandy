@@ -25,6 +25,9 @@ true when the step is done. How to build it is the planner's job, written to
 | 10 | Antigravity: first-run screens seeded, workspace config protected | #611 | 09 | done |
 | 11 | Antigravity: combos, pane identity and egress hosts | #611 | 10 | done |
 | 12 | Antigravity: the agent guide, and a host acceptance harness | #611 | 11 | done |
+| — | **Stop:** the operator released 2.13.0 and bumped `build` to `2.13.1-dev`. Steps 13 and 14 ship as **2.13.1** | | | |
+| 13 | `--gc` and the launch sweep reap stranded proxies whatever their image's tag | #679 | — | todo |
+| 14 | macOS: a session that leaves `.git/config` alone unlocks it at the end | #670 | operator's Mac probe | todo |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
 existing numbers never move. Only the operator adds a row.
@@ -44,6 +47,8 @@ issues listed here; every other step says `Part of #N`.
 | 05 | | #635 (stays open until the 3.0.0 removal), #610 |
 | 06 to 11 | | #611, #610 |
 | 12 | #611 | #610 (stays open: Copilot #612, Freehand #643, Gemini removal #613) |
+| 13 | #679 | |
+| 14 | #670 | |
 
 ## Decisions
 
@@ -573,3 +578,68 @@ warnings in `sandy` (find every instance with
   against the code), and `docs/guide/configuration.md` has every new key.
 - Unverified here: everything the harness checks. This step's report gives the
   operator the exact command to run it.
+
+## Step 13: `--gc` and the launch sweep reap stranded proxies whatever their image's tag (#679)
+
+**Goal.** A proxy sidecar whose agent is gone is removed by `--gc`, and by the
+sweep every launch runs, even when the proxy runs an image a later rebuild
+untagged. Today both sweeps decide what a container is by its image name
+(`_sandy_dead_owner_containers_list`, `_sandy_reap_stranded_proxies`). A
+container whose image `docker ps` reports as a bare id matches no name and is
+skipped silently, so after a proxy rebuild and a Docker restart (`--restart
+on-failure:5`) proxies pile up: the operator found 13 on 2026-12-11.
+
+**Research.**
+- What identifies a proxy without its tag: the entrypoint
+  (`/usr/local/bin/sandy-proxy`, `generate_dockerfile_proxy`), the image labels
+  (`sandy.proxy_src`, `sandy.proxy_epoch`; which sandy versions stamped them),
+  and a new run-time label on the proxy's `docker run`. Pick what also covers
+  proxies started by earlier sandy versions.
+- What identifies an agent container without its tag (the inherited
+  `sandy.managed` image label, the `sandy-` name, the `sandy.daemon` label), so a
+  daemon agent on a rebuilt image is classified too.
+- How to get the fields in one `docker ps -a` (`{{.Command}}`, `{{.Labels}}`)
+  rather than a `docker inspect` per container.
+
+**Acceptance.**
+- **Untagged proxy, no agent container, lock not held:** reaped by the launch
+  sweep (with its existing warning) and listed and reaped by `--gc`.
+- **Untagged proxy whose agent container exists, or whose workspace lock is
+  held (#498):** kept by both.
+- **An agent container named `sandy-proxy-<hash>`** (a workspace named `proxy`,
+  #36 "B2") is never treated as a proxy, tagged or not.
+- **Untagged daemon agent** is classified by `--gc` like a tagged one (kept when
+  its tmux session is alive, reaped when not), and `--print-state`'s orphan count
+  agrees with `--gc`.
+- **A container neither rule identifies** is still skipped, never reaped.
+- **Tests:** a host section stubs `docker ps -a` (and any inspect) with
+  bare-id rows for each case above and asserts on what each sweep removes.
+  Restoring the name-only gate in a scratch copy makes it fail.
+- **Docs:** SPECIFICATION's `--gc` and stranded-proxy text say how a proxy and
+  an agent are recognised; DESIGN-NOTES records the incident.
+
+## Step 14: macOS: a session that leaves `.git/config` alone unlocks it at the end (#670)
+
+**Goal.** On macOS, sandy locks `.git/config` (`chflags uchg`) for a session and
+clears the lock at the end only if the file's ctime is unchanged. Something
+changes that ctime during every session, so the lock stays on and host writes to
+`.git/config` fail until `sandy --unlock`.
+
+**Precondition (host action).** The operator runs the probe in #670 on the Mac
+(ctime, flags and xattrs before and after a short launch, and the ctime in the
+sandbox's uchg record). The planner starts from that output. Without it, this
+step stops and asks.
+
+**Acceptance.**
+- A session that does not write `.git/config` leaves it unlocked, with no
+  "flags changed" warning.
+- The guard still keeps the lock (and warns) when the file was really replaced
+  or its flags were changed by someone else: same inode and exactly the flags
+  sandy set, or whatever the probe shows to be the right test.
+- `_sandy_uchg_supported` stays the one off switch; nothing is cleared through
+  a link (§248).
+- **Tests:** host tests for the new rule, including a mutant that restores the
+  ctime-only comparison. macOS behaviour is unverified on Linux; the step's
+  report gives the operator the Mac command to confirm it.
+- **Docs:** SPECIFICATION §248 text and the session-end message describe the
+  new rule.
