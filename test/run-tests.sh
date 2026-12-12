@@ -42757,6 +42757,244 @@ unset _S284_T _S284_EP
 unset -f _s284_run _s284_expect _s284_absent
 echo ""
 
+# ============================================================
+section "§285: --gc and the launch sweep recognise a proxy or an agent by what it runs, not its image's tag: an untagged proxy with no agent and no held lock is reaped by both, one with its agent or a held lock is kept, an agent named sandy-proxy-<hash> is never a proxy, an untagged daemon agent is judged like a tagged one and --print-state's count agrees, an unidentified container is skipped and named; agent and proxy runs carry sandy.role (#679)"
+# ============================================================
+_fx_a6
+# A fake docker renders `docker ps` the way the CLI does (checked in the CLI
+# and daemon source, not by running Docker): an image a rebuild untagged prints
+# as sha256:<64 hex> (12 hex without --no-trunc), and {{.Command}} is quoted
+# and, without --no-trunc, cut to 19 characters plus an ellipsis.
+_S285_D="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$_S285_D/bin" "$_S285_D/lbin" "$_S285_D/home/.sandy/sandboxes"
+_S285_ROWS="$_S285_D/rows"
+_S285_GONE="$_S285_D/gone"; : > "$_S285_GONE"
+_S285_LOG="$_S285_D/docker.log"; : > "$_S285_LOG"
+_S285_PC="/usr/local/bin/sandy-proxy"
+_S285_EP="/usr/local/bin/entrypoint.sh"
+# name|state|daemon|image (- = untagged)|role|managed|command|alive-for-has-session
+{
+    printf '%s\n' \
+        "sandy-proxy-gone-1111aaaa|running||-||true|$_S285_PC|0" \
+        "sandy-proxy-paired-2222bbbb|running||-|proxy|true|$_S285_PC|0" \
+        "sandy-paired-2222bbbb|running|true|-|agent|true|$_S285_EP|1" \
+        "sandy-proxy-locked-3333cccc|running||-||true|$_S285_PC|0" \
+        "sandy-proxy-unwritten-4444dddd|exited||-||true|$_S285_PC|0" \
+        "sandy-proxy-newrole-5555eeee|running||-|proxy|true|/opt/sandy/proxy-v2|0" \
+        "sandy-proxy-6666ffff|running||-|agent|true|$_S285_EP|0" \
+        "sandy-proxy-7777aaaa|running||-||true|$_S285_EP|0" \
+        "sandy-proxy-8888bbbb|running||sandy-claude-code||true|$_S285_EP|0" \
+        "sandy-zombie-9999cccc|running|true|-|agent|true|$_S285_EP|0" \
+        "sandy-exited-aaaa1111|exited|true|-||true|$_S285_EP|0" \
+        "sandy-tagzombie-bbbb2222|running|true|sandy-claude-code||true|$_S285_EP|0" \
+        "sandy-mystery-cccc3333|running||-|||/bin/sh|0" \
+        "sandy-proxy-mystery-dddd4444|running||-|||/bin/sh|0" \
+        "sandy-odd-eeee5555|running||-||true|$_S285_PC|0" \
+        "sandy-proxy-trailing-ffff6666|running||-|||$_S285_PC -x|0"
+} > "$_S285_ROWS"
+cat > "$_S285_D/ps.py" <<'PY'
+import hashlib, os, re, sys
+a = sys.argv[1:]
+rows = [l.rstrip("\n").split("|") for l in open(os.environ["S285_ROWS"])]
+gone = set(open(os.environ["S285_GONE"]).read().split())
+rows = [r for r in rows if r[0] not in gone]
+if "-a" not in a:
+    sys.exit(0)
+trunc = "--no-trunc" not in a
+filt = [a[i + 1] for i, x in enumerate(a) if x == "--filter" and i + 1 < len(a)]
+fmt = a[a.index("--format") + 1] if "--format" in a else None
+q = "-q" in a
+def keep(r):
+    for f in filt:
+        if not f.startswith("name=^/"):
+            return False
+        p = f[len("name=^/"):]
+        if p.endswith("$"):
+            if r[0] != p[:-1]:
+                return False
+        elif not r[0].startswith(p):
+            return False
+    return True
+def cid(r):
+    return hashlib.sha256(("c" + r[0]).encode()).hexdigest()
+def img(r):
+    if r[3] != "-":
+        return r[3]
+    h = hashlib.sha256(("i" + r[0]).encode()).hexdigest()
+    return h[:12] if trunc else "sha256:" + h
+def cmd(r):
+    c = r[6]
+    if trunc and len(c) > 20:
+        c = c[:19] + "…"
+    return '"' + c + '"'
+labels = {"sandy.daemon": 2, "sandy.role": 4, "sandy.managed": 5}
+def render(r):
+    if q:
+        return cid(r)[:12] if trunc else cid(r)
+    if fmt is None:
+        return r[0]
+    def sub(m):
+        if m.group(1) is not None:
+            i = labels.get(m.group(1))
+            return r[i] if i is not None else ""
+        k = m.group(2)
+        if k == "ID": return cid(r)[:12] if trunc else cid(r)
+        if k == "Names": return r[0]
+        if k == "State": return r[1]
+        if k == "Image": return img(r)
+        if k == "Command": return cmd(r)
+        return ""
+    return re.sub(r'\{\{\.Label "([^"]*)"\}\}|\{\{\.(\w+)\}\}|\{\{.*?\}\}', sub, fmt)
+for r in rows:
+    if keep(r):
+        print(render(r))
+PY
+cat > "$_S285_D/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf 'docker %s\n' "$*" >> "$S285_LOG"
+case "${1:-}" in
+    ps) exec python3 -I "$S285_PS" "$@" ;;
+    exec)   # exec -u UID ID timeout ...: alive only for a row marked alive
+        awk -F'|' -v p="$4" 'BEGIN{ok=1} $8=="1" {print $1}' "$S285_ROWS" | while IFS= read -r n; do
+            id="$(printf 'c%s' "$n" | { shasum -a 256 2>/dev/null || sha256sum; })"; id="${id%% *}"
+            case "$id" in "$4"*) exit 3 ;; esac
+        done
+        [ $? -eq 3 ] && exit 0
+        exit 1 ;;
+    rm) [ "${2:-}" = -f ] && printf '%s\n' "${3:-}" >> "$S285_GONE"; exit 0 ;;
+esac
+exit 0
+STUB
+cat > "$_S285_D/lbin/docker" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = ps ] && [ "${2:-}" = -a ]; then
+    printf 'docker %s\n' "$*" >> "$S285_LOG"
+    exec python3 -I "$S285_PS" "$@"
+fi
+exec "$S285_A6_DOCKER" "$@"
+STUB
+chmod +x "$_S285_D/bin/docker" "$_S285_D/lbin/docker"
+_sleep_stub "$_S285_D/bin" "$_S285_D/sleep.log"
+_s285_locks() {   # $1 = a sandboxes dir: the locks the fixture rows need
+    mkdir -p "$1/.locked-3333cccc.lock" "$1/.unwritten-4444dddd.lock" \
+        "$1/.proxy-6666ffff.lock" "$1/.proxy-7777aaaa.lock" "$1/.proxy-8888bbbb.lock"
+    printf '%s\n' "$$" > "$1/.locked-3333cccc.lock/pid"
+    printf '%s\n' "$$" > "$1/.proxy-6666ffff.lock/pid"
+    printf '%s\n' "$$" > "$1/.proxy-7777aaaa.lock/pid"
+    printf '%s\n' "$$" > "$1/.proxy-8888bbbb.lock/pid"
+}
+_s285_locks "$_S285_D/home/.sandy/sandboxes"
+_S285_ENV=(S285_ROWS="$_S285_ROWS" S285_GONE="$_S285_GONE" S285_LOG="$_S285_LOG" S285_PS="$_S285_D/ps.py")
+# $1 = out file; rest = sandy args (a clean env: nothing of the live session leaks in)
+_s285_sandy() {
+    local o="$1"; shift
+    env -i PATH="$_S285_D/bin:$PATH" HOME="$_S285_D/home" SANDY_HOME="$_S285_D/home/.sandy" TERM=dumb \
+        "${_S285_ENV[@]}" bash "$SANDY_SCRIPT" "$@" </dev/null >"$o.out" 2>"$o.err" || return $?
+}
+
+# (3) --gc plan and --print-state over the same fake state
+_s285_sandy "$_S285_D/plan" --gc --dry-run && _S285_RC=0 || _S285_RC=$?
+_S285_PLAN="$(grep '^  - ' "$_S285_D/plan.out" | sed 's/^  - //' | sort | tr '\n' ' ')"
+_S285_WANT="sandy-exited-aaaa1111 sandy-proxy-gone-1111aaaa sandy-proxy-newrole-5555eeee sandy-tagzombie-bbbb2222 sandy-zombie-9999cccc "
+check "§285(3) --gc --dry-run lists exactly the five reapable rows (untagged proxies r1 and r6, untagged zombie and exited daemons, the tagged zombie twin) and exits 0 (rc $_S285_RC; plan: $_S285_PLAN)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' _ "$_S285_RC" "$_S285_PLAN" "$_S285_WANT"
+check "§285(3b) the plan does not list the kept rows: proxies of a live agent, a held or unwritten lock, or an agent named sandy-proxy-<hash> (tagged or not)" \
+    bash -c 'for n in proxy-paired-2222bbbb paired-2222bbbb proxy-locked-3333cccc proxy-unwritten-4444dddd proxy-6666ffff proxy-7777aaaa proxy-8888bbbb; do grep -qx "  - sandy-$n" "$1" && exit 1; done; exit 0' _ "$_S285_D/plan.out"
+check "§285(3c) the fake answered: the lister asked for sandy-* with --no-trunc and the probe ran for the untagged daemons" \
+    bash -c 'grep -q "^docker ps -a --no-trunc --filter name=^/sandy- " "$1" && grep -q "^docker exec " "$1"' _ "$_S285_LOG"
+_s285_sandy "$_S285_D/state" --print-state && _S285_SRC=0 || _S285_SRC=$?
+_S285_N="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["orphaned_containers"])' "$_S285_D/state.out" 2>/dev/null || echo unreadable)"
+_S285_NPLAN="$(grep -c '^  - ' "$_S285_D/plan.out" || true)"
+check "§285(5) --print-state's orphaned_containers (full mode) equals the number of containers --gc's plan lists, and both are 5 (state rc $_S285_SRC: $_S285_N; plan: $_S285_NPLAN)" \
+    bash -c '[ "$1" = 5 ] && [ "$2" = 5 ]' _ "$_S285_N" "$_S285_NPLAN"
+check "§285(6) --gc --dry-run names on stderr each container it could not identify (a bare shell, a proxy command under a non-proxy name, a proxy command with an argument, an unmarked proxy-named container)" \
+    bash -c 'for n in mystery-cccc3333 proxy-mystery-dddd4444 odd-eeee5555 proxy-trailing-ffff6666; do grep -q "kept sandy-$n: not recognised as a sandy agent or egress proxy" "$1" || exit 1; done' _ "$_S285_D/plan.err"
+check "§285(7) --print-state does not print that note (it is --gc's reap mode only)" \
+    bash -c '! grep -q "not recognised" "$1"' _ "$_S285_D/state.err"
+
+# (4) --gc --yes removes exactly those five
+: > "$_S285_LOG"
+_s285_sandy "$_S285_D/yes" --gc --yes && _S285_YRC=0 || _S285_YRC=$?
+_S285_RM="$(sed -n 's/^docker rm -f //p' "$_S285_LOG" | sort | tr '\n' ' ')"
+check "§285(4) --gc --yes removes exactly the same five containers and reports them reclaimed (rc $_S285_YRC; removed: $_S285_RM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && grep -q "Reclaimed: 5 container(s)" "$4"' _ "$_S285_YRC" "$_S285_RM" "$_S285_WANT" "$_S285_D/yes.out"
+: > "$_S285_GONE"
+
+# (2) the launch sweep's logic, extracted, over all rows
+_S285_FN="$(sed -n '/^_sandy_lock_state() {/,/^}$/p; /^_sandy_sandbox_lock_held() {/,/^}$/p; /^_sandy_reap_stranded_proxies() {/,/^}$/p' "$SANDY_SCRIPT")"
+: > "$_S285_LOG"; : > "$_S285_D/warns"
+env -i PATH="$_S285_D/bin:$PATH" HOME="$_S285_D/home" "${_S285_ENV[@]}" bash -c '
+    W="$2"; warn() { printf "%s\n" "$*" >> "$W"; }
+    eval "$1"
+    SANDY_HOME="$3"
+    set -euo pipefail
+    _sandy_reap_stranded_proxies
+' _ "$_S285_FN" "$_S285_D/warns" "$_S285_D/home/.sandy" </dev/null >/dev/null 2>&1 || true
+_S285_SW="$(sed -n 's/^docker rm -f //p' "$_S285_LOG" | sort | tr '\n' ' ')"
+check "§285(2) the sweep alone removes exactly r1 and r6, each with the stranded-proxy warning, and spares every kept, B2 and unidentified row (removed: $_S285_SW)" \
+    bash -c '[ "$1" = "sandy-proxy-gone-1111aaaa sandy-proxy-newrole-5555eeee " ] && [ "$(wc -l < "$2" | tr -d " ")" = 2 ] && grep -qx "Removing stranded egress proxy sandy-proxy-gone-1111aaaa (its agent container is gone)." "$2"' _ "$_S285_SW" "$_S285_D/warns"
+: > "$_S285_GONE"
+
+# (1) the real launcher's sweep
+mkdir -p "$_A6_DIR/s285-l/sh/sandboxes"
+_s285_locks "$_A6_DIR/s285-l/sh/sandboxes"
+: > "$_S285_LOG"
+_a6_launch s285-l SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 PATH="$_S285_D/lbin:$_A6_DIR/bin:$PATH" \
+    S285_A6_DOCKER="$_A6_DIR/bin/docker" "${_S285_ENV[@]}"
+_S285_LR="$(sed -n 's/^docker rm -f \(sandy-proxy-.*\)$/\1/p' "$_A6_DIR/s285-l/events.log" | sort | tr '\n' ' ')"
+check "§285(1) the real launcher's sweep removes exactly the two untagged proxies with no agent and no held lock, and warns for the first (removed: $_S285_LR)" \
+    bash -c '[ "$1" = "sandy-proxy-gone-1111aaaa sandy-proxy-newrole-5555eeee " ] && grep -q "Removing stranded egress proxy sandy-proxy-gone-1111aaaa (its agent container is gone)." "$2"' _ "$_S285_LR" "$_A6_DIR/s285-l/out"
+check "§285(1c) control: the sweep asked the fake for sandy-proxy-* with --no-trunc (so it cannot pass on a sweep that never ran)" \
+    bash -c 'grep -q "^docker ps -a --no-trunc --filter name=^/sandy-proxy- " "$1"' _ "$_S285_LOG"
+_S285_AA="$(_a6_agent_args s285-l)"
+check "§285(9) the agent's docker run carries --label sandy.role=agent (and sandy.managed=true) (args: ${_S285_AA:-none recorded})" \
+    bash -c '[ -n "$1" ]' _ "$_S285_AA"
+check "§285(9b) ...as a --label pair" _a6_pair "$_S285_AA" --label sandy.role=agent
+check "§285(9c) ...next to sandy.managed=true" _a6_pair "$_S285_AA" --label sandy.managed=true
+
+# (8) the two classification blocks cannot drift
+awk '/# BEGIN container kind \(#679\)/{n++; f=1} f{print > ("'"$_S285_D"'/blk" n)} /# END container kind/{f=0}' "$SANDY_SCRIPT"
+check "§285(8) the container-kind block occurs exactly twice in sandy and the two copies are byte-identical" \
+    bash -c '[ -s "$1/blk1" ] && [ -s "$1/blk2" ] && [ ! -e "$1/blk3" ] && cmp -s "$1/blk1" "$1/blk2" && [ "$(grep -c "# BEGIN container kind" "$2")" = 2 ]' _ "$_S285_D" "$SANDY_SCRIPT"
+
+# (10) the proxy's own run carries its role
+_S285_PFN="$(sed -n '/^_sandy_launch_dir()/p' "$SANDY_SCRIPT")
+$(sed -n '/^_sandy_term_lines() {/,/^}$/p' "$SANDY_SCRIPT")
+$(sed -n '/^start_proxy_sidecar() {/,/^}$/p' "$SANDY_SCRIPT")"
+mkdir -p "$_S285_D/pb" "$_S285_D/psb"
+cat > "$_S285_D/pb/docker" <<'STUB'
+#!/bin/sh
+case "$1" in
+    run) printf '%s\n' "$@" > "$S285_PARGV" ;;
+    inspect)
+        case "$*" in
+            *Health*) echo healthy ;;
+            *RestartCount*) echo 0 ;;
+            *) echo true ;;
+        esac ;;
+esac
+exit 0
+STUB
+chmod +x "$_S285_D/pb/docker"
+env -i PATH="$_S285_D/pb:$PATH" HOME="$_S285_D" S285_PARGV="$_S285_D/proxy.args" bash -c '
+    info() { :; }; warn() { :; }; error() { echo "ERROR: $*" >&2; }
+    eval "$1"
+    SANDBOX_DIR="$2"; _sandy_launch_id=L1; SANDBOX_NAME=s285; OS=Linux
+    _SANDY_PROXY_MODE=permissive; PROXY_IP=10.200.0.2; SIDECAR_NETWORK=sc; EGRESS_NETWORK=eg
+    PROXY_IMAGE_NAME=sandy-proxy; _SANDY_ALLOW_EFFECTIVE=(github.com)
+    set -euo pipefail
+    start_proxy_sidecar
+' _ "$_S285_PFN" "$_S285_D/psb" >/dev/null 2>&1 || true
+check "§285(10) the real start_proxy_sidecar's docker run carries --label sandy.role=proxy, and its last argument is the proxy image" \
+    bash -c '[ -f "$1" ] && awk "p==\"--label\" && \$0==\"sandy.role=proxy\" {ok=1} {p=\$0} END {exit ok?0:1}" "$1" && [ "$(tail -n 1 "$1")" = sandy-proxy ]' _ "$_S285_D/proxy.args"
+
+_a6_done
+rm -rf "$_S285_D" "$_A6_DIR/s285-l"
+unset _S285_D _S285_ROWS _S285_GONE _S285_LOG _S285_PC _S285_EP _S285_ENV _S285_RC _S285_PLAN _S285_WANT _S285_SRC _S285_N _S285_NPLAN
+unset _S285_YRC _S285_RM _S285_FN _S285_SW _S285_LR _S285_AA _S285_PFN
+unset -f _s285_locks _s285_sandy
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary

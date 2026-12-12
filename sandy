@@ -7795,7 +7795,9 @@ _sandy_gc_probe_has_session() {
 # sidecar's liveness is a function of its PAIRED AGENT's liveness, which is
 # only known once every agent row has been classified:
 #
-#   Pass 1 — every AGENT container (image != sandy-proxy: sandy-base,
+#   Pass 1 — every AGENT container (not a proxy by the "container kind" block;
+#   an agent is a known agent image name, or sandy.role=agent, or any
+#   sandy.managed container: sandy-base,
 #   sandy-claude-code, sandy-gemini-cli, sandy-codex, sandy-opencode,
 #   sandy-full, sandy-antigravity, sandy-project-*, sandy-skills*). Any sandy-proxy-imaged row is
 #   stashed for pass 2 instead of classified here. Agent-vs-proxy is decided
@@ -7804,12 +7806,12 @@ _sandy_gc_probe_has_session() {
 #   "sandy-proxy-<hash>" running a real agent image, and a name-prefix test
 #   would misclassify it as a proxy sidecar (the fixed #36 regression, "B2").
 #   Per agent row:
-#     1. Image-name gate (best-effort, mirrors print-state's existing filter):
-#        skip rows already excluded by the case above. This gate is scoped by
-#        container NAMING (matched against `docker ps -a --filter
-#        name=^/sandy-`), deliberately NOT the sandy.managed label — the label
-#        is only stamped on images (§1), so this predicate stays operative
-#        (retroactive) even for containers a pre-1.3.0 sandy started.
+#     1. Kind gate (#679): the container-kind block decides by image name
+#        first (retroactive for tagged containers any sandy started), then the
+#        run label sandy.role, then the proxy command, then sandy.managed, so
+#        a container whose image a rebuild untagged is still recognised. A
+#        container none of these identifies is skipped and, in reap mode
+#        under --gc, named on stderr.
 #     2. Daemon-labeled (sandy.daemon=true):
 #          not running -> dead, reap
 #          running      -> probe tmux has-session (mode-gated retry above):
@@ -7851,25 +7853,54 @@ _sandy_gc_probe_has_session() {
 _sandy_dead_owner_containers_list() {
     local _mode="${1:-}"
     local _ps_out
-    _ps_out="$(trap - ERR; docker ps -a --filter 'name=^/sandy-' \
-        --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Label "sandy.daemon"}}|{{.Image}}' 2>/dev/null)" || _ps_out=""
+    _ps_out="$(trap - ERR; docker ps -a --no-trunc --filter 'name=^/sandy-' \
+        --format '{{.ID}}|{{.Names}}|{{.State}}|{{.Label "sandy.daemon"}}|{{.Image}}|{{.Label "sandy.role"}}|{{.Label "sandy.managed"}}|{{.Command}}' 2>/dev/null)" || _ps_out=""
     [ -n "$_ps_out" ] || return 0
 
     local _cid _cname _cstate _cdaemon _cimg _img_base _sbname _lock _lpid
+    local _ck_kind _ck_name _ck_img _ck_role _ck_managed _ck_cmd
     local _kept_agents="" _proxy_rows=""
 
     # Pass 1: agents.
-    while IFS='|' read -r _cid _cname _cstate _cdaemon _cimg; do
+    while IFS='|' read -r _cid _cname _cstate _cdaemon _cimg _ck_role _ck_managed _ck_cmd; do
         [ -n "$_cid" ] || continue
-        _img_base="${_cimg%%:*}"
+        _ck_name="$_cname"
+        _ck_img="$_cimg"
+        # BEGIN container kind (#679)
+        _ck_kind=""
+        _img_base="${_ck_img%%:*}"
         if [ "$_img_base" = "sandy-proxy" ]; then
-            _proxy_rows="${_proxy_rows}
-${_cname}"
-            continue
+            _ck_kind=proxy
+        else
+            case "$_img_base" in
+                sandy-base|sandy-claude-code|sandy-gemini-cli|sandy-codex|sandy-opencode|sandy-grok|sandy-mirror|sandy-full|sandy-antigravity|sandy-project-*|sandy-skills*) _ck_kind=agent ;;
+                *) case "$_ck_role" in
+                       proxy|agent) _ck_kind="$_ck_role" ;;
+                       *) case "$_ck_cmd" in
+                              '"/usr/local/bin/sandy-proxy"'|/usr/local/bin/sandy-proxy) _ck_kind=proxy ;;
+                              *) [ -z "$_ck_managed" ] || _ck_kind=agent ;;
+                          esac ;;
+                   esac ;;
+            esac
         fi
-        case "$_img_base" in
-            sandy-base|sandy-claude-code|sandy-gemini-cli|sandy-codex|sandy-opencode|sandy-grok|sandy-mirror|sandy-full|sandy-antigravity|sandy-project-*|sandy-skills*) : ;;
-            *) continue ;;
+        case "$_ck_kind:$_ck_name" in
+            proxy:sandy-proxy-?*|agent:sandy-?*) : ;;
+            *) _ck_kind="" ;;
+        esac
+        # END container kind
+        case "$_ck_kind" in
+            proxy)
+                _proxy_rows="${_proxy_rows}
+${_cname}"
+                continue ;;
+            agent) : ;;
+            *)
+                if [ "$_mode" = "reap" ] && [ "${_SANDY_GC_QUIET_KEEP:-0}" != 1 ]; then
+                    case "$_cname" in
+                        sandy-*) printf '%b[sandy]%b kept %s: not recognised as a sandy agent or egress proxy (image %s), so --gc leaves it\n' "${YELLOW:-}" "${NC:-}" "$_cname" "$_cimg" >&2 ;;
+                    esac
+                fi
+                continue ;;
         esac
         _sbname="${_cname#sandy-}"
         if [ "$_cdaemon" = "true" ]; then
@@ -7954,10 +7985,15 @@ ${_sbname}"
 # written) holder is never stranded; after a reboot the holder is dead and the
 # proxy is reaped as before. --gc's pass 2 applies the same rule.
 #
-# Classification is by IMAGE, never by name prefix: a workspace whose basename
-# is `proxy` produces an AGENT container literally named sandy-proxy-<hash>,
-# which was a real pre-1.3.0 --gc regression. Only containers whose image is
-# sandy-proxy are considered, so that agent is never mistaken for a sidecar.
+# Classification is by WHAT THE CONTAINER IS, never by name prefix alone: a
+# workspace whose basename is `proxy` produces an AGENT container literally
+# named sandy-proxy-<hash> (a real pre-1.3.0 --gc regression). A proxy is: image
+# sandy-proxy, or run label sandy.role=proxy, or command
+# /usr/local/bin/sandy-proxy (every proxy since 0.14.0), and named
+# sandy-proxy-<sandbox>. The image tag alone is not enough: a rebuild moves the
+# tag and leaves a running proxy on a bare image id (#679). The block between
+# the "container kind" markers is byte-identical in the lister above and checked
+# by test section 285; do not edit one copy only.
 # True when sandbox $1's workspace lock has a live holder, or one whose pid is
 # not written yet (_sandy_lock_state "unknown"): a launch or session owns it.
 _sandy_sandbox_lock_held() {
@@ -7968,15 +8004,40 @@ _sandy_sandbox_lock_held() {
 _sandy_reap_stranded_proxies() {
     [ -z "${_SANDY_APPROVE_PASS:-}" ] || return 0   # approval passes: no Docker (#296, B2)
     command -v docker >/dev/null 2>&1 || return 0
-    local _rows _name _img _sb
-    _rows="$(trap - ERR; docker ps -a --filter 'name=^/sandy-proxy-' \
-        --format '{{.Names}}|{{.Image}}' 2>/dev/null)" || return 0
+    local _rows _name _img _sb _img_base
+    local _ck_kind _ck_name _ck_img _ck_role _ck_managed _ck_cmd
+    _rows="$(trap - ERR; docker ps -a --no-trunc --filter 'name=^/sandy-proxy-' \
+        --format '{{.Names}}|{{.Image}}|{{.Label "sandy.role"}}|{{.Label "sandy.managed"}}|{{.Command}}' 2>/dev/null)" || return 0
     [ -n "$_rows" ] || return 0
-    while IFS='|' read -r _name _img; do
+    while IFS='|' read -r _name _img _ck_role _ck_managed _ck_cmd; do
         [ -n "$_name" ] || continue
-        # Image gate: this is what tells a sidecar from an agent whose workspace
-        # happens to be named `proxy`.
-        [ "${_img%%:*}" = "sandy-proxy" ] || continue
+        _ck_name="$_name"
+        _ck_img="$_img"
+        # BEGIN container kind (#679)
+        _ck_kind=""
+        _img_base="${_ck_img%%:*}"
+        if [ "$_img_base" = "sandy-proxy" ]; then
+            _ck_kind=proxy
+        else
+            case "$_img_base" in
+                sandy-base|sandy-claude-code|sandy-gemini-cli|sandy-codex|sandy-opencode|sandy-grok|sandy-mirror|sandy-full|sandy-antigravity|sandy-project-*|sandy-skills*) _ck_kind=agent ;;
+                *) case "$_ck_role" in
+                       proxy|agent) _ck_kind="$_ck_role" ;;
+                       *) case "$_ck_cmd" in
+                              '"/usr/local/bin/sandy-proxy"'|/usr/local/bin/sandy-proxy) _ck_kind=proxy ;;
+                              *) [ -z "$_ck_managed" ] || _ck_kind=agent ;;
+                          esac ;;
+                   esac ;;
+            esac
+        fi
+        case "$_ck_kind:$_ck_name" in
+            proxy:sandy-proxy-?*|agent:sandy-?*) : ;;
+            *) _ck_kind="" ;;
+        esac
+        # END container kind
+        # Only a proxy is considered; this is what tells a sidecar from an agent
+        # whose workspace happens to be named `proxy`. Silent: runs every launch.
+        [ "$_ck_kind" = proxy ] || continue
         _sb="${_name#sandy-proxy-}"
         [ -n "$_sb" ] || continue
         # Paired agent present in ANY state (running or stopped)? Then leave it.
@@ -13016,7 +13077,7 @@ if [[ "${1:-}" == "--exec" ]]; then
     _ex_name="${_ex_base}-${_ex_hash}"
 
     # Daemon container first (labelled), then a foreground one by EXACT name.
-    # Foreground runs carry only sandy.managed=true -- no workspace_path label --
+    # Foreground runs carry only sandy.managed=true and sandy.role=agent -- no workspace_path label --
     # so the label filter alone would make `--exec` work for daemon sessions and
     # mysteriously not for a plain `sandy`, which is the common case.
     # The name match is fully anchored, never a prefix: a workspace basename of
@@ -23275,6 +23336,7 @@ start_proxy_sidecar() {
         --pids-limit 128
         --memory 256m
         --label "sandy.managed=true"
+        --label "sandy.role=proxy"
     )
     # On Linux the proxy must be told how to reach the host for the local-LLM
     # forward (Docker Desktop auto-provides host.docker.internal; the Linux
@@ -27826,13 +27888,13 @@ elif [ "$_sandy_headless_run" = "true" ]; then
 else
     RUN_FLAGS=(--rm -it --name "$CONTAINER_NAME")
 fi
-# #36 — provenance label, additive future-proofing alongside the existing
-# sandy.daemon/sandy.session labels above. NOT the operative predicate for
-# --gc's container-liveness gate (that stays image-name-based so it works
-# retroactively against containers a pre-1.3.0 sandy started) — this is here
-# so a FUTURE sandy release can switch to a label-based filter once every
-# live container has had a chance to be recreated under it.
+# #36 — provenance labels, alongside sandy.daemon/sandy.session above. --gc
+# decides by image name first (retroactive), then these (#679): sandy.role is a
+# run-time label, so it overrides any sandy.role an image carries and a planted
+# project-image label cannot make an agent look like a proxy; sandy.managed is
+# the fallback for a container whose image a rebuild untagged.
 RUN_FLAGS+=(--label "sandy.managed=true")
+RUN_FLAGS+=(--label "sandy.role=agent")
 RUN_FLAGS+=(--cpus "$SANDY_CPUS" --memory "$SANDY_MEM")
 RUN_FLAGS+=(--security-opt no-new-privileges:true)
 RUN_FLAGS+=(--cap-drop ALL)
