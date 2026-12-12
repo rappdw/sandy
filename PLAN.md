@@ -26,7 +26,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 11 | Antigravity: combos, pane identity and egress hosts | #611 | 10 | done |
 | 12 | Antigravity: the agent guide, and a host acceptance harness | #611 | 11 | done |
 | — | **Stop:** the operator released 2.13.0 and bumped `build` to `2.13.1-dev`. Steps 13 and 14 ship as **2.13.1** | | | |
-| 13 | `--gc` and the launch sweep reap stranded proxies whatever their image's tag | #679 | — | todo |
+| 13 | `--gc` and the launch sweep reap stranded proxies whatever their image's tag | #679 | — | done |
 | 14 | macOS: a session that leaves `.git/config` alone unlocks it at the end | #670 | operator's Mac probe | todo |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so

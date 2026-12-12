@@ -885,6 +885,8 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
 > predicate would reap (the same D6/D9 "truth only with a live inner tmux
 > session" rule daemon mode uses — a running daemon-labeled container with a
 > live session is never counted, regardless of `sandy.daemon_pid` liveness).
+> A container is counted whatever its image's current tag (2.13.1, #679); no
+> field or `schema_version` change.
 > Both are `null` when `docker_reachable` is `false`. A UI can call `sandy --gc
 > --yes` and then re-read these fields to confirm the counts dropped.
 
