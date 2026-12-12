@@ -28,6 +28,8 @@ true when the step is done. How to build it is the planner's job, written to
 | — | **Stop:** the operator released 2.13.0 and bumped `build` to `2.13.1-dev`. Steps 13 and 14 ship as **2.13.1** | | | |
 | 13 | `--gc` and the launch sweep reap stranded proxies whatever their image's tag | #679 | — | done |
 | 14 | macOS: a session that leaves `.git/config` alone unlocks it at the end | #670 | operator's Mac probe | done |
+| — | **Stop:** the operator released 2.13.1 and bumped `build` to `2.14.0-dev`. Step 15 is additive and ships in **2.14.0** (D15) | | | |
+| 15 | `--print-state` publishes each running session's agent activity | #685 | — | todo |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
 existing numbers never move. Only the operator adds a row.
@@ -49,6 +51,7 @@ issues listed here; every other step says `Part of #N`.
 | 12 | #611 | #610 (stays open: Copilot #612, Freehand #643, Gemini removal #613) |
 | 13 | #679 | |
 | 14 | #670 | |
+| 15 | #685 | #503 |
 
 ## Decisions
 
@@ -72,6 +75,8 @@ and the records under `decisions/`, are operator decisions too.
 | D11 | Under `auto` the order is: the sandbox's own login (made with `sandy --login antigravity`, kept in its home; a host sign-in sits in the OS keyring and cannot be forwarded), then `GEMINI_API_KEY`, then Google Cloud ADC. Exactly one is used. `SANDY_ANTIGRAVITY_AUTH=auto\|oauth\|api_key\|adc` forces one. `api_key` also writes `"modelProvider": "gemini"` into agy's settings; `adc` mounts the ADC file read-only and sets `AGY_ADC_AUTH=true`. The key is gated by value, as an ordered tier like `SANDY_CODEX_AUTH`: from a workspace `.sandy/config`, `api_key` and the value the environment or host config resolved need no approval, anything else does. With no credential, an interactive launch starts (log in inside); a daemon or headless launch refuses through step 04's helper. | DECIDED 2026-12-07 |
 | D12 | Moot: D10 refuses a combo of Gemini CLI and Antigravity, so the two never share `GEMINI_API_KEY` in one session. | DECIDED 2026-12-07 |
 | D13 | Before step 06, the operator runs a spike on a Docker host with a real Google login (`steps/antigravity-spike.sh`, written by the 2026-12-07 session). It answers: the release manifest and checksum source; where agy stores a login with no keyring; whether `agy -p` prints with stdout not a terminal; whether `modelProvider` or `AGY_ADC_AUTH` win over a login file in the home; what agy does with no credential; whether `--settings` exists and what else agy writes under `~/.gemini`. The findings go into steps 06 to 10's plans. Steps 06 to 12 are still proved here against stubs, and before promoting them the operator runs `test/acceptance-antigravity.sh` (step 12) with a real login. | DECIDED 2026-12-07 |
+| D14 | `activity` is published in both `--print-state` modes. Light mode parses one host file per running container, in one pass, with no docker spawn. `null` means unknown; there is no not-computed marker for this field. | DECIDED 2026-12-12 (operator, #685 option 1) |
+| D15 | Step 15 adds a field and so ships in a minor, **2.14.0**: its `since` is 2.14.0 and `schema_version` stays `4`. The operator bumped `build` to `2.14.0-dev` with the plan (D5). | DECIDED 2026-12-12 |
 
 ## Loop settings
 
@@ -643,3 +648,46 @@ step stops and asks.
   report gives the operator the Mac command to confirm it.
 - **Docs:** SPECIFICATION §248 text and the session-end message describe the
   new rule.
+
+## Step 15: `--print-state` publishes each running session's agent activity (#685)
+
+**Goal.** Each `running_containers[]` entry in `--print-state` (full and light) carries
+`activity`: what the agent sessions of that container's current run are doing
+(`working`, `waiting`, `idle`, `ended`), re-validated from the session activity
+record that the claude and codex hooks already write. The shape is the one in #685's
+proposal; the plan pins every name, enum and null case, because a consumer (tidepool)
+builds against it.
+
+**Research.**
+- The record's writers (the claude hook in `managed-settings.json`, the codex
+  managed hooks), its v1 format, where it sits on the host
+  (`<sandbox>/claude/activity/`, `<sandbox>/codex/activity/`), and its 24 h pruning.
+- How to tie an entry to the current run cheaply: an additive `launch_id` on each
+  record entry (written by the hook from what the container already knows), matched
+  against what `--print-state` knows about the running container without a
+  `docker inspect`. If no such id is available in light mode, say so and stop.
+- The light-mode budget (2 docker spawns) and where `running_containers[]` is built
+  in each mode.
+
+**Acceptance.**
+- **Shape:** `activity` is `null` or `{summary, since, sessions[]}` exactly as #685
+  states. `summary` is the most urgent state (`waiting` > `working` > `idle` >
+  `ended`), or `null` with no entries; its `since` is the earliest `since` among
+  the sessions in that state.
+- **Only this run:** entries from an earlier run of the container's sandbox are not
+  published.
+- **`null` means unknown:** no hook for the agent, the key off, no record, or a record
+  too old to carry the run id. Never `null` for a container whose record says it
+  has no sessions; that is an empty list.
+- **Re-validation:** every rule in #685's "Re-validation" list, each with a check that
+  feeds a hostile record (oversize file, bad enum, bad id, bad timestamp, negative or
+  huge count, free-text `detail`, undeclared `session_name`, extra fields) and
+  asserts what is published.
+- **Light mode:** carries the field, with no added docker spawn (asserted on the
+  stub's call count), bounded by running containers, not sandboxes.
+- **Contract:** `--print-schema` describes the field; SPEC_INTROSPECTION.md lists it
+  with `since` and its null cases; SPECIFICATION.md says that the record (or the
+  published subset of it) is no longer sandbox-internal. No `schema_version` bump.
+- **Tests:** a host section with fixture records and a stubbed `docker ps`, for both
+  modes. A scratch copy that drops the run filter, or any one validation rule, makes
+  it fail.
