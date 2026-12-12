@@ -43070,7 +43070,11 @@ _s286_launch "$_S286_C" Darwin 'mv "$A6_WS/.git/config" "$A6_WS/.git/config.old"
 _S286_W="$_A6_DIR/$_S286_C/ws"; _S286_D="$_A6_DIR/$_S286_C"
 _S286_R="$( { [ "$_A6_RC" = 0 ] || echo "rc $_A6_RC"
     [ "$(grep -c 'Not unlocking .git/config: it is not the file sandy locked' "$_S286_D/out" || true)" = 1 ] || echo "warning count not 1"
-    if awk -v t="chflags -h nouchg $_S286_W/.git/config" '/^docker run/ {on=1} on && $0 == t {f=1} END {exit f?0:1}' "$_S286_D/events.log"; then echo "teardown nouchg ran"; fi; } 2>&1)" || true
+    # Teardown is what follows the AGENT's run: on macOS sandy runs
+    # `docker run --rm --entrypoint cat <image> /etc/passwd` probes first, and
+    # the case's own mid-session nouchg sits between those and the agent's run.
+    grep -q '^docker run .* --name sandy-ws-' "$_S286_D/events.log" || echo "no agent run logged"
+    if awk -v t="chflags -h nouchg $_S286_W/.git/config" '/^docker run .* --name sandy-ws-/ {on=1} on && $0 == t {f=1} END {exit f?0:1}' "$_S286_D/events.log"; then echo "teardown nouchg ran"; fi; } 2>&1)" || true
 check "§286(4) a file replaced during the session is named once (\"not the file sandy locked\"), the inode test staying before the flag test (mutations: is-set above the inode test; no dedupe; ${_S286_R:-ok})" \
     test -z "$_S286_R"
 # (5a) the one switch, Linux
