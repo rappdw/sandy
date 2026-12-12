@@ -5096,6 +5096,7 @@ _sandy_hold_release() {   # $1 = sandbox  $2 = workspace  $3 = container
 # Returns the unlock's status (1: a flag sandy set could not be cleared).
 _sandy_release_session_protections() {   # $1 = sandbox  $2 = workspace  $3 = container
     local _rp_rc=0 _rp_l
+    _SANDY_UCHG_WARNED=""
     _sandy_hold_release "$1" "$2" "$3"
     if [ -f "$(_sandy_uchg_record "$1")" ]; then _sandy_uchg_unlock "$1" "$2" || _rp_rc=1; fi
     _sandy_commondir_unseed "$1"
@@ -5226,7 +5227,8 @@ _sandy_uchg_lock() {
     return 0
 }
 # $1 = sandbox dir  $2 = workspace. Clears exactly the flags the record says
-# sandy set, on the file it set them on: the same inode, its status unchanged
+# sandy set, on the file it set them on: the same inode, the flag still set
+# (one already clear needs nothing and no warning), its status unchanged
 # since (ctime), the path itself not a link, and a workspace path reached
 # through no link. Returns 0 when no lock of sandy's is left, 1 otherwise
 # (each named).
@@ -5269,14 +5271,25 @@ _sandy_uchg_unlock() {
         fi
         _sandy_file_inode "$_f" _ul_i || true
         if [ "$_ul_i" != "$_x" ]; then
-            warn "Not unlocking $_s: it is not the file sandy locked (a different file now sits there)."
+            case $'\n'"${_SANDY_UCHG_WARNED:-}" in
+                *$'\n'"$_h"$'\n'*) ;;
+                *) warn "Not unlocking $_s: it is not the file sandy locked (a different file now sits there)."
+                   _SANDY_UCHG_WARNED="${_SANDY_UCHG_WARNED:-}$_h"$'\n' ;;
+            esac
             continue
         fi
-        if [ -n "$_y" ] && [ "$_y" != - ] && { _sandy_file_ctime "$_f" _ul_c; [ "$_ul_c" != "$_y" ]; }; then
-            warn "Not unlocking $_s: its flags changed after sandy set them, so they are left as they are."
-            continue
-        fi
+        # #670: a flag that is already clear needs nothing, whoever cleared it
+        # (at teardown the git-dir hold has just released it, which moves the
+        # ctime), so this comes before the ctime test.
         _sandy_uchg_is_set "$_f" || continue
+        if [ -n "$_y" ] && [ "$_y" != - ] && { _sandy_file_ctime "$_f" _ul_c; [ "$_ul_c" != "$_y" ]; }; then
+            case $'\n'"${_SANDY_UCHG_WARNED:-}" in
+                *$'\n'"$_h"$'\n'*) ;;
+                *) warn "Not unlocking $_s: its flags changed after sandy set them, so it stays locked as it is now (if you did not lock it yourself: chflags -h nouchg $(printf '%q' "$_f"))."
+                   _SANDY_UCHG_WARNED="${_SANDY_UCHG_WARNED:-}$_h"$'\n' ;;
+            esac
+            continue
+        fi
         if ! chflags -h nouchg "$_f" 2>/dev/null; then
             warn "Could not unlock $_f (chflags nouchg failed)."
             _keep="$_keep$_k"$'\t'"$_h"$'\t'"$_x"$'\t'"$_y"$'\n'
@@ -5310,10 +5323,10 @@ _sandy_uchg_manual_lines() {   # $1 = record  $2 = workspace
         fi
         _sandy_file_inode "$_f" _i || true
         if [ "$_i" != "$_x" ]; then printf '  (%s: a different file now sits there: no command printed)\n' "$_s"; continue; fi
+        _sandy_uchg_is_set "$_f" || { printf '  (%s: not locked any more)\n' "$_s"; continue; }
         if [ -n "$_y" ] && [ "$_y" != - ] && { _sandy_file_ctime "$_f" _c; [ "$_c" != "$_y" ]; }; then
             printf '  (%s: its flags changed after sandy set them: no command printed)\n' "$_s"; continue
         fi
-        _sandy_uchg_is_set "$_f" || { printf '  (%s: not locked any more)\n' "$_s"; continue; }
         printf '  chflags -h nouchg %q\n' "$_f"
     done < "$1"
     return 0

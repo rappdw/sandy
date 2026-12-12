@@ -42995,6 +42995,129 @@ unset _S285_YRC _S285_RM _S285_FN _S285_SW _S285_LR _S285_AA _S285_PFN
 unset -f _s285_locks _s285_sandy
 echo ""
 
+section "§286: macOS: at session end a flag already clear needs nothing and no warning (the git-dir hold clears .git/config first, which moves its ctime), a flag still set whose ctime moved is left and named once with the command to clear it, a replaced file is named once, --unlock's printed lines judge in the same order, and _sandy_uchg_supported stays the one switch (#670)"
+# ============================================================
+_fx_a6; _fx_s248
+# WHY. On macOS the git-dir hold and the session both list .git/config.
+# At teardown the hold releases it first (chflags moves the ctime); the
+# session's own unlock then saw a moved ctime on a flag already clear and
+# warned. The launches below run the real sandy through stubs in which a
+# flag change moves the ctime, as on macOS (the §248 stubs do not).
+_S286_B="$_A6_DIR/s286bin"; mkdir -p "$_S286_B"
+{ printf '#!/bin/sh\n'
+  printf '%q "$@" || exit $?\n' "$_S248_B/chflags"
+  printf '[ "$1" != -h ] || shift\n'
+  printf 'printf "%%s\\n" "$2" >> "$A6_LOG/ctime-moves"\n'; } > "$_S286_B/chflags"
+{ printf '#!/bin/sh\n'
+  printf 'if [ "$1" = -f ] && [ "$2" = %%c ]; then n="$(grep -cxF "$3" "$A6_LOG/ctime-moves" 2>/dev/null)" || n=0; echo $((1800000000 + ${n:-0})); exit 0; fi\n'
+  printf 'exec %q "$@"\n' "$_S248_B/stat"; } > "$_S286_B/stat"
+chmod +x "$_S286_B/chflags" "$_S286_B/stat"
+_S286_PATH="$_S286_B:$_S248_PATH"
+_s286_repo() {   # $1 = workspace: a plain .git dir
+    mkdir -p "$1/.git/objects" "$1/.git/refs"
+    printf 'ref: refs/heads/main\n' > "$1/.git/HEAD"; printf '[core]\n' > "$1/.git/config"
+}
+_s286_rec() {   # $1 = absolute path  $2 = inode  $3 = ctime
+    printf 'locked\t%s\t%s\t%s\n' "$(printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n')" "$2" "$3"
+}
+_s286_launch() {   # $1 = CASE  $2 = A6_OS  [$3 = S248_RUN]  -> launch on a fresh repo
+    rm -rf "${_A6_DIR:?}/$1"; mkdir -p "$_A6_DIR/$1/ws"; _s286_repo "$_A6_DIR/$1/ws"
+    _a6_launch "$1" SANDY_AGENT=codex OPENAI_API_KEY=sk-fixture-a6 A6_OS="$2" S248_RUN="${3:-}" PATH="$_S286_PATH"
+}
+# (1) nothing touches .git/config: unlocked at the end, no warning
+_S286_C=s286-clean
+_s286_launch "$_S286_C" Darwin 'cat "$SANDY_HOME"/gitdir-holds/*/.uchg-locked > "$A6_LOG/hold-during-run" 2>/dev/null'
+_S286_W="$_A6_DIR/$_S286_C/ws"; _S286_D="$_A6_DIR/$_S286_C"
+_S286_HX="$(printf '%s' "$_S286_W/.git/config" | od -An -v -tx1 | tr -d ' \n')"
+_S286_R="$( { [ "$_A6_RC" = 0 ] || echo "rc $_A6_RC"
+    grep -qxF "$_S286_W/.git/config" "$_S286_D/flags-during-run" 2>/dev/null || echo "not locked during the run"
+    grep -q 'Locked until this session ends.*\.git/config' "$_S286_D/out" || echo "no lock notice"
+    grep -q "^locked$(printf '\t')$_S286_HX$(printf '\t')" "$_S286_D/hold-during-run" 2>/dev/null || echo "the hold did not list .git/config"
+    [ "$(grep -cxF "$_S286_W/.git/config" "$_S286_D/ctime-moves" 2>/dev/null || true)" -ge 2 ] || echo "ctime never moved twice"
+    [ ! -s "$_S286_D/flags" ] || echo "flags left: $(tr '\n' ' ' < "$_S286_D/flags")"
+    if grep -q 'Not unlocking' "$_S286_D/out"; then echo "warned"; fi
+    [ "$(grep -cxF "chflags -h nouchg $_S286_W/.git/config" "$_S286_D/events.log" || true)" = 1 ] || echo "nouchg count not 1"
+    [ -z "$(ls "$_S286_D/sh/gitdir-holds" 2>/dev/null)" ] || echo "hold dir left"
+    [ -z "$(ls "$(_a6_sandbox "$_S286_C")"/.uchg-locked 2>/dev/null)" ] || echo "sandbox record left"; } 2>&1)" || true
+check "§286(1) a session that never touches .git/config leaves it unlocked, with no \"Not unlocking\" warning, though the hold clears it first and moves its ctime (mutation: the ctime test before the is-set test; ${_S286_R:-ok})" \
+    test -z "$_S286_R"
+# (2) the same rule, the session's own record
+_S286_C=s286-rec; _S286_W="$_A6_DIR/$_S286_C/ws"; mkdir -p "$_S286_W"; printf 'x\n' > "$_S286_W/.envrc"
+_S286_S="$(_a6_sandbox "$_S286_C")"; mkdir -p "$_S286_S"
+_s286_rec "$_S286_W/.envrc" "$(ls -di "$_S286_W/.envrc" | awk '{print $1}')" 1 > "$_S286_S/.uchg-locked"
+: > "$_A6_DIR/$_S286_C/flags"
+_a6_launch "$_S286_C" PATH="$_S286_PATH" -- --unlock --workspace "$_S286_W"
+_S286_R="$( { [ "$_A6_RC" = 0 ] || echo "rc $_A6_RC"
+    if grep -q 'Not unlocking' "$_A6_DIR/$_S286_C/out"; then echo "warned"; fi
+    if grep -q nouchg "$_A6_DIR/$_S286_C/events.log"; then echo "chflags nouchg ran"; fi
+    [ ! -e "$_S286_S/.uchg-locked" ] || echo "record kept"; } 2>&1)" || true
+check "§286(2) --unlock on a record whose flag is already clear (ctime moved) says nothing, runs no chflags and drops the record (mutation: the ctime test before the is-set test; ${_S286_R:-ok})" \
+    test -z "$_S286_R"
+# (3) flag cleared and set again by someone else during the session
+_S286_C=s286-reset
+_s286_launch "$_S286_C" Darwin 'chflags -h nouchg "$A6_WS/.git/config" && chflags -h uchg "$A6_WS/.git/config"'
+_S286_W="$_A6_DIR/$_S286_C/ws"; _S286_D="$_A6_DIR/$_S286_C"
+_S286_R="$( { [ "$_A6_RC" = 0 ] || echo "rc $_A6_RC"
+    grep -qxF "$_S286_W/.git/config" "$_S286_D/flags" 2>/dev/null || echo "flag cleared"
+    [ "$(grep -c 'Not unlocking .git/config: its flags changed after sandy set them' "$_S286_D/out" || true)" = 1 ] || echo "warning count not 1"
+    grep -qF "chflags -h nouchg $(printf %q "$_S286_W/.git/config")" "$_S286_D/out" || echo "no command in the warning"
+    [ "$(grep '^chflags .*\.git/config$' "$_S286_D/events.log" | tail -n 1)" = "chflags -h uchg $_S286_W/.git/config" ] || echo "a teardown nouchg ran"; } 2>&1)" || true
+check "§286(3) a flag cleared and set again during the session stays set, and is named once with the command to clear it (mutations: no ctime test; no once-per-file dedupe; ${_S286_R:-ok})" \
+    test -z "$_S286_R"
+# (4) a replaced file
+_S286_C=s286-repl
+_s286_launch "$_S286_C" Darwin 'mv "$A6_WS/.git/config" "$A6_WS/.git/config.old" && printf "[core]\n" > "$A6_WS/.git/config" && chflags -h nouchg "$A6_WS/.git/config"'
+_S286_W="$_A6_DIR/$_S286_C/ws"; _S286_D="$_A6_DIR/$_S286_C"
+_S286_R="$( { [ "$_A6_RC" = 0 ] || echo "rc $_A6_RC"
+    [ "$(grep -c 'Not unlocking .git/config: it is not the file sandy locked' "$_S286_D/out" || true)" = 1 ] || echo "warning count not 1"
+    if awk -v t="chflags -h nouchg $_S286_W/.git/config" '/^docker run/ {on=1} on && $0 == t {f=1} END {exit f?0:1}' "$_S286_D/events.log"; then echo "teardown nouchg ran"; fi; } 2>&1)" || true
+check "§286(4) a file replaced during the session is named once (\"not the file sandy locked\"), the inode test staying before the flag test (mutations: is-set above the inode test; no dedupe; ${_S286_R:-ok})" \
+    test -z "$_S286_R"
+# (5a) the one switch, Linux
+_S286_C=s286-linux
+_s286_launch "$_S286_C" Linux ''
+_S286_D="$_A6_DIR/$_S286_C"
+_S286_R="$( { [ "$_A6_RC" = 0 ] || echo "rc $_A6_RC"
+    if grep -q '^chflags' "$_S286_D/events.log"; then echo "chflags ran"; fi
+    [ ! -e "$_S286_D/ctime-moves" ] || echo "ctime-moves exists"; } 2>&1)" || true
+check "§286(5a) on Linux nothing is locked: no chflags call (mutation: _sandy_uchg_supported test dropped from the lock; ${_S286_R:-ok})" \
+    test -z "$_S286_R"
+# (5b) the one switch, on the Darwin path
+_S286_M="$_A6_DIR/s286-sandy-mutant"
+awk '/^_sandy_uchg_supported\(\) \{/ { print "_sandy_uchg_supported() { return 1; }"; skip = 1; n++; next } skip { if ($0 == "}") skip = 0; next } { print } END { exit n == 1 ? 0 : 1 }' "$SANDY_SCRIPT" > "$_S286_M" \
+    && bash -n "$_S286_M" && ! cmp -s "$_S286_M" "$SANDY_SCRIPT" && _S286_MOK=1 || _S286_MOK=0
+_S286_SAVED="$_A6_SCRIPT"; _A6_SCRIPT="$_S286_M"
+_S286_C=s286-off; _s286_launch "$_S286_C" Darwin ''
+_A6_SCRIPT="$_S286_SAVED"
+_S286_D="$_A6_DIR/$_S286_C"
+_S286_R="$( { [ "$_S286_MOK" = 1 ] || echo "mutant not built"
+    [ "$_A6_RC" = 0 ] || echo "rc $_A6_RC"
+    if grep -q '^chflags -h uchg' "$_S286_D/events.log"; then echo "locked"; fi
+    if grep -q 'Locked until' "$_S286_D/out"; then echo "lock notice"; fi; } 2>&1)" || true
+check "§286(5b) with _sandy_uchg_supported returning 1 a Darwin launch locks nothing (mutation: lock without the switch; ${_S286_R:-ok})" \
+    test -z "$_S286_R"
+# (6) --unlock's printed lines, Docker unreachable
+_S286_C=s286-man; _S286_W="$_A6_DIR/$_S286_C/ws"; mkdir -p "$_S286_W"; printf 'x\n' > "$_S286_W/.envrc"; printf '{}\n' > "$_S286_W/.mcp.json"
+_S286_S="$(_a6_sandbox "$_S286_C")"; mkdir -p "$_S286_S"
+{ _s286_rec "$_S286_W/.envrc" "$(ls -di "$_S286_W/.envrc" | awk '{print $1}')" 1
+  _s286_rec "$_S286_W/.mcp.json" "$(ls -di "$_S286_W/.mcp.json" | awk '{print $1}')" 1; } > "$_S286_S/.uchg-locked"
+printf '%s\n' "$_S286_W/.mcp.json" > "$_A6_DIR/$_S286_C/flags"
+_a6_launch "$_S286_C" S248_SURVIVE=down PATH="$_S286_PATH" -- --unlock --workspace "$_S286_W"
+_S286_O="$_A6_DIR/$_S286_C/out"
+_S286_R="$( { [ "$_A6_RC" = 1 ] || echo "rc $_A6_RC"
+    grep -qF '(.envrc: not locked any more)' "$_S286_O" || echo "no .envrc line"
+    grep -qF '(.mcp.json: its flags changed after sandy set them: no command printed)' "$_S286_O" || echo "no .mcp.json line"
+    if grep -q 'chflags -h nouchg' "$_S286_O"; then echo "a command printed"; fi
+    if grep -q '^chflags' "$_A6_DIR/$_S286_C/events.log"; then echo "chflags ran"; fi; } 2>&1)" || true
+check "§286(6) --unlock with Docker unreachable calls a clear flag \"not locked any more\" even when its ctime moved, and a set one with a moved ctime \"flags changed\" (mutation: the old order in _sandy_uchg_manual_lines; ${_S286_R:-ok})" \
+    test -z "$_S286_R"
+
+_a6_done
+rm -rf "$_A6_DIR"/s286-* "$_S286_B"
+unset _S286_B _S286_PATH _S286_C _S286_W _S286_D _S286_HX _S286_R _S286_S _S286_O _S286_M _S286_MOK _S286_SAVED
+unset -f _s286_repo _s286_rec _s286_launch
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary
