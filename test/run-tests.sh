@@ -39438,7 +39438,7 @@ _S279_NOTOOL="$_S279_T/notool"; _path_farm "$_S279_NOTOOL" node jq
 _S279_SUM_L="K=0 ADC=0 RO=0 AGY=0 GAC=0 MP=nofile LEFT=0"
 _S279_SUM_KEY="K=1 ADC=0 RO=0 AGY=0 GAC=0 MP=gemini LEFT=0"
 _S279_SUM_ADC="K=0 ADC=1 RO=1 AGY=1 GAC=1 MP=nofile LEFT=0"
-_S279_CASELIST="la o2a k2b d2c k2d d2e b3a b3b w5b h10a h10b t9a1 t9a2 t9a3 t9b1 t9b2 t9c t9cs t9d t9e t9f f11d f11e1 f11e2 f11f f11g r6a r6b r6c r6d r6e r6f r6g s7a s7b s7c p8a p8b g14 g14c v16a v16b"
+_S279_CASELIST="la o2a k2b d2c k2d d2e b3a b3b w5b h10a h10b t9a1 t9a2 t9a3 t9b1 t9b2 t9c t9cs t9d t9e t9f f11d f11e1 f11e2 f11f f11g r6a r6b r6c r6d r6e r6f r6g s7a s7b s7c p8a p8b g14 g14c v16a v16b u18a u18b u18c"
 
 # _s279_launch CASE [VAR=value ...] [-- args]: _a6_launch on the copy.
 _s279_launch() {
@@ -39542,6 +39542,10 @@ _s279_fx() {
                     ln -s "$_S279_T/out/$c/t.json" "$ah/antigravity-cli/settings.json" ;;
             dlink)  mkdir -p "$ah" "$_S279_T/out/$c/dir"; printf '%s' '{"modelProvider":"x"}' > "$_S279_T/out/$c/dir/settings.json"
                     ln -s "$_S279_T/out/$c/dir" "$ah/antigravity-cli" ;;
+            loginu) mkdir -p "$ah/antigravity-cli"; printf '%s' "$_S279_TOK" > "$ah/antigravity-cli/antigravity-oauth-token-unified"; chmod 600 "$ah/antigravity-cli/antigravity-oauth-token-unified"
+                    : > "$ah/antigravity-cli/antigravity-oauth-token-unified-session" ;;
+            tulink) mkdir -p "$ah/antigravity-cli" "$_S279_T/out/$c"; printf '%s' "$_S279_TOK" > "$_S279_T/out/$c/tok"
+                    ln -s "$_S279_T/out/$c/tok" "$ah/antigravity-cli/antigravity-oauth-token-unified" ;;
             tlink)  mkdir -p "$ah/antigravity-cli" "$_S279_T/out/$c"; printf '%s' "$_S279_TOK" > "$_S279_T/out/$c/tok"
                     ln -s "$_S279_T/out/$c/tok" "$ah/antigravity-cli/antigravity-oauth-token" ;;
         esac
@@ -39912,6 +39916,23 @@ _a6_join f11g
 check "§279(11g) a link at the token file pointing at a non-empty file is not a sign-in: with no key or ADC the launch is refused, naming the link (mutation: count a linked token; rc ${_A6_RC:-none})" \
     bash -c '[ -z "$1" ] && grep -qF "antigravity-cli/antigravity-oauth-token is a symbolic link" "$2/f11g/out"' _ "$(_s279_refused f11g "sandy --login antigravity")" "$_A6_DIR"
 
+# --- (18) agy 1.5.x names its sign-in antigravity-oauth-token-unified (#692) ---------------------
+_a6_bg u18a _s279_go u18a "loginu" GEMINI_API_KEY=$_S279_K "${_S279_ARGS[@]}"
+_a6_bg u18b _s279_go u18b "loginu" SANDY_ANTIGRAVITY_AUTH=oauth "${_S279_ARGS[@]}"
+_a6_bg u18c _s279_go u18c "tulink" GEMINI_API_KEY=$_S279_K "${_S279_ARGS[@]}"
+_a6_join u18a
+_S279_SUM="$(_s279_summary u18a)"
+check "§279(18a) a sign-in saved only as antigravity-cli/antigravity-oauth-token-unified (agy 1.5.x) is the sandbox sign-in: with GEMINI_API_KEY also set, auto passes only the sign-in, as (1), and names the -unified file (mutation: look for antigravity-oauth-token only; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ -n "$2" ] && [ "$3" = "$4" ] && grep -qF "Using the Antigravity sign-in saved in this sandbox (antigravity/gemini/antigravity-cli/antigravity-oauth-token-unified)" "$5/u18a/out"' _ "${_A6_RC:-none}" "$(_a6_agent_args u18a)" "$_S279_SUM" "$_S279_SUM_L" "$_A6_DIR"
+_a6_join u18b
+_S279_SUM="$(_s279_summary u18b)"
+check "§279(18b) SANDY_ANTIGRAVITY_AUTH=oauth with only the -unified file and no key or ADC is not refused and passes nothing, as (1) (mutation: look for antigravity-oauth-token only; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ -n "$2" ] && [ "$3" = "$4" ]' _ "${_A6_RC:-none}" "$(_a6_agent_args u18b)" "$_S279_SUM" "$_S279_SUM_L"
+_a6_join u18c
+_S279_SUM="$(_s279_summary u18c)"
+check "§279(18c) a link at antigravity-oauth-token-unified is not a sign-in: it is named in a warning and auto falls to the key, as (2b) (mutation: count a linked -unified token; rc ${_A6_RC:-none}; got: $_S279_SUM)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && grep -qF "antigravity-cli/antigravity-oauth-token-unified is a symbolic link" "$4/u18c/out"' _ "${_A6_RC:-none}" "$_S279_SUM" "$_S279_SUM_KEY" "$_A6_DIR"
+
 # --- (13) sandy --login antigravity ----------------------------------------------------------
 mkdir -p "$_S279_T/lbin" "$_S279_T/lws" "$_S279_T/lhome"
 cat > "$_S279_T/lbin/docker" <<'STUB'
@@ -39970,7 +39991,16 @@ cat > "$_S279_T/agybin/agy" <<'STUB'
 mkdir -p "$HOME/.gemini/antigravity-cli"; printf 'tok' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"; exit 0
 STUB
 printf '#!/bin/sh\nexit 3\n' > "$_S279_T/agybin2/agy"
-chmod +x "$_S279_T/agybin/agy" "$_S279_T/agybin2/agy"
+mkdir -p "$_S279_T/agybin3" "$_S279_T/agybin4" "$_S279_T/ph3" "$_S279_T/ph4"
+cat > "$_S279_T/agybin3/agy" <<'STUB'
+#!/bin/sh
+mkdir -p "$HOME/.gemini/antigravity-cli"; printf 'tok' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"; : > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified-session"; exit 0
+STUB
+cat > "$_S279_T/agybin4/agy" <<'STUB'
+#!/bin/sh
+mkdir -p "$HOME/.gemini/antigravity-cli"; printf 'tok' > "$HOME/t"; ln -s "$HOME/t" "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"; exit 0
+STUB
+chmod +x "$_S279_T/agybin/agy" "$_S279_T/agybin2/agy" "$_S279_T/agybin3/agy" "$_S279_T/agybin4/agy"
 _s279_pane() {   # [env...] -> the printed pane command of build_antigravity_cmd
     env -i PATH="$PATH" B="$_S279_BA" "$@" bash -c 'eval "$B"; build_antigravity_cmd'
 }
@@ -39981,6 +40011,10 @@ _S279_P1="$(printf '\n' | env -i PATH="$_S279_T/agybin:$PATH" HOME="$_S279_T/ph1
 _S279_P2="$(printf '\n' | env -i PATH="$_S279_T/agybin2:$PATH" HOME="$_S279_T/ph2" bash -c "$_S279_PANE" 2>&1 || true)"
 check "§279(15b) run with a stub agy: one that saves the token reports 'sign-in saved'; one that saves nothing and exits 3 reports 'No Antigravity sign-in was saved (agy exited with code 3)' (got: $_S279_P1 / $_S279_P2)" \
     bash -c 'case "$1" in *"sign-in saved"*) ;; *) exit 1 ;; esac; case "$1" in *"No Antigravity sign-in was saved"*) exit 1 ;; esac; case "$2" in *"No Antigravity sign-in was saved (agy exited with code 3)"*) ;; *) exit 1 ;; esac; exit 0' _ "$_S279_P1" "$_S279_P2"
+_S279_P5="$(printf '\n' | env -i PATH="$_S279_T/agybin3:$PATH" HOME="$_S279_T/ph3" bash -c "$_S279_PANE" 2>&1 || true)"
+_S279_P6="$(printf '\n' | env -i PATH="$_S279_T/agybin4:$PATH" HOME="$_S279_T/ph4" bash -c "$_S279_PANE" 2>&1 || true)"
+check "§279(15e) the pane counts agy 1.5.x's antigravity-oauth-token-unified: a stub agy that saves only that reports 'sign-in saved'; one that leaves a link there reports 'No Antigravity sign-in was saved (agy exited with code 0)' (#692; mutation: check antigravity-oauth-token only; got: $_S279_P5 / $_S279_P6)" \
+    bash -c 'case "$1" in *"sign-in saved"*) ;; *) exit 1 ;; esac; case "$1" in *"No Antigravity sign-in was saved"*) exit 1 ;; esac; case "$2" in *"No Antigravity sign-in was saved (agy exited with code 0)"*) ;; *) exit 1 ;; esac; exit 0' _ "$_S279_P5" "$_S279_P6"
 _S279_P3RC=0; _S279_P3="$(env -i PATH="$PATH" B="$_S279_BA" bash -c 'eval "$B"; _sandy_is_headless=false; build_antigravity_cmd' 2>&1)" || _S279_P3RC=$?
 check "§279(15c) without SANDY_LOGIN_AGENT the pane is the agent command: it starts 'agy ' and holds no 'Sign in to Antigravity' (rc $_S279_P3RC; got: $_S279_P3)" \
     bash -c '[ "$1" = 0 ] && case "$2" in "agy "*) ;; *) exit 1 ;; esac; case "$2" in *"Sign in to Antigravity"*) exit 1 ;; esac; exit 0' _ "$_S279_P3RC" "$_S279_P3"
@@ -40049,7 +40083,7 @@ check "§279(17c) the generated files are current: regen-config-docs, regen-temp
 rm -rf "$_S279_T"
 unset _S279_T _S279_L _S279_K _S279_TOK _S279_ADCJ _S279_ADCP _S279_NOTOOL_NODE _S279_NOTOOL _S279_SUM_L _S279_SUM_KEY _S279_SUM_ADC _S279_CASELIST \
     _S279_PTY _S279_ARGS _S279_SUM _S279_DEFS _S279_A _S279_DL_C _S279_NP _S279_NT _S279_UNIT _S279_U _S279_UF _S279_INO _S279_UO _S279_U2 _S279_UO2 _S279_TMPL \
-    _S279_LOOP _S279_LO _S279_APPLY _S279_LEAK _S279_OUTS _S279_ENVF _S279_PS _S279_LG _S279_BA _S279_PANE _S279_P1 _S279_P2 _S279_P3 _S279_P3RC _S279_P4 _c
+    _S279_LOOP _S279_LO _S279_APPLY _S279_LEAK _S279_OUTS _S279_ENVF _S279_PS _S279_LG _S279_BA _S279_PANE _S279_P1 _S279_P2 _S279_P3 _S279_P3RC _S279_P4 _S279_P5 _S279_P6 _c
 unset -f _s279_launch _s279_pty _s279_kill_tree _s279_bounded _s279_settings _s279_fx _s279_go _s279_go_pty _s279_mp _s279_keys _s279_summary _s279_adc_src _s279_ran \
     _s279_refused _s279_started _s279_v16_ok _s279_block_gone _s279_load _s279_vc _s279_9 _s279_unit _s279_lg _s279_carrier _s279_pane _s279_one_cred
 _a6_done

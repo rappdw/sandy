@@ -170,7 +170,7 @@ No other provider key reaches a Mirror sandbox. To use Mirror's web search or Op
 
 | Credential | How | Notes |
 |---|---|---|
-| Google sign-in | `sandy --login antigravity` in the workspace | Kept in this project's sandbox. A sign-in on your host cannot be reused: agy keeps it in the OS keyring |
+| Google sign-in | `sandy --login antigravity` in the workspace | Kept in this project's sandbox (`antigravity-cli/antigravity-oauth-token-unified` since agy 1.5; sandy also accepts the older `antigravity-oauth-token`). A sign-in on your host cannot be reused: agy keeps it in the OS keyring |
 | API key | `GEMINI_API_KEY` in `.sandy/.secrets` or the environment | Sandy also sets `modelProvider: "gemini"` in agy's settings, which agy needs to use the key |
 | ADC | `gcloud auth application-default login` on the host | Mounted read-only, with `AGY_ADC_AUTH=true` |
 
