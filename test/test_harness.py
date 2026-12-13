@@ -730,6 +730,52 @@ class HostSections(unittest.TestCase):
             for pid in (root / 'pids').read_text().split():
                 self.assert_gone(int(pid))
 
+    def test_interrupt_while_a_finished_section_is_cleaned_up_still_prints_it(self):
+        # #696: an interrupt that lands while finish() removes a passing section's
+        # files must not drop that section. discard() raises the interrupt itself,
+        # so the window is hit every time rather than by timing.
+        if self.BASH_MAJOR < 5:
+            self.skipTest('the host group needs bash 5 or newer on PATH')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            script = self.fixture(directory, 'section "§1: passes"\ncheck "fine" true\n'
+                                             'section "§2: hangs"\ncheck "before the hang" true\n'
+                                             'sleep 300 &\necho "$$ $!" > ' + str(root / 'pids') + '\nwait\n')
+            program = ('import sys, time, suite_runner\n'
+                       'suite_runner.GROUPS = {"host": ["bash", sys.argv[1]]}\n'
+                       'pids, real = suite_runner.Path(sys.argv[3]), suite_runner.SectionRun.discard\n'
+                       'def discard(self, home, paths):\n'
+                       '    if not getattr(self, "interrupted", False):\n'
+                       '        self.interrupted = True\n'
+                       '        while not pids.exists():\n'
+                       '            time.sleep(0.05)\n'
+                       '        raise KeyboardInterrupt\n'
+                       '    real(self, home, paths)\n'
+                       'suite_runner.SectionRun.discard = discard\n'
+                       'sys.argv = ["runner", "--only", "host", "--jobs", "2", "--log-dir", sys.argv[2]]\n'
+                       'sys.exit(suite_runner.main())\n')
+            runner = subprocess.Popen([suite_runner.sys.executable, '-c', program, str(script), str(root / 'logs'),
+                                       str(root / 'pids')],
+                                      cwd=ROOT / 'test', stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                      start_new_session=True)
+            try:
+                output, errors = runner.communicate(timeout=60)
+            finally:
+                if runner.poll() is None:
+                    os.killpg(runner.pid, signal.SIGKILL)
+            output = self.plain(output)
+            self.assertNotEqual(runner.returncode, 0)
+            self.assertIn('KeyboardInterrupt', errors)
+            # Mutation: registering the job after discard() prints [2] alone.
+            self.assertEqual(self.headers(output), [1, 2])
+            self.assertIn('✓ fine', output)
+            self.assertNotIn('§1: interrupted', output)
+            self.assertIn('✗ section (2 of 2) §2: interrupted', output)
+            self.assertIn('host group interrupted: 1 of 2 sections finished, 1 stopped while running, 0 not started',
+                          output)
+            for pid in (root / 'pids').read_text().split():
+                self.assert_gone(int(pid))
+
     def test_bash_older_than_5_is_refused_once_and_clearly(self):
         with tempfile.TemporaryDirectory() as directory:
             script = self.fixture(directory, 'section "§1: one"\ncheck "one" true\n'

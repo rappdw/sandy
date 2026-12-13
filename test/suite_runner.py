@@ -389,8 +389,10 @@ class SectionRun:
                     job.kill_at = now
                     signal_group(job.process.pid, signal.SIGKILL)
                 continue
-            self.running.remove(job)
+            # Finished first, then out of running: an interrupt between the two
+            # finds it in one list or the other, never in neither (#696).
             self.finish(job, code)
+            self.running.remove(job)
 
     def finish(self, job, code):
         """Read what a section left, decide how it ended, and remove what a passing one needs no more."""
@@ -415,12 +417,15 @@ class SectionRun:
             job.text = ""
         if job.reason:
             job.text += "  \033[0;31m✗ {}: {}\033[0m\n".format(self.name(job.section), job.reason)
+        # Registered before any of its files go: once its script is gone the
+        # section is in finished, so an interrupt during the removals below
+        # still prints it and counts it (#696).
+        self.finished[job.section.position] = job
         paths["counts"].unlink(missing_ok=True)
         if not job.failed():
             paths["script"].unlink(missing_ok=True)
             paths["out"].unlink(missing_ok=True)
         self.discard(job.home, paths)
-        self.finished[job.section.position] = job
 
     def discard(self, home, paths):
         try:
@@ -472,7 +477,8 @@ class SectionRun:
 
     def stop(self):
         """An interrupt: end every running section's process group, then print what there is."""
-        stopped = list(self.running)
+        # A job poll() finished but had not yet taken out of running is done, not stopped.
+        stopped = [job for job in self.running if job.section.position not in self.finished]
         for job in stopped:
             signal_group(job.process.pid, signal.SIGTERM)
         deadline = time.monotonic() + KILL_GRACE
