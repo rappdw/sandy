@@ -150,6 +150,14 @@ launch on 2.14.0 rebuilds the base image; until then activity stays `null`.
 sandy --print-state light | jq '.running_containers[] | {sandbox, activity}'
 ```
 
+### Mapping paths an agent prints (`container_workspace_path`, 2.14.0)
+
+Every entry of `running_containers[]` in `sandy --print-state` and `sandy --print-state light` has `container_workspace_path`: the path the session's workspace is mounted at inside the container (the `workspace` its `/etc/sandy-session.json` reports, and its working directory). Sandy reads it from that launch's own marker copy rather than working it out, so it stays right if the mount rule changes. To map a path P the agent printed to the host, join the entry to `sandboxes[]` on `sandbox` and take its `workspace_path`: P maps to `workspace_path` plus the rest only when P is `container_workspace_path` followed by the end of the string or a `/` (`/home/sandy/dev/p` matches `/home/sandy/dev/p/x`, not `/home/sandy/dev/proj`); leave every other path alone. Two caveats: `workspace_path` is sandy's canonical spelling (on macOS `/Users/...`, and an older record may hold `/System/Volumes/Data/...`), so the mapped path can be spelled differently from what you typed while naming the same file; and paths outside the workspace (`/home/sandy/.claude/...`, `/tmp/...`) are not mapped. The field is `null` for a container from an older sandy and for a proxy sidecar, and `null` does not depend on `node`.
+
+```sh
+sandy --print-state light | jq '.running_containers[] | {sandbox, container_workspace_path}'
+```
+
 ### Remote access: what sandy covers, and what sits below it
 
 Three things get conflated when sandy runs on a remote machine (an always-on

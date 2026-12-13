@@ -30,7 +30,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 14 | macOS: a session that leaves `.git/config` alone unlocks it at the end | #670 | operator's Mac probe | done |
 | — | **Stop:** the operator released 2.13.1 and bumped `build` to `2.14.0-dev`. Step 15 is additive and ships in **2.14.0** (D15) | | | |
 | 15 | `--print-state` publishes each running session's agent activity | #685 | — | done |
-| 16 | `--print-state` publishes each running container's in-container workspace path | #689 | 15 | todo |
+| 16 | `--print-state` publishes each running container's in-container workspace path | #689 | 15 | done |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
 existing numbers never move. Only the operator adds a row.

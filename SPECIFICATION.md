@@ -386,7 +386,7 @@ A supervised entry's own state directory is `/opt/sandy/feature-state/<feature>`
 | `sandy.daemon_pid` | the host supervisor's pid |
 | `sandy.updated_at` | UTC time, present only on a restart made by `--update-sessions` |
 
-Other `sandy.*` labels (`sandy.managed`, `sandy.role` (run-time: `agent` or `proxy`), `sandy.launch_id` (run-time, 2.14.0, #685: on every agent run, daemon, headless or terminal, never on the proxy; the value of the run's `-e SANDY_LAUNCH_ID`, which `--print-state` reads from the same `docker ps` it already makes to tie a container to the activity records it wrote), `sandy.provision_id`, `sandy.provisioned_at`, the image labels `sandy.feature_entries`, `sandy.proxy_src` and `sandy.proxy_epoch`) are internal; the proxy's two are published through `--print-state` as `proxy_image_src`/`proxy_image_epoch`.
+Other `sandy.*` labels (`sandy.managed`, `sandy.role` (run-time: `agent` or `proxy`), `sandy.launch_id` (run-time, 2.14.0, #685: on every agent run, daemon, headless or terminal, never on the proxy; the value of the run's `-e SANDY_LAUNCH_ID`, which `--print-state` reads from the same `docker ps` it already makes to tie a container to the activity records it wrote; it also uses it to find that launch's marker copy for `running_containers[].container_workspace_path`, #689), `sandy.provision_id`, `sandy.provisioned_at`, the image labels `sandy.feature_entries`, `sandy.proxy_src` and `sandy.proxy_epoch`) are internal; the proxy's two are published through `--print-state` as `proxy_image_src`/`proxy_image_epoch`.
 
 **Also a contract, but documented elsewhere:**
 - the in-container session marker at `/etc/sandy-session.json` (its host copy is private; use `--print-state`);
@@ -2885,6 +2885,8 @@ Plain text file at `$SANDY_HOME/.skill_version_<pack>`:
 Example: `a1b2c3d4e5f6` (commit SHA) or `v1.2.3` (release tag). Updated whenever a newer version is resolved from GitHub.
 
 ### C.9 `sandy-session.json` (Self-Attestation Marker)
+
+`workspace` is also published per running container by `sandy --print-state` as `running_containers[].container_workspace_path` (2.14.0, #689). It is read, in bash with no process, from the per-launch copy `launch/<id>/sandy-session.json` that the container's `sandy.launch_id` label names, and re-validated (absolute, at most 4096 bytes, well-formed UTF-8, no control byte, quote or backslash, no empty, `.` or `..` component, no trailing `/`); anything else, or no copy, is `null`. It is never computed from the mount rule. See SPEC_INTROSPECTION.md.
 
 Written to `$SANDBOX_DIR/sandy-session.json` on every launch (the host-side copy `--print-state` reads) and bind-mounted read-only at `/etc/sandy-session.json` from a per-launch copy, `$SANDBOX_DIR/launch/<id>/sandy-session.json` (#400: a path no container has seen; see Appendix E.16a). The single authoritative in-container proof that the agent is inside sandy.
 
