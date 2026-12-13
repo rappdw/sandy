@@ -6813,6 +6813,8 @@ console.log("ok\t" + (typeof v === "string" ? JSON.stringify(v) : JSON.stringify
 _SANDY_ACT_STATES="waiting working idle ended"
 _SANDY_ACT_AGENTS="claude codex"
 _SANDY_ACT_DETAILS="permission_prompt idle_prompt"
+# running_containers[].container_workspace_path (#689): the length cap, in bytes.
+_SANDY_CWP_MAX=4096
 
 # "a b c" -> ["a","b","c"] (no fork). Sets _SANDY_ACT_JL.
 _sandy_act_jlist_v() {
@@ -7018,23 +7020,89 @@ _sandy_ps_act_reg() {
     [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ]
 }
 
+# --- running_containers[].container_workspace_path (#689) -----------------
+# True when $1 is a usable in-container workspace path: absolute, at most
+# _SANDY_CWP_MAX bytes, no quote, backslash, control byte or DEL, no empty, .
+# or .. component and no trailing slash (except "/" itself), and well-formed
+# UTF-8. Judged on bytes; starts no process.
+_sandy_ps_cwp_valid() {
+    local LC_ALL=C s="$1" H=$'\x80'-$'\xbf'
+    [ -n "$s" ] && [ "${#s}" -le "$_SANDY_CWP_MAX" ] || return 1
+    case "$s" in /*) ;; *) return 1 ;; esac
+    case "$s" in *[$'\x01'-$'\x1f'$'\x7f''"\']*) return 1 ;; esac
+    if [ "$s" != "/" ]; then
+        case "$s" in */) return 1 ;; esac
+        case "$s/" in *//*|*/./*|*/../*) return 1 ;; esac
+    fi
+    case "$s" in *[!$'\x01'-$'\x7f']*) ;; *) return 0 ;; esac
+    while [ -n "$s" ]; do
+        case "$s" in
+            [$'\x01'-$'\x7f']*) s="${s:1}" ;;
+            [$'\xc2'-$'\xdf'][$H]*) s="${s:2}" ;;
+            $'\xe0'[$'\xa0'-$'\xbf'][$H]*) s="${s:3}" ;;
+            [$'\xe1'-$'\xec'$'\xee'$'\xef'][$H][$H]*) s="${s:3}" ;;
+            $'\xed'[$'\x80'-$'\x9f'][$H]*) s="${s:3}" ;;
+            $'\xf0'[$'\x90'-$'\xbf'][$H][$H]*) s="${s:4}" ;;
+            [$'\xf1'-$'\xf3'][$H][$H][$H]*) s="${s:4}" ;;
+            $'\xf4'[$'\x80'-$'\x8f'][$H][$H]*) s="${s:4}" ;;
+            *) return 1 ;;
+        esac
+    done
+    return 0
+}
+
+# Reads the workspace of one launch's marker copy (a host-written file, already
+# known to be a regular file reached through real directories). Sets
+# _SANDY_CWP_V to the JSON text of the value, or null. One builtin read of the
+# first 8 KiB: no process. Always returns 0.
+_sandy_ps_cwp_read_v() {
+    local LC_ALL=C _t="" _rc=0 _k _r _v
+    _SANDY_CWP_V=null
+    IFS= read -r -d '' -n 8192 _t 2>/dev/null < "$1" || _rc=$?
+    case "$_rc" in
+        0) [ "${#_t}" -eq 8192 ] || return 0 ;;
+        1) ;;
+        *) return 0 ;;
+    esac
+    case "$_t" in $'{\n  "schema": 1,\n'*) ;; *) return 0 ;; esac
+    _k=$'\n  "workspace": "'
+    case "$_t" in *"$_k"*) ;; *) return 0 ;; esac
+    _r="${_t#*"$_k"}"
+    case "$_r" in *"$_k"*) return 0 ;; esac
+    case "$_r" in *$'\n'*) ;; *) return 0 ;; esac
+    _v="${_r%%$'\n'*}"
+    case "$_v" in *'",') ;; *) return 0 ;; esac
+    _v="${_v%??}"
+    _sandy_ps_cwp_valid "$_v" || return 0
+    _SANDY_CWP_V="\"$_v\""
+    return 0
+}
+
+# The ,"container_workspace_path":... member for one running_containers[] entry.
+_sandy_ps_cwp_emit() {
+    if [ -n "$1" ]; then printf ',"container_workspace_path":%s' "${_SANDY_CWP[$1]:-null}"; else printf ',"container_workspace_path":null'; fi
+}
+
 # Reads the activity of every running container that carries a launch label,
 # in ONE pass: ONE node process for all of them (none when nothing qualifies,
 # and none when node is not on PATH: every activity is then null). No docker
 # call. Fills _SANDY_ACT[container id] = activity JSON | null.
+# The same row pass also fills _SANDY_CWP[container id] (#689): the launch's
+# marker-copy workspace, read in bash with no process, so it needs no node and
+# does not depend on an activity record (it runs before both of those exits).
 # Args: the docker ps lines (already filtered), one per line.
 # Only node projects: it opens each record O_NONBLOCK and judges it by fstat, so
 # an agent-writable record swapped for a FIFO costs nothing. A parser that can
 # only open blocking (jq) would need a bounded copy step whose child can outlive
 # the bound, so there is no jq path (a follow-up issue).
 _sandy_ps_activity_prefetch() {
-    declare -gA _SANDY_ACT=()
-    local _rows="$1" _line _cid _cname _csess _lab _sb _root _c _x _m _p _i
+    declare -gA _SANDY_ACT=() _SANDY_CWP=()
+    local _have_node="" _rows="$1" _line _cid _cname _csess _lab _sb _root _c _x _m _p _i
     local _cand=() _spec="" _out _ocid _ojson _prog _bound=10 _specf _k _pp _idx _f
     local -A _sent=()
     local _rl=() _rc=() _rx=() _rm=()
     [ -n "$_rows" ] || return 0
-    command -v node >/dev/null 2>&1 || return 0
+    command -v node >/dev/null 2>&1 && _have_node=1
     _root="$SANDY_HOME/sandboxes"
     # pass 1: the rows that qualify, and their candidate files
     while IFS= read -r _line; do
@@ -7048,12 +7116,17 @@ _sandy_ps_activity_prefetch() {
         _sandy_ps_row_sandbox_v "$_cname" "$_csess"; _sb="$_SANDY_SB"
         case "$_sb" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) continue ;; esac
         [ -d "$_root/$_sb" ] && [ ! -L "$_root/$_sb" ] || continue
+        _m=""
+        if _sandy_ps_act_reg "$_root/$_sb/launch/$_lab/sandy-session.json" "$_root/$_sb/launch" "$_root/$_sb/launch/$_lab"; then
+            _m="$_root/$_sb/launch/$_lab/sandy-session.json"
+            _sandy_ps_cwp_read_v "$_m"; _SANDY_CWP["$_cid"]="$_SANDY_CWP_V"
+        fi
+        [ -n "$_have_node" ] || continue
         case "$_root" in *$'\t'*|*$'\n'*) continue ;; esac
-        _c=""; _x=""; _m=""
+        _c=""; _x=""
         _sandy_ps_act_reg "$_root/$_sb/claude/activity/activity-latest.json" "$_root/$_sb/claude" "$_root/$_sb/claude/activity" && _c="$_root/$_sb/claude/activity/activity-latest.json"
         _sandy_ps_act_reg "$_root/$_sb/codex/activity/activity-latest.json" "$_root/$_sb/codex" "$_root/$_sb/codex/activity" && _x="$_root/$_sb/codex/activity/activity-latest.json"
         [ -n "$_c$_x" ] || continue
-        _sandy_ps_act_reg "$_root/$_sb/launch/$_lab/sandy-session.json" "$_root/$_sb/launch" "$_root/$_sb/launch/$_lab" && _m="$_root/$_sb/launch/$_lab/sandy-session.json"
         _rl+=("$_cid|$_lab"); _rc+=("$_c"); _rx+=("$_x"); _rm+=("$_m")
         _cand+=("$_c")
     done <<< "$_rows"
@@ -7509,6 +7582,9 @@ _sandy_emit_schema() {
     printf ','; _json_kv supported_schema_versions "[$SANDY_SCHEMA_VERSION]"
     printf ','; _json_kv deprecated_schema_versions '[]'
     printf '}'
+
+    # container_workspace_path (#689): the length cap of the published value.
+    printf ',"container_workspace_path":{"since":"2.14.0","max_bytes":%s}' "$_SANDY_CWP_MAX"
 
     printf '}\n'
 }
@@ -9131,6 +9207,7 @@ EOF_FEATURE_ENTRIES
                 printf ','; _json_kv_str started_at "$_cstarted"
                 _sandy_emit_container_daemon_fields "$_cid" "$_cname" "$_cdaemon" "$_csession" "$_cupdated"
                 _sandy_ps_activity_emit "$_cid"
+                _sandy_ps_cwp_emit "$_cid"
                 printf '}'
             done < <(printf '%s\n' "$_ps_out" | grep -E '(^|[|])sandy[_-]|[|]sandy-' || true)
             printf ']'
@@ -9207,6 +9284,7 @@ EOF_FEATURE_ENTRIES
                 printf ','; _json_kv_str started_at "$_cstarted"
                 _sandy_emit_container_daemon_fields "$_cid" "$_cname" "$_cdaemon" "$_csession" "$_cupdated"
                 _sandy_ps_activity_emit "$_cid"
+                _sandy_ps_cwp_emit "$_cid"
                 printf ','; printf '"image_stale":%s' "$(_sandy_image_stale "$_cid")"
                 printf '}'
             done < <(printf '%s\n' "$_ps_out" | grep -E '(^|[|])sandy[_-]|[|]sandy-' || true)

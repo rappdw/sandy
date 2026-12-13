@@ -292,7 +292,8 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
     "current_schema_version": 4,
     "supported_schema_versions": [4],
     "deprecated_schema_versions": []
-  }
+  },
+  "container_workspace_path": {"since": "2.14.0", "max_bytes": 4096}
 }
 ```
 
@@ -388,6 +389,7 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
            "since": "2026-04-20T14:02:10Z", "last_event_ts": "2026-04-20T14:02:10Z", "subagents_active": 0, "detail": "permission_prompt"}
         ]
       },
+      "container_workspace_path": "/home/sandy/dev/zork",
       "image_stale": false
     },
     {
@@ -400,6 +402,7 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
       "attached_clients": null,
       "updated_at": null,
       "activity": null,
+      "container_workspace_path": null,
       "image_stale": true
     }
   ],
@@ -567,6 +570,42 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
 > nothing and reads as unknown. A parser that stalls, exits non-zero or
 > prints nothing leaves every `activity` `null` for that call, and `--print-state` still prints its whole
 > document with nothing on stderr.
+
+> **`container_workspace_path`** (per `running_containers[]` entry, both modes,
+> added additively in `2.14.0`, #689; `schema_version` stays `4`; `--print-schema` has
+> a top-level `container_workspace_path` object with `since` and `max_bytes`). A JSON
+> string or `null`: the absolute path the container's workspace is mounted at inside
+> the container. It equals `workspace` in that container's `/etc/sandy-session.json`
+> and is the container's working directory. It is read from that launch's own copy of
+> the marker (`launch/<id>/sandy-session.json`, found through the container's
+> `sandy.launch_id` label) and re-validated, **never computed from sandy's mount
+> rule**, which is not a contract and may change. The value is well-formed UTF-8 with
+> no control characters, at most 4096 bytes, with no empty, `.` or `..` component and
+> no trailing `/` (except `/` itself); it is published as the marker holds it, with
+> no Unicode normalisation. It is `null` when unknown: a container from a sandy
+> before 2.14.0 or a foreign one (no valid launch label), **a proxy sidecar** (it has
+> no launch label; tell proxies apart by `image` or `name`), a missing or unsafe
+> sandbox, launch directory or copy (a link, a non-regular file), or a marker or value
+> that fails validation. `null` never depends on `node` or `jq`, or on whether
+> activity records exist: the read is one bounded builtin read of the copy's first
+> 8 KiB, with no process and no docker call.
+>
+> **Joining a path an agent printed to the host.** Join the entry to `sandboxes[]` on
+> `sandbox` to get the host `workspace_path`. A path P maps to `workspace_path + REST`
+> only when P is `container_workspace_path + REST` and REST is empty or starts with
+> `/` (the match ends at the end of the string or at a `/`: `/home/sandy/dev/p`
+> matches `/home/sandy/dev/p/x`, not `/home/sandy/dev/proj`; when the value is `/`
+> every absolute path matches). Every other path is left alone.
+>
+> **Caveat: host spelling.** `workspace_path` is sandy's canonical spelling (`pwd -P`;
+> on macOS the system-volume spelling, `/Users/x/...`, for sandboxes written by 2.12.1
+> or later, while an older record may hold `/System/Volumes/Data/...`). The mapped path
+> can be spelled differently from what the user typed (a link, the data-volume
+> spelling, letter case on a case-insensitive volume); it still names the same file.
+>
+> **Caveat: paths outside the workspace are not mapped.** `/home/sandy/.claude/...`,
+> `/tmp/...` and the like have no host equivalent, or a different one; this field says
+> nothing about them.
 
 > **`image_stale`** (per `running_containers[]` entry, **FULL MODE ONLY**,
 > added additively in `1.2.0`, #41 — no `schema_version` bump; powers `sandy
@@ -1052,7 +1091,8 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
 > (2.14.0, #685) is the opposite case: it needs a JSON parse too, but light mode
 > *does* compute it, because a poller wants it. It costs no docker call; one
 > parser process per call (bounded, see `activity`), only when a running container carries
-> a launch label (see `activity`). Every other
+> a launch label (see `activity`). `running_containers[].container_workspace_path`
+> (2.14.0, #689) is identical in both modes, costs no process and needs no `node`. Every other
 > non-docker field is still identical between modes. The
 > arg is **forward-compatible**: any value other than `light` (including
 > none, and an older sandy that ignored `$2`) yields full mode, so a
@@ -1237,6 +1277,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 ## Schema versioning
 
 - **`2.14.0` (#685):** additive, so `schema_version` stays `4`. Every `running_containers[]` entry in both `--print-state` modes gains `activity` (right after `updated_at`; `null` or `{summary, since, sessions}`, see the `activity` paragraph above), and `--print-schema` gains a top-level `activity` object (`since`, `states`, `agents`, `details`), between `manifest` and `compatibility`. A consumer that treats `states`/`agents`/`details` as closed sets must accept new values only after a later release adds them. No field is removed or reshaped.
+- **`2.14.0` (#689):** additive, so `schema_version` stays `4`. Every `running_containers[]` entry in both `--print-state` modes gains `container_workspace_path` (right after `activity`; a string or `null`, see the `container_workspace_path` paragraph above), and `--print-schema` gains a top-level `container_workspace_path` object (`since`, `max_bytes`) after `compatibility`. No field is removed or reshaped.
 - **`2.13.0` (#611):** additive, so `schema_version` stays `4`. `--print-schema`'s `agents[]` gains an `antigravity` object (image `sandy-antigravity`, `features: []`, `stability: "experimental"`, `credentials.probe_order` `["sandbox_oauth_token","GEMINI_API_KEY","host_adc"]`; the entry names may still change before 2.13.0 ships), and `--print-state`'s `installed_images` can name `sandy-antigravity`. The agent launches (experimental). Also additive (credentials step): the config key `SANDY_ANTIGRAVITY_AUTH` (`enum:auto,oauth,api_key,adc`, default `auto`, `experimental`, passive, ordered) appears in `config.passive_keys` with the `GEMINI_API_KEY` description extended, and the `--login` `cli_flags` description now names `antigravity`. No field is removed or reshaped, and `all` does not include it. Also additive (agent command step): the passive config key `ANTIGRAVITY_MODEL` (`string`, pattern `^[^-]`, `experimental`) appears in `config.passive_keys`; the descriptions of `SANDY_EFFORT`, `SANDY_SKIP_PERMISSIONS` and `SANDY_AGENT_ARGS` and of the `--new` and `--resume` `cli_flags` name antigravity; and `--print-state`'s `agent_args_files` gains an `antigravity` boolean, always present.
 - **`2.13.0` (#611, first-run step):** additive, so `schema_version` stays `4`. `protected_paths` gains values only: `files` gains `.gemini/config.json` and `hooks.json`, `mcp_config.json` and `plugins.json` in each of `.agents/`, `.agent/`, `_agents/` and `_agent/` (13 paths), and `dirs_always_mount` gains `.agents/plugins`, `.agent/plugins`, `_agents/plugins` and `_agent/plugins` (before `.github/workflows`, which stays last), as `.mirror` did in 2.9.0. A consumer that treats these lists as a closed set must accept the new values. No field is added, removed or reshaped.
 - **`2.13.0` (#635):** `SANDY_AGENT`'s `description` in `--print-schema` says the `all` alias is deprecated (removal in 3.0.0). No field is added, removed or reshaped, and `SANDY_AGENT`'s `stability` stays `stable` (the key is not deprecated, one of its values is), so `schema_version` stays `4`. The alias was never an `agents[]` entry or an enum value.

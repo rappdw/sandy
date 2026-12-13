@@ -43778,6 +43778,409 @@ unset _S287_D _S287_RC _S287_ST _S287_DESC _S287_DET _S287_ENV _S287_HF _S287_DF
 unset -f _s287_pair
 echo ""
 
+section "§288: --print-state publishes each running container's in-container workspace path (#689): read from that launch's marker copy, never from the mount rule; validated; null when unknown, proxies included; with or without node; no docker call or process added"
+# ============================================================
+# The reader, the validator, the emission, the label wiring and the marker
+# printf are real. Docker is a stub that prints 8-field ps rows and logs every
+# call. Marker copies are written by the test in sandy's layout; case E proves
+# that layout against a marker the real printf wrote. One fixture $SANDY_HOME
+# holds every case. A real container is not exercised: that its
+# /etc/sandy-session.json and mount match the value is the operator's check.
+_fx_schema
+_fx_a6
+_S288_D="$(mktemp -d)"; _S288_D="$(cd "$_S288_D" && pwd -P)"
+mkdir -p "$_S288_D/stub" "$_S288_D/w"
+cat > "$_S288_D/stub/docker" <<'EOF'
+#!/bin/sh
+mkdir -p "$S288_LOG/docker"
+for a in "$@"; do printf '%s\0' "$a"; done > "$S288_LOG/docker/$$"
+case "$1" in ps) cat "$S288_ROWS" ;; esac
+exit 0
+EOF
+chmod +x "$_S288_D/stub/docker"
+cat > "$_S288_D/drive.py" <<'PYEOF'
+import json, os, shutil, signal, subprocess, sys
+
+SANDY = os.environ["S288_SANDY"]
+WORK = os.path.realpath(sys.argv[1])
+OUTF = sys.argv[2]
+STUB = os.path.join(WORK, "..", "stub")
+BASH = shutil.which("bash")
+RESULTS = []
+UTF8 = os.environ.get("S288_UTF8", "")
+
+
+def res(desc, ok, detail=""):
+    RESULTS.append("%s\t%s\t%s" % ("ok" if ok else "FAIL", desc, str(detail).replace("\n", " ")[:500]))
+
+
+def farm(name, drop, shim=()):
+    dest = os.path.join(WORK, "farm-" + name)
+    os.makedirs(dest)
+    seen = set()
+    for d in os.environ["PATH"].split(":"):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            p = os.path.join(d, n)
+            if n in seen or n in drop or n in ("docker", "tmux"):
+                continue
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                seen.add(n)
+                os.symlink(p, os.path.join(dest, n))
+    for t in shim:
+        if t in seen:
+            real = os.path.realpath(os.path.join(dest, t))
+            os.unlink(os.path.join(dest, t))
+            with open(os.path.join(dest, t), "w") as f:
+                f.write('#!/bin/sh\necho %s >> "$S288_SPAWN"\nexec "%s" "$@"\n' % (t, real))
+            os.chmod(os.path.join(dest, t), 0o755)
+    return dest
+
+
+SHIMS = "tail sed cat grep awk stat basename head tr wc cut sort uname id date dirname du node jq python3 mktemp".split()
+FARMS = {"both": farm("both", ()), "nonode": farm("nonode", ("node",)), "none": farm("none", ("node", "jq")),
+         "count": farm("count", (), SHIMS)}
+RUNN = [0]
+
+
+def dcalls(ld):
+    d = os.path.join(ld, "docker")
+    return len(os.listdir(d)) if os.path.isdir(d) else 0
+
+
+def run(home, rows, kind="both", mode="light", timeout=60, extra=None):
+    RUNN[0] += 1
+    ld = os.path.join(WORK, "log%d" % RUNN[0])
+    os.makedirs(ld)
+    rf = os.path.join(ld, "rows")
+    open(rf, "w").write("".join(r + "\n" for r in rows))
+    sp = os.path.join(ld, "spawn")
+    open(sp, "w").close()
+    env = {"HOME": os.path.join(WORK, "h"), "PATH": STUB + ":" + FARMS[kind], "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+           "SANDY_HOME": home, "SANDY_HOST_ID": "h", "S288_LOG": ld, "S288_ROWS": rf, "S288_SPAWN": sp}
+    env.update(extra or {})
+    os.makedirs(env["HOME"], exist_ok=True)
+    p = subprocess.Popen([BASH, SANDY, "--print-state", mode], env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+        hung = False
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out, err = p.communicate()
+        hung = True
+    r = {"rc": p.returncode, "err": err.decode(), "log": ld, "hung": hung, "doc": None, "c": {}, "order": {},
+         "calls": dcalls(ld), "spawns": len([l for l in open(sp).read().split("\n") if l])}
+    try:
+        r["doc"] = json.loads(out.decode(), object_pairs_hook=lambda kv: kv)
+        d = json.loads(out.decode())
+        for c in d["running_containers"] or []:
+            r["c"][c["id"]] = c
+        for item in r["doc"]:
+            if item[0] == "running_containers" and item[1]:
+                for c in item[1]:
+                    r["order"][dict(c)["id"]] = [k for k, _ in c]
+    except (ValueError, TypeError, KeyError):
+        r["doc"] = None
+    return r
+
+
+def sound(r):
+    return r["doc"] is not None and r["rc"] == 0 and r["err"] == "" and not r["hung"]
+
+
+def row(cid, name, label="", session=""):
+    r = "%s|%s|sandy-claude|2026-12-12 18:00:00 +0000 UTC||%s|" % (cid, name, session)
+    return r + ("|" + label if label is not None else "")
+
+
+def marker(ws):
+    return (b'{\n  "schema": 1,\n  "sandy_version": "2.14.0",\n  "egress_mode": "off",\n  "workspace": "' + ws
+            + b'",\n  "sandbox_name": "x",\n  "host_uid": 1\n}\n')
+
+
+def put(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+H = os.path.join(WORK, "home")
+SB = os.path.join(H, "sandboxes")
+os.makedirs(SB)
+RH = os.path.join(WORK, "h")    # the HOME of every --print-state run
+CASES = []  # (desc, cid, expected)
+N = [0]
+
+
+def sandbox(name):
+    os.makedirs(os.path.join(SB, name), exist_ok=True)
+    return os.path.join(SB, name)
+
+
+def case(desc, expect, data, L="Lc", rowlabel=True, rowname=None, extra=None, session="", mk=True, label_override=None):
+    N[0] += 1
+    cid = "c%03d" % N[0]
+    sb = "t%03d-aaaaaaaa" % N[0]
+    b = sandbox(sb)
+    if mk and data is not None:
+        put(os.path.join(b, "launch", L, "sandy-session.json"), data)
+    lab = label_override if label_override is not None else (L if rowlabel else None)
+    CASES.append((desc, cid, row(cid, (rowname or "sandy-{sb}").replace("{sb}", sb), lab, session), expect, sb))
+    return b
+
+
+# ---- C2: the source is the launch's copy ----
+for sbn, ws, other in (("p1", "/home/sandy/dev/p1", None), ("p2", "/srv/p2-elsewhere", None)):
+    b = sandbox(sbn)
+    put(os.path.join(b, "launch", "L1" if sbn == "p1" else "L2", "sandy-session.json"), marker(ws.encode()))
+    put(os.path.join(b, "sandy-session.json"), marker(b"/home/sandy/elsewhere"))
+    put(os.path.join(b, "WORKSPACE.json"), json.dumps({"workspace_path": RH + "/dev/" + sbn}).encode())
+put(os.path.join(SB, "p3", "launch", "L3", "sandy-session.json"), marker(b"/daemon/ws3"))
+put(os.path.join(SB, "p3", "sandy-session.json"), marker(b"/not/this"))
+c2 = [("2a copy beats the sandbox-level marker and WORKSPACE.json", row("a1", "sandy-p1", "L1"), "/home/sandy/dev/p1"),
+      ("2b copy beats the mount rule applied to WORKSPACE.json under the run's HOME", row("a2", "sandy-p2", "L2"), "/srv/p2-elsewhere"),
+      ("2c a daemon row (sandbox from the sandy.session label) reads its own copy", row("a3", "sandy-daemon-xyz", "L3", "p3"), "/daemon/ws3")]
+
+# ---- C3: validation table ----
+V = [("/", "/"), ("/" + "a" * 4095, "/" + "a" * 4095), ("/home/sandy/dev/café", "/home/sandy/dev/café"),
+     ("/home/sandy/Документы/p", "/home/sandy/Документы/p"),
+     ("/a/..b", "/a/..b"), ("/a/\u0800", "/a/\u0800"), ("/a/.b", "/a/.b"), ("/a b", "/a b"), ("/x/\U0001F600", "/x/\U0001F600")]
+INV = [("empty", b""), ("relative", b"rel/x"), ("trailing slash", b"/a/"), ("double slash", b"/a//b"), ("dot component", b"/a/./b"),
+       ("dotdot component", b"/a/../b"), ("trailing dotdot", b"/a/.."), ("lone dot", b"/."), ("4097 bytes", b"/" + b"a" * 4096),
+       ("quote", b'/a"b'), ("backslash", b"/a\\b"), ("tab", b"/a\tb"), ("0x01", b"/a\x01b"), ("0x7f", b"/a\x7fb"),
+       ("lone lead byte", b"/a\xc3"), ("overlong", b"/a\xc0\xaf"), ("E0 overlong", b"/a\xe0\x80\x80"), ("surrogate", b"/a\xed\xa0\x80"), ("0xff", b"/a\xffb"),
+       ("above U+10FFFF", b"/a\xf4\x90\x80\x80")]
+C3 = []
+for w, e in V:
+    case("3 valid " + (w[:20] if len(w) < 40 else "%d bytes" % len(w.encode())), e, marker(w.encode("utf-8")))
+    C3.append(CASES[-1][0])
+for d, w in INV:
+    case("3 null: " + d, None, marker(w))
+
+# ---- C4: null causes, each beside a positive control ----
+good = marker(b"/home/sandy/dev/ok")
+case("4 control: a labelled row with a copy", "/home/sandy/dev/ok", good)
+case("4a a 7-field row (no label)", None, good, rowlabel=False)
+case("4b a proxy row (sandy-proxy-<sandbox>) of a sandbox whose launch copy is valid, with no launch label", None, good, rowlabel=False, rowname="sandy-proxy-{sb}")
+case("4c label with a bad character, whose launch dir holds a valid copy", None, good, L="ab-cd")
+case("4c a 65-character label, whose launch dir holds a valid copy", None, good, L="a" * 65)
+case("4d the label names a launch dir that is gone", None, good, label_override="Lgone")
+case("4e no launch dir under an existing sandbox", None, None, mk=False)
+b = case("4e0 sandbox missing (the directory itself is gone)", None, None, mk=False)
+os.rmdir(b)
+b = case("4e2 sandbox is a link to a directory holding a valid copy under the row's label", None, None, mk=False)
+os.rmdir(b)
+put(os.path.join(WORK, "real-sb", "launch", "Lc", "sandy-session.json"), marker(b"/home/sandy/dev/LEAK"))
+os.symlink(os.path.join(WORK, "real-sb"), b)
+b = case("4f launch is a link", None, None, mk=False)
+os.makedirs(os.path.join(WORK, "real-launch", "Lc"))
+put(os.path.join(WORK, "real-launch", "Lc", "sandy-session.json"), good)
+os.symlink(os.path.join(WORK, "real-launch"), os.path.join(b, "launch"))
+b = case("4f launch/<id> is a link", None, None, mk=False)
+os.makedirs(os.path.join(b, "launch"))
+os.symlink(os.path.join(WORK, "real-launch", "Lc"), os.path.join(b, "launch", "Lc"))
+b = case("4f the copy is a link to a valid copy", None, None, mk=False)
+os.makedirs(os.path.join(b, "launch", "Lc"))
+os.symlink(os.path.join(WORK, "real-launch", "Lc", "sandy-session.json"), os.path.join(b, "launch", "Lc", "sandy-session.json"))
+b = case("4f the copy is a directory", None, None, mk=False)
+os.makedirs(os.path.join(b, "launch", "Lc", "sandy-session.json"))
+b = case("4f the copy is a FIFO", None, None, mk=False)
+os.makedirs(os.path.join(b, "launch", "Lc"))
+os.mkfifo(os.path.join(b, "launch", "Lc", "sandy-session.json"))
+UNREAD = None
+if os.geteuid() != 0:
+    b = case("4g an unreadable copy", None, good)
+    os.chmod(os.path.join(b, "launch", "Lc", "sandy-session.json"), 0)
+else:
+    UNREAD = "running as root"
+case("4h empty marker", None, b"")
+case("4h schema 2", None, good.replace(b'"schema": 1', b'"schema": 2'))
+case("4h CRLF line ends", None, good.replace(b"\n", b"\r\n"))
+case("4h a NUL before the workspace line", None, good.replace(b'  "egress_mode": "off",\n', b'  "egress_mode": "o\x00ff",\n'))
+case("4h a NUL after a valid workspace line", None, good.replace(b'  "sandbox_name": "x",\n', b'  "sandbox_name": "x\x00",\n'))
+case("4h no workspace line", None, good.replace(b'  "workspace": "/home/sandy/dev/ok",\n', b""))
+case("4h two workspace lines", None, good.replace(b'  "workspace": "/home/sandy/dev/ok",\n', b'  "workspace": "/home/sandy/dev/ok",\n  "workspace": "/home/sandy/dev/ok",\n'))
+case("4h the workspace line is the last, with no comma", None,
+     b'{\n  "schema": 1,\n  "sandy_version": "2.14.0",\n  "workspace": "/home/sandy/dev/ok"\n}\n')
+case("4h the workspace line starts after byte 8192", None,
+     b'{\n  "schema": 1,\n  "pad": "' + b"x" * 8200 + b'",\n  "workspace": "/home/sandy/dev/ok",\n}\n')
+# 4200 two-byte characters: 8400 bytes, but only about 4200 characters, so a reader that counts
+# characters (no LC_ALL=C, under the UTF-8 pass) would see the workspace line that starts past byte 8192
+case("4h multibyte text puts the workspace line past byte 8192 though inside 8192 characters", None,
+     b'{\n  "schema": 1,\n  "pad": "' + "\u00e9".encode() * 4200 + b'",\n  "workspace": "/home/sandy/dev/ok",\n}\n')
+case("4i a 200 KiB marker with the workspace on line 5", "/home/sandy/dev/ok", good.replace(b'  "host_uid": 1\n', b'  "host_uid": 1,\n  "pad": "' + b"x" * 200000 + b'"\n'))
+
+# ---- C6: activity unchanged; C5: node independence ----
+b = sandbox("p6")
+put(os.path.join(b, "launch", "L6", "sandy-session.json"), marker(b"/home/sandy/dev/p6"))
+E = {"v": 1, "ts": "2026-12-12T18:00:00Z", "sandbox": "x", "agent": "claude", "session_id": "s1", "session_name": None, "seq": 1,
+     "event": "Stop", "state": "working", "subagents_active": 0, "detail": None, "last_event": "Stop",
+     "last_event_ts": "2026-12-12T18:00:30Z", "subagent_ids": [], "launch_id": "L6", "state_since": "2026-12-12T18:00:01Z"}
+put(os.path.join(b, "claude", "activity", "activity-latest.json"),
+    json.dumps({"v": 1, "launch_id": "L6", "sessions": {"s1": E}}).encode())
+
+# ---- the big run ----
+rows = [c[2] for c in CASES] + [x[1] for x in c2] + [row("a6", "sandy-p6", "L6")]
+rows += [row("", "sandy-p1", "L1")]   # an empty id next to valid rows
+ids_in = [c[1] for c in CASES]
+want = {c[1]: c[3] for c in CASES}
+for d, r, e in c2:
+    want[r.split("|")[0]] = e
+want["a6"] = "/home/sandy/dev/p6"
+descs = {c[1]: c[0] for c in CASES}
+for d, r, e in c2:
+    descs[r.split("|")[0]] = d
+
+locales = [("C", "C")] + ([("UTF-8", UTF8)] if UTF8 else [])
+runs = {}
+for ln, lv in locales:
+    for mode in ("light", "full"):
+        k = (ln, mode)
+        runs[k] = run(H, rows, "both", mode, timeout=120, extra={"LC_ALL": lv, "LANG": lv})
+        r = runs[k]
+        res("0 [%s %s] the document is whole: rc 0, empty stderr, parses, no hang (rc %s, err %r)" % (ln, mode, r["rc"], r["err"][:120]), sound(r), r["err"][:200])
+
+for ln, lv in locales:
+    r = runs[(ln, "light")]
+    rf = runs[(ln, "full")]
+    # a run that did not parse leaves r["c"] empty, so every case below fails on its own line
+    for cid in ids_in + ["a1", "a2", "a3", "a6"]:
+        exp = want[cid]
+        c = r["c"].get(cid)
+        got = c.get("container_workspace_path", "MISSING") if c else "NOENTRY"
+        res("%s [%s]: published %r" % (("1/2/3/4 " + descs[cid]) if cid != "a6" else "6 activity case's path", ln, exp if exp is None or len(exp) < 40 else exp[:20] + "..."),
+            c is not None and got == exp, "got %r" % (got if got is None or len(got) < 80 else got[:60]))
+    # C1 shape, order and light == full
+    shape = all(("container_workspace_path" in c) and (c["container_workspace_path"] is None or isinstance(c["container_workspace_path"], str)) for c in r["c"].values())
+    res("1 [%s] every entry has the key, a string or null" % ln, shape and len(r["c"]) > 40, len(r["c"]))
+    ordl = all(o.index("container_workspace_path") == o.index("activity") + 1 and o[-1] == "container_workspace_path" for o in r["order"].values()) and bool(r["order"])
+    ordf = all(o.index("container_workspace_path") == o.index("activity") + 1 and o[o.index("container_workspace_path") + 1] == "image_stale" for o in rf["order"].values()) and bool(rf["order"])
+    res("1 [%s] the key sits right after activity: last in light, before image_stale in full" % ln, ordl and ordf, "")
+    same = all(rf["c"].get(i, {}).get("container_workspace_path", "X") == c["container_workspace_path"] for i, c in r["c"].items()) and len(rf["c"]) == len(r["c"])
+    res("1 [%s] light and full agree on every entry" % ln, same, "")
+    # C6
+    a6 = r["c"].get("a6", {})
+    res("6 [%s] with node, activity is the record's and the path is the copy's" % ln,
+        isinstance(a6.get("activity"), dict) and a6["activity"].get("summary") == "working" and a6.get("container_workspace_path") == "/home/sandy/dev/p6", a6)
+    # empty id entry
+    e0 = r["c"].get("", {})
+    res("4j [%s] an empty-id row: rc 0, an entry that is null, the valid rows keep their value" % ln,
+        "" in r["c"] and e0.get("container_workspace_path", "X") is None and r["c"]["a1"]["container_workspace_path"] == "/home/sandy/dev/p1", e0)
+if UNREAD:
+    res("4g SKIPPED-note: %s, so chmod 000 cannot make the copy unreadable" % UNREAD, True)
+
+# the FIFO case finished (the run above returned within its bound)
+res("4f the FIFO copy never blocked: the whole run finished", all(not runs[k]["hung"] for k in runs), "")
+
+# C5: the same answers with no node, and with neither node nor jq
+ref = {i: c["container_workspace_path"] for i, c in runs[("C", "light")]["c"].items()}
+for kind in ("nonode", "none"):
+    r = run(H, rows, kind, "light", timeout=120)
+    got = {i: c["container_workspace_path"] for i, c in r["c"].items()}
+    res("5 [%s] every published value is the same as with node (%d entries)" % (kind, len(ref)), sound(r) and got == ref and len(ref) > 40, "")
+    a6 = r["c"].get("a6", {})
+    res("5/6 [%s] activity is null and the path is still its value" % kind, sound(r) and a6.get("activity", "X") is None and a6.get("container_workspace_path") == "/home/sandy/dev/p6", a6)
+# node untouched when no record exists
+nr = [row("a1", "sandy-p1", "L1"), row("a2", "sandy-p2", "L2")]
+r = run(H, nr, "count", "light")
+res("5 with no activity records the node is never started and both values are published", sound(r)
+    and r["c"]["a1"]["container_workspace_path"] == "/home/sandy/dev/p1" and r["c"]["a2"]["container_workspace_path"] == "/srv/p2-elsewhere"
+    and "node" not in open(os.path.join(r["log"], "spawn")).read().split(), r["spawns"])
+
+# C7: docker calls, C9: processes, with and without labels
+b7 = sandbox("p7")
+labs = []
+for i in range(4):
+    put(os.path.join(SB, "q%d" % i, "launch", "Lq%d" % i, "sandy-session.json"), marker(("/home/sandy/dev/q%d" % i).encode()))
+lab_rows = [row("q%d" % i, "sandy-q%d" % i, "Lq%d" % i) for i in range(4)]
+unl_rows = [row("q%d" % i, "sandy-q%d" % i, None) for i in range(4)]
+for mode in ("light", "full"):
+    a = run(H, lab_rows, "both", mode)
+    u = run(H, unl_rows, "both", mode)
+    res("7 [%s] labelled rows with copies make the same number of docker calls as unlabelled ones (%s vs %s)" % (mode, a["calls"], u["calls"]),
+        sound(a) and sound(u) and a["calls"] == u["calls"] and (mode != "light" or a["calls"] == 2)
+        and all(a["c"]["q%d" % i]["container_workspace_path"] == "/home/sandy/dev/q%d" % i for i in range(4))
+        and all(u["c"]["q%d" % i]["container_workspace_path"] is None for i in range(4)), (a["calls"], u["calls"]))
+a = run(H, lab_rows, "count", "light")
+u = run(H, unl_rows, "count", "light")
+res("9 light mode starts no process for the read: 4 labelled rows spawn as many as 4 unlabelled (%s vs %s)" % (a["spawns"], u["spawns"]),
+    sound(a) and sound(u) and a["spawns"] == u["spawns"] and a["c"]["q3"]["container_workspace_path"] == "/home/sandy/dev/q3", (a["spawns"], u["spawns"]))
+
+# C8: eight sandboxes with copies, two rows
+H8 = os.path.join(WORK, "home8")
+for i in range(8):
+    put(os.path.join(H8, "sandboxes", "e%d-aaaaaaaa" % i, "launch", "Le%d" % i, "sandy-session.json"), marker(("/w/e%d" % i).encode()))
+r = run(H8, [row("r3", "sandy-e3-aaaaaaaa", "Le3"), row("r6", "sandy-e6-aaaaaaaa", "Le6")], "both", "light")
+nn = {i: c["container_workspace_path"] for i, c in r["c"].items() if c["container_workspace_path"] is not None}
+res("8 eight sandboxes hold copies, two rows run: exactly those two ids have a value", sound(r) and nn == {"r3": "/w/e3", "r6": "/w/e6"}, nn)
+
+with open(OUTF, "w") as f:
+    f.write("\n".join(RESULTS) + "\n")
+PYEOF
+_S288_UTF8="$(locale -a 2>/dev/null | grep -m1 -i -E '^(c|en_us)\.utf-?8$' || true)"
+[ -n "$_S288_UTF8" ] || skip "§288: no C.UTF-8 or en_US.UTF-8 locale on this host; the UTF-8 runs use C only"
+_S288_RC=0
+( for _v in $(compgen -e); do case "$_v" in SANDY_*|S288_*) unset "$_v" ;; esac; done
+  S288_SANDY="$SCRIPT" S288_UTF8="$_S288_UTF8" python3 -I "$_S288_D/drive.py" "$_S288_D/w" "$_S288_D/results" ) >"$_S288_D/drive.out" 2>&1 </dev/null || _S288_RC=$?
+check "§288(0) the driver ran every case to its end (rc $_S288_RC)" \
+    bash -c '[ "$1" = 0 ] && [ "$(grep -c . "$2")" -gt 100 ] || { tail -20 "$3"; exit 1; }' _ "$_S288_RC" "$_S288_D/results" "$_S288_D/drive.out"
+while IFS=$'\t' read -r _S288_ST _S288_DESC _S288_DET; do
+    [ -n "$_S288_DESC" ] || continue
+    check "§288 $_S288_DESC" bash -c '[ "$1" = ok ] || { printf "%s\n" "$2"; exit 1; }' _ "$_S288_ST" "$_S288_DET"
+done < "$_S288_D/results"
+# (10) end to end: a real launch writes the marker copy; --print-state reads that value back
+_S288_ENV=(SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6)
+mkdir -p "$_A6_DIR/s288-outhome"
+_a6_launch s288-in "${_S288_ENV[@]}" -- -p fixture
+_a6_launch s288-out "${_S288_ENV[@]}" HOME="$_A6_DIR/s288-outhome" -- -p fixture
+_s288_e2e() {   # $1 = CASE  $2 = expected path  $3 = HOME of the --print-state run  -> prints the unmet condition, if any
+    local a l w sb got
+    a="$(_a6_agent_args "$1")"
+    [ -n "$a" ] || { echo "no agent run recorded"; return 1; }
+    l="$(awk 'p=="-e" && index($0,"SANDY_LAUNCH_ID=")==1 {sub(/^SANDY_LAUNCH_ID=/,""); print; exit} {p=$0}' "$a")"
+    w="$(awk 'p=="-w" {print; exit} {p=$0}' "$a")"
+    sb="$(basename "$(_a6_sandbox "$1")")"
+    [ -n "$l" ] && [ -n "$w" ] || { echo "launch id [$l] workdir [$w]"; return 1; }
+    [ "$w" = "$2" ] || { echo "-w is [$w], wanted [$2]"; return 1; }
+    mkdir -p "$_S288_D/e2e-log-$1"
+    printf '%s|sandy-%s|sandy-claude|2026-12-12 18:00:00 +0000 UTC||||%s\n' e2e "$sb" "$l" > "$_S288_D/e2e-log-$1/rows"
+    got="$(env -i HOME="$3" PATH="$_S288_D/stub:$PATH" TMPDIR="${TMPDIR:-/tmp}" SANDY_HOME="$_A6_DIR/$1/sh" SANDY_HOST_ID=h \
+        S288_LOG="$_S288_D/e2e-log-$1" S288_ROWS="$_S288_D/e2e-log-$1/rows" \
+        bash "$SCRIPT" --print-state light 2>"$_S288_D/e2e-log-$1/err" </dev/null \
+        | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["running_containers"][0]["container_workspace_path"])')" || { echo "print-state failed"; return 1; }
+    [ ! -s "$_S288_D/e2e-log-$1/err" ] || { echo "stderr not empty"; return 1; }
+    [ "$got" = "$2" ] || { echo "published [$got], wanted [$2]"; return 1; }
+}
+check "§288(10a) a real launch inside HOME: the marker copy its printf wrote is read back as /home/sandy/ws, equal to its -w (this proves the writer and the reader agree on the layout; the mount rule gives the same value here)" \
+    _s288_e2e s288-in /home/sandy/ws "$_A6_DIR/s288-in"
+check "§288(10b) a real launch of a workspace outside its own HOME is read back as the workspace itself, while the --print-state HOME is a parent of it, so the mount rule would give /home/sandy/s288-out/ws (mutation: compute it from WORKSPACE.json and the mount rule)" \
+    _s288_e2e s288-out "$_A6_DIR/s288-out/ws" "$_A6_DIR"
+# (11) --print-schema
+check "§288(11) --print-schema ends with container_workspace_path {since 2.14.0, max_bytes 4096}, schema_version 4" \
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["container_workspace_path"]=={"since":"2.14.0","max_bytes":4096}; assert list(d)[-1]=="container_workspace_path"; assert d["compatibility"]["current_schema_version"]==4' "$_SCHEMA_CACHE"
+# (12) the docs name the field
+cat > "$_S288_D/docs.py" <<'PYEOF'
+import sys
+si, sp, dm = (" ".join(open(p).read().replace("\n> ", " ").split()) for p in sys.argv[1:4])
+need = [(si, "**`container_workspace_path`**"), (si, "2.14.0`, #689"), (si, "never computed from sandy's mount rule"),
+        (si, "a proxy sidecar"), (si, "ends at the end of the string"), (si, "/Users/x/..."), (si, "paths outside the workspace are not mapped"),
+        (si, '"container_workspace_path": "/home/sandy/dev/zork"'),
+        (sp, "container_workspace_path"), (sp, "`sandy.launch_id` (run-time, 2.14.0"), (dm, "container_workspace_path")]
+miss = [n for d, n in need if n.lower() not in d.lower()]
+assert not miss, miss
+PYEOF
+check "§288(12) SPEC_INTROSPECTION.md, SPECIFICATION.md (C.9) and docs/guide/daemon.md describe container_workspace_path (presence only; the behaviour is checked above)" \
+    python3 -I "$_S288_D/docs.py" "$(dirname "$SCRIPT")/SPEC_INTROSPECTION.md" "$(dirname "$SCRIPT")/SPECIFICATION.md" "$(dirname "$SCRIPT")/docs/guide/daemon.md"
+_a6_done
+rm -rf "$_S288_D" "$_A6_DIR"/s288-*
+unset _S288_D _S288_RC _S288_ST _S288_DESC _S288_DET _S288_ENV _S288_UTF8
+unset -f _s288_e2e
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary
