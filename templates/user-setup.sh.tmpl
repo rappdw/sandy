@@ -1667,7 +1667,7 @@ build_antigravity_cmd() {
     # subcommand: its TUI's first screen is the sign-in (paste-the-code OAuth,
     # no listening port).
     if [ "${SANDY_LOGIN_AGENT:-}" = "antigravity" ]; then
-        printf '%s' "echo '[sandy] Sign in to Antigravity: open the URL agy shows, sign in, and paste the code back. When agy shows its prompt the sign-in is saved in this sandbox; then exit agy.'; agy; _rc=\$?; echo ''; if [ -s \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ] && [ ! -L \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ]; then echo '[sandy] Antigravity sign-in saved to this sandbox. Press Enter to exit.'; else echo \"[sandy] No Antigravity sign-in was saved (agy exited with code \$_rc). Press Enter to exit.\"; fi; read -p ''"
+        printf '%s' "echo '[sandy] Sign in to Antigravity: open the URL agy shows, sign in, and paste the code back. When agy shows its prompt the sign-in is saved in this sandbox; then exit agy.'; agy; _rc=\$?; echo ''; _ok=0; for _f in \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified\" \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"; do if [ -s \"\$_f\" ] && [ ! -L \"\$_f\" ]; then _ok=1; fi; done; if [ \"\$_ok\" = 1 ]; then echo '[sandy] Antigravity sign-in saved to this sandbox. Press Enter to exit.'; else echo \"[sandy] No Antigravity sign-in was saved (agy exited with code \$_rc). Press Enter to exit.\"; fi; read -p ''"
         return 0
     fi
     # The agent command (#611). Scan our own "$@" (not _sandy_is_headless: the

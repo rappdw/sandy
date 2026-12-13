@@ -17510,7 +17510,7 @@ build_antigravity_cmd() {
     # subcommand: its TUI's first screen is the sign-in (paste-the-code OAuth,
     # no listening port).
     if [ "${SANDY_LOGIN_AGENT:-}" = "antigravity" ]; then
-        printf '%s' "echo '[sandy] Sign in to Antigravity: open the URL agy shows, sign in, and paste the code back. When agy shows its prompt the sign-in is saved in this sandbox; then exit agy.'; agy; _rc=\$?; echo ''; if [ -s \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ] && [ ! -L \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" ]; then echo '[sandy] Antigravity sign-in saved to this sandbox. Press Enter to exit.'; else echo \"[sandy] No Antigravity sign-in was saved (agy exited with code \$_rc). Press Enter to exit.\"; fi; read -p ''"
+        printf '%s' "echo '[sandy] Sign in to Antigravity: open the URL agy shows, sign in, and paste the code back. When agy shows its prompt the sign-in is saved in this sandbox; then exit agy.'; agy; _rc=\$?; echo ''; _ok=0; for _f in \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified\" \"\$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"; do if [ -s \"\$_f\" ] && [ ! -L \"\$_f\" ]; then _ok=1; fi; done; if [ \"\$_ok\" = 1 ]; then echo '[sandy] Antigravity sign-in saved to this sandbox. Press Enter to exit.'; else echo \"[sandy] No Antigravity sign-in was saved (agy exited with code \$_rc). Press Enter to exit.\"; fi; read -p ''"
         return 0
     fi
     # The agent command (#611). Scan our own "$@" (not _sandy_is_headless: the
@@ -27303,7 +27303,11 @@ load_mirror_credentials() {
 # selected mode wins over a sign-in left in the home (operator decision,
 # option A: the sign-in file is not masked). Constants stay outside the agy
 # release source block (its line count is pinned).
-_SANDY_ANTIGRAVITY_TOKEN_REL="antigravity-cli/antigravity-oauth-token"   # under $SANDBOX_DIR/antigravity/gemini
+# agy's saved sign-in, under $SANDBOX_DIR/antigravity/gemini, newest name first:
+# agy 1.5.x writes antigravity-oauth-token-unified (#692); the releases 2.13.0
+# was measured against wrote antigravity-oauth-token. A non-empty regular file
+# at either name, reached through no link, is a sign-in.
+_SANDY_ANTIGRAVITY_TOKEN_RELS=("antigravity-cli/antigravity-oauth-token-unified" "antigravity-cli/antigravity-oauth-token")
 _SANDY_ANTIGRAVITY_SETTINGS_REL="antigravity-cli/settings.json"
 ANTIGRAVITY_SELECTED_AUTH=""
 ANTIGRAVITY_ADC_MOUNT=""
@@ -27659,7 +27663,7 @@ _sandy_agy_first_run_seeds() {
 
 load_antigravity_credentials() {
     local mode="${SANDY_ANTIGRAVITY_AUTH:-auto}" _v _base _h="$SANDBOX_DIR/antigravity/gemini"
-    local tok="$SANDBOX_DIR/antigravity/gemini/$_SANDY_ANTIGRAVITY_TOKEN_REL"
+    local tok="" _tr _tp _looked=""
     local adc="$HOME/.config/gcloud/application_default_credentials.json"
     local has_login=0 sel="" _lnk _reason _key=0
     ANTIGRAVITY_SELECTED_AUTH=""; ANTIGRAVITY_ADC_MOUNT=""
@@ -27684,17 +27688,21 @@ load_antigravity_credentials() {
         esac
     fi
     _sandy_agy_unlink_planted
-    if _lnk="$(_sandy_path_symlink_component "$_h" "$tok")"; then
-        warn "antigravity/gemini/$_lnk is a symbolic link; it is not counted as a sign-in."
-    elif [ -f "$tok" ] && [ -s "$tok" ]; then
-        has_login=1
-    fi
+    for _tr in "${_SANDY_ANTIGRAVITY_TOKEN_RELS[@]}"; do
+        _tp="$_h/$_tr"
+        _looked+="${_looked:+ or }$_tp"
+        if _lnk="$(_sandy_path_symlink_component "$_h" "$_tp")"; then
+            warn "antigravity/gemini/$_lnk is a symbolic link; it is not counted as a sign-in."
+        elif [ "$has_login" = 0 ] && [ -f "$_tp" ] && [ -s "$_tp" ]; then
+            has_login=1; tok="$_tp"
+        fi
+    done
     # A login session (sandy --login antigravity) passes nothing and is never
     # refused: agy shows its sign-in. A leftover modelProvider would skip it.
     if [ "${SANDY_LOGIN_AGENT:-}" = antigravity ]; then
         info "Antigravity sign-in session: no credential is passed (GEMINI_API_KEY and ADC are withheld); agy shows its sign-in."
         if [ "$has_login" = 1 ]; then
-            info "This sandbox already holds an Antigravity sign-in ($tok); agy will start signed in. To sign in again, remove that file first."
+            info "This sandbox already holds an Antigravity sign-in ($tok); agy will start signed in. To sign in again, remove antigravity-cli/antigravity-oauth-token* first."
         fi
         if [ -n "${SANDY_ANTIGRAVITY_AUTH:-}" ] && [ "$SANDY_ANTIGRAVITY_AUTH" != oauth ]; then
             info "SANDY_ANTIGRAVITY_AUTH is ignored by this sign-in session."
@@ -27713,7 +27721,7 @@ load_antigravity_credentials() {
     esac
     case "$sel" in
         oauth)
-            info "Using the Antigravity sign-in saved in this sandbox (antigravity/gemini/$_SANDY_ANTIGRAVITY_TOKEN_REL)"
+            info "Using the Antigravity sign-in saved in this sandbox (antigravity/gemini/${tok#"$_h"/})"
             if [ "$_key" = 1 ]; then
                 if [ "$mode" = auto ]; then
                     warn "GEMINI_API_KEY is set, but Antigravity uses this sandbox's sign-in, which comes first under SANDY_ANTIGRAVITY_AUTH=auto; agy does not get the key. Set SANDY_ANTIGRAVITY_AUTH=api_key to use the key, or =oauth to silence this."
@@ -27734,9 +27742,9 @@ load_antigravity_credentials() {
             fi ;;
         *)
             case "$mode" in
-                oauth) _reason="SANDY_ANTIGRAVITY_AUTH=oauth but this sandbox holds no Antigravity sign-in ($tok): run 'sandy --login antigravity' on a terminal. GEMINI_API_KEY and ADC are not used in this mode." ;;
+                oauth) _reason="SANDY_ANTIGRAVITY_AUTH=oauth but this sandbox holds no Antigravity sign-in (looked for $_looked): run 'sandy --login antigravity' on a terminal. GEMINI_API_KEY and ADC are not used in this mode." ;;
                 adc)   _reason="SANDY_ANTIGRAVITY_AUTH=adc but there is no host ~/.config/gcloud/application_default_credentials.json: run 'gcloud auth application-default login' on the host. The sandbox sign-in and GEMINI_API_KEY are not passed in this mode." ;;
-                *)     _reason="no Antigravity credential: run 'sandy --login antigravity' on a terminal (the sign-in is saved in this sandbox; looked for $tok), set GEMINI_API_KEY, or run 'gcloud auth application-default login' on the host." ;;
+                *)     _reason="no Antigravity credential: run 'sandy --login antigravity' on a terminal (the sign-in is saved in this sandbox; looked for $_looked), set GEMINI_API_KEY, or run 'gcloud auth application-default login' on the host." ;;
             esac
             _sandy_refuse_no_credential antigravity Antigravity "$_reason"
             if [ "$mode" = adc ]; then
