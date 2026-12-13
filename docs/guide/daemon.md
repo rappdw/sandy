@@ -124,6 +124,32 @@ warning, and `sandy --stop` ends the session.
 This is what [`sandy-ui`](https://github.com/rappdw/sandy-ui) uses to keep a
 session alive across a VSCode quit/relaunch.
 
+### What the agents in a session are doing (`activity`, 2.14.0)
+
+`sandy --print-state` and `sandy --print-state light` give every entry of
+`running_containers[]` an `activity` field. For a session started by sandy 2.14.0
+or later it reads the activity record the session's own hooks wrote
+(`SANDY_CLAUDE_ACTIVITY`, `SANDY_CODEX_ACTIVITY`) and returns
+`{summary, since, sessions[]}`. `summary` is the most urgent state among the
+sessions (`waiting`, then `working`, `idle`, `ended`), so a poller can sort on it
+first; `sessions[]` lists each session with its own state, when it entered it,
+the time of its last hook event, its running subagent count and (for a named
+Claude session) its name. Only what was written during **this** launch counts,
+and every value is checked before it is shown.
+
+`activity` is `null` when sandy cannot say: a container from an older sandy (or
+a proxy sidecar, which has no launch to tie to; tell proxies apart by `image`
+or `name`), no hook yet in this launch, an agent without hooks, the key turned
+off, or no `node` on the host (a `jq` path is deferred to a follow-up issue). `null` is "unknown", never "idle". An empty
+`sessions` with a `null` summary means the record exists and holds no session.
+Sandy applies no staleness threshold: an interrupted turn fires no hook, so a
+`working` state can outlive the work. Judge it by `last_event_ts`. The first
+launch on 2.14.0 rebuilds the base image; until then activity stays `null`.
+
+```sh
+sandy --print-state light | jq '.running_containers[] | {sandbox, activity}'
+```
+
 ### Remote access: what sandy covers, and what sits below it
 
 Three things get conflated when sandy runs on a remote machine (an always-on

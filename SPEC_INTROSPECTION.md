@@ -287,6 +287,7 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
       {"agent": "claude", "flag": "--system-prompt-file", "policy": "report"}
     ]
   },
+  "activity": {"since": "2.14.0", "states": ["waiting", "working", "idle", "ended"], "agents": ["claude", "codex"], "details": ["permission_prompt", "idle_prompt"]},
   "compatibility": {
     "current_schema_version": 4,
     "supported_schema_versions": [4],
@@ -379,6 +380,14 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
       "daemon": true,
       "attached_clients": 1,
       "updated_at": "2026-04-20T13:30:00Z",
+      "activity": {
+        "summary": "waiting",
+        "since": "2026-04-20T14:02:10Z",
+        "sessions": [
+          {"agent": "claude", "session_id": "9a1f-0c", "session_name": "Controller", "state": "waiting",
+           "since": "2026-04-20T14:02:10Z", "last_event_ts": "2026-04-20T14:02:10Z", "subagents_active": 0, "detail": "permission_prompt"}
+        ]
+      },
       "image_stale": false
     },
     {
@@ -390,6 +399,7 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
       "daemon": false,
       "attached_clients": null,
       "updated_at": null,
+      "activity": null,
       "image_stale": true
     }
   ],
@@ -463,6 +473,100 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
 > (auto-reattach silently) from a user-initiated stop. Emitted identically in
 > both `--print-state` and `--print-state light` — it rides the same `docker
 > ps` label read as `sandbox`/`daemon`, so it costs no extra docker spawn.
+
+> **`activity`** (per `running_containers[]` entry, both modes, added
+> additively in `2.14.0`, #685 -- `schema_version` stays `4`). What the agents
+> in this container are doing, as far as their own hooks said. It sits right
+> after `updated_at` (do not depend on key order). It is `null` or an object
+> with exactly these keys, in this order:
+>
+> ```json
+> "activity": { "summary": "waiting"|"working"|"idle"|"ended"|null, "since": "<UTC timestamp>"|null, "sessions": [ <session>, ... ] }
+> ```
+>
+> Each `<session>` has exactly these eight keys, in this order: `agent`
+> (`"claude"` or `"codex"`), `session_id` (string, `^[A-Za-z0-9._-]{1,128}$`),
+> `session_name` (string or `null`: the named session's name (SPECIFICATION.md
+> §12), only when it equals a name **this container's launch** declared in its
+> marker's `claude_sessions`; always `null` for `codex`), `state`
+> (`"working"`, `"waiting"`, `"idle"` or `"ended"`), `since` (UTC time this
+> session entered `state` in this run, or `null`), `last_event_ts` (UTC time of
+> the session's last hook event, change or not, or `null`), `subagents_active`
+> (integer 0..256, or `null`) and `detail` (`"permission_prompt"` or
+> `"idle_prompt"`, the notification that caused the last state change, else
+> `null`). A **UTC timestamp** is a string matching exactly
+> `^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$`,
+> so timestamps sort chronologically as plain strings. The closed lists are
+> also in `--print-schema`'s top-level `activity` object (`states` in summary
+> precedence order, most urgent first).
+>
+> `sessions` has one element per `(agent, session_id)` the records of this run
+> hold for this launch, sorted by `agent`, then `session_id`, both in byte
+> (ASCII) order; it is not truncated and may be `[]`. `summary` is the most
+> urgent `state` among them (`waiting` > `working` > `idle` > `ended`;
+> `subagents_active` does not affect it), `null` when `sessions` is `[]`. The
+> top-level `since` is the earliest non-null `since` among the sessions whose
+> `state` equals `summary` (`null` when `summary` is `null` or all of those
+> are `null`).
+>
+> **`null` means unknown, never "no sessions".** `activity` is `null` when
+> sandy cannot tie the container to a recorded launch or cannot read the
+> record: the container has no valid `sandy.launch_id` label (started by a
+> sandy before 2.14.0, or a foreign container); its `sandbox` names no
+> directory under `$SANDY_HOME/sandboxes`; **no record of this run** exists
+> (for both `claude` and `codex` the record is missing, unreadable, a link, not
+> a regular file, over 1 MiB, not an object, has `v` other than `1`,
+> has a `sessions` that is not an object, or has a top-level `launch_id` that
+> is not this container's label value, which covers an agent with no hook, the
+> key turned off for this launch, no hook having fired yet in this launch, and
+> an image whose helper predates launch ids). A record is also read as absent
+> when it is outside the input language the projector accepts, so that the
+> published value is deterministic: it must be strict JSON (RFC 8259: no
+> `NaN`/`Infinity`, no byte order mark, no leading zero, bare dot or plus sign,
+> a single document), nest at most 32 deep, hold no number with more than 15
+> mantissa digits and no exponent of more than 3 digits or beyond 300 in value,
+> and hold no surrogate escape that is not a high-low pair. A number the gate
+> accepts is then judged on its value: `subagents_active` is published only when
+> it is an integer from 0 to 256 and is `null` otherwise (so `999999999999999e300`
+> passes the gate, becomes Infinity, and is published as `null` for that field);
+> a `session_name` is published only when it matches
+> `^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$` and equals a name declared in that
+> launch's marker copy, and is `null` otherwise. Sandy's own helper writes none
+> of the rejected forms.
+> `activity` is also `null` for every labelled container when **no `node` is on
+> the host `PATH`** (no parser process starts; sandy requires only `node`, never
+> `jq`, for this field, and a `jq` path is deferred to a follow-up issue), or
+> when the parser failed. **A proxy sidecar's
+> `activity` is `null`**, for the same reason (it carries no launch tie);
+> consumers identify proxies by `image`/`name`.
+>
+> `sessions` is `[]` when at least one record is of this run and none of its
+> entries survived re-validation and the run filter. With both agents in a
+> combo, `sessions` holds both agents' entries when both records are of this
+> run, and just that one's when only one is (not signalled separately).
+>
+> Only entries written during **that container's launch** are published: the
+> container's `sandy.launch_id` label is compared with the `launch_id` in each
+> entry. Every value is re-validated before it is published (the record lives
+> in a directory the agent can write); an invalid entry is dropped and an
+> invalid field is `null`, and no other record field is published.
+>
+> **Not a liveness claim.** Sandy applies no staleness threshold. An
+> interrupted turn fires no hook, and a daemon container restarted by Docker
+> keeps its launch id, so `working` or `waiting` can persist until that
+> session's next event; `last_event_ts` is published so a consumer can judge.
+>
+> Cost: both modes. With no running container carrying a launch label nothing
+> is read. Otherwise at most three small files per such container (the claude
+> record, the codex record, and that launch's own copy of the session marker),
+> each capped at 1 MiB, are read by one `node` process per
+> `--print-state` call, and no docker call is added. Both are agent-writable,
+> so no file is opened outside a 10 s wall-clock bound: `node` opens each
+> non-blocking, judges it by `fstat` and reads at most 1 MiB + 1 bytes into a
+> fixed buffer, so a record swapped for a FIFO or grown past the cap costs
+> nothing and reads as unknown. A parser that stalls, exits non-zero or
+> prints nothing leaves every `activity` `null` for that call, and `--print-state` still prints its whole
+> document with nothing on stderr.
 
 > **`image_stale`** (per `running_containers[]` entry, **FULL MODE ONLY**,
 > added additively in `1.2.0`, #41 — no `schema_version` bump; powers `sandy
@@ -944,7 +1048,11 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
 > error.) `cross_session_inbound`'s two file objects (2.7.0, #386) are the
 > second: each needs a JSON parse per file, so light mode reports them as
 > `{"value": null, "status": "not_computed"}`. `pinned` and `marker` come from
-> the marker with no parse and are identical in both modes. Every other
+> the marker with no parse and are identical in both modes. `running_containers[].activity`
+> (2.14.0, #685) is the opposite case: it needs a JSON parse too, but light mode
+> *does* compute it, because a poller wants it. It costs no docker call; one
+> parser process per call (bounded, see `activity`), only when a running container carries
+> a launch label (see `activity`). Every other
 > non-docker field is still identical between modes. The
 > arg is **forward-compatible**: any value other than `light` (including
 > none, and an older sandy that ignored `$2`) yields full mode, so a
@@ -1128,6 +1236,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 
 ## Schema versioning
 
+- **`2.14.0` (#685):** additive, so `schema_version` stays `4`. Every `running_containers[]` entry in both `--print-state` modes gains `activity` (right after `updated_at`; `null` or `{summary, since, sessions}`, see the `activity` paragraph above), and `--print-schema` gains a top-level `activity` object (`since`, `states`, `agents`, `details`), between `manifest` and `compatibility`. A consumer that treats `states`/`agents`/`details` as closed sets must accept new values only after a later release adds them. No field is removed or reshaped.
 - **`2.13.0` (#611):** additive, so `schema_version` stays `4`. `--print-schema`'s `agents[]` gains an `antigravity` object (image `sandy-antigravity`, `features: []`, `stability: "experimental"`, `credentials.probe_order` `["sandbox_oauth_token","GEMINI_API_KEY","host_adc"]`; the entry names may still change before 2.13.0 ships), and `--print-state`'s `installed_images` can name `sandy-antigravity`. The agent launches (experimental). Also additive (credentials step): the config key `SANDY_ANTIGRAVITY_AUTH` (`enum:auto,oauth,api_key,adc`, default `auto`, `experimental`, passive, ordered) appears in `config.passive_keys` with the `GEMINI_API_KEY` description extended, and the `--login` `cli_flags` description now names `antigravity`. No field is removed or reshaped, and `all` does not include it. Also additive (agent command step): the passive config key `ANTIGRAVITY_MODEL` (`string`, pattern `^[^-]`, `experimental`) appears in `config.passive_keys`; the descriptions of `SANDY_EFFORT`, `SANDY_SKIP_PERMISSIONS` and `SANDY_AGENT_ARGS` and of the `--new` and `--resume` `cli_flags` name antigravity; and `--print-state`'s `agent_args_files` gains an `antigravity` boolean, always present.
 - **`2.13.0` (#611, first-run step):** additive, so `schema_version` stays `4`. `protected_paths` gains values only: `files` gains `.gemini/config.json` and `hooks.json`, `mcp_config.json` and `plugins.json` in each of `.agents/`, `.agent/`, `_agents/` and `_agent/` (13 paths), and `dirs_always_mount` gains `.agents/plugins`, `.agent/plugins`, `_agents/plugins` and `_agent/plugins` (before `.github/workflows`, which stays last), as `.mirror` did in 2.9.0. A consumer that treats these lists as a closed set must accept the new values. No field is added, removed or reshaped.
 - **`2.13.0` (#635):** `SANDY_AGENT`'s `description` in `--print-schema` says the `all` alias is deprecated (removal in 3.0.0). No field is added, removed or reshaped, and `SANDY_AGENT`'s `stability` stays `stable` (the key is not deprecated, one of its values is), so `schema_version` stays `4`. The alias was never an `agents[]` entry or an enum value.

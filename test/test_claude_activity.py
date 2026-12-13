@@ -36,6 +36,7 @@ def day(t):
 class Base(unittest.TestCase):
     agent = "claude"
     helper_args = ()
+    launch = None  # SANDY_LAUNCH_ID for the hook; None leaves it unset
 
     def setUp(self):
         self.td = Path(tempfile.mkdtemp())
@@ -56,6 +57,8 @@ class Base(unittest.TestCase):
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.td),
                "SANDY_ACTIVITY_DIR": str(self.out), "SANDY_ACTIVITY_MARKER": str(self.marker),
                "SANDY_ACTIVITY_SESSIONS": str(self.tsv), "SANDY_ACTIVITY_NOW": str(self.t)}
+        if self.launch is not None:
+            env["SANDY_LAUNCH_ID"] = self.launch
         r = subprocess.run([sys.executable, "-I", str(self.helper), *self.helper_args], input=raw if raw is not None else json.dumps(p),
                            capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -73,6 +76,85 @@ class Base(unittest.TestCase):
 
     def entry(self, sid="s1"):
         return self.latest()["sessions"][sid]
+
+
+def _iso(t):
+    return datetime.datetime.fromtimestamp(t, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class LaunchId(Base):
+    """#685: the record says which launch wrote each entry, and when the entry
+    entered its current state in that launch."""
+    launch = "L1"
+
+    def test_entry_and_file_carry_the_launch(self):
+        self.hook("UserPromptSubmit")
+        self.assertEqual(self.entry()["launch_id"], "L1")
+        self.assertEqual(self.latest()["launch_id"], "L1")
+        self.assertEqual(list(self.latest()), ["v", "launch_id", "sessions"])
+
+    def test_bad_or_missing_env_is_null(self):
+        for bad in ("a-b", "x" * 65, "", "a b"):
+            self.launch = bad
+            self.hook("UserPromptSubmit", sid="s" + str(len(bad)))
+            self.assertIsNone(self.entry("s" + str(len(bad)))["launch_id"], bad)
+            self.assertIsNone(self.latest()["launch_id"], bad)
+        self.launch = None
+        self.hook("UserPromptSubmit", sid="none")
+        self.assertIsNone(self.entry("none")["launch_id"])
+        self.launch = "x" * 64
+        self.hook("UserPromptSubmit", sid="max")
+        self.assertEqual(self.entry("max")["launch_id"], "x" * 64)
+
+    def test_state_since_moves_on_a_state_change_only(self):
+        self.hook("UserPromptSubmit")
+        self.assertEqual(self.entry()["state_since"], _iso(T0))
+        self.t += 30
+        self.hook("PreToolUse", tool_name="Bash")
+        self.assertEqual(self.entry()["state_since"], _iso(T0), "a non-changing event")
+        self.t += 30
+        self.hook("SubagentStart", agent_id="a1")
+        e = self.entry()
+        self.assertEqual(e["subagents_active"], 1)
+        self.assertEqual((e["ts"], e["state_since"]), (_iso(T0 + 60), _iso(T0)),
+                         "a subagent-only change moves ts, not state_since")
+        self.t += 30
+        self.hook("Stop")
+        self.assertEqual(self.entry()["state_since"], _iso(T0 + 90))
+
+    def test_an_entry_of_an_earlier_launch_is_restamped(self):
+        self.launch = "L0"
+        self.hook("Stop")
+        self.assertEqual(self.entry()["state_since"], _iso(T0))
+        self.t += 600
+        self.launch = "L1"
+        self.hook("Stop")
+        e = self.entry()
+        self.assertEqual((e["launch_id"], e["state"], e["state_since"]), ("L1", "idle", _iso(T0 + 600)))
+        self.assertEqual(self.latest()["launch_id"], "L1")
+
+    def test_other_sessions_keep_their_launch(self):
+        self.launch = "L0"
+        self.hook("UserPromptSubmit", sid="old")
+        self.launch = "L1"
+        self.t += 5
+        self.hook("UserPromptSubmit", sid="new")
+        self.assertEqual((self.entry("old")["launch_id"], self.entry("old")["state_since"]), ("L0", _iso(T0)))
+        self.assertEqual(self.entry("new")["launch_id"], "L1")
+
+    def test_a_bad_stored_state_since_is_replaced(self):
+        self.hook("UserPromptSubmit")
+        d = self.latest()
+        d["sessions"]["s1"]["state_since"] = "yesterday"
+        (self.out / "activity-latest.json").write_text(json.dumps(d))
+        self.t += 10
+        self.hook("PreToolUse")
+        self.assertEqual(self.entry()["state_since"], _iso(T0 + 10))
+
+    def test_the_history_line_is_unchanged(self):
+        self.hook("UserPromptSubmit")
+        self.assertNotIn("launch_id", self.lines()[0])
+        self.assertNotIn("state_since", self.lines()[0])
 
 
 class States(Base):

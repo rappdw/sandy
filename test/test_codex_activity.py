@@ -26,6 +26,11 @@ def block(start, end):
     return text.split(start, 1)[1].split(end, 1)[0]
 
 
+class CodexLaunchId(claude.LaunchId):
+    agent = 'codex'
+    helper_args = ('--agent', 'codex')
+
+
 class Codex(claude.States, claude.Subagents, claude.Retention, claude.Robustness):
     agent = 'codex'
     helper_args = ('--agent', 'codex')
