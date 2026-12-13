@@ -30,6 +30,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 14 | macOS: a session that leaves `.git/config` alone unlocks it at the end | #670 | operator's Mac probe | done |
 | — | **Stop:** the operator released 2.13.1 and bumped `build` to `2.14.0-dev`. Step 15 is additive and ships in **2.14.0** (D15) | | | |
 | 15 | `--print-state` publishes each running session's agent activity | #685 | — | done |
+| 16 | `--print-state` publishes each running container's in-container workspace path | #689 | 15 | todo |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
 existing numbers never move. Only the operator adds a row.
@@ -52,6 +53,7 @@ issues listed here; every other step says `Part of #N`.
 | 13 | #679 | |
 | 14 | #670 | |
 | 15 | #685 | #503 |
+| 16 | #689 | |
 
 ## Decisions
 
@@ -77,6 +79,7 @@ and the records under `decisions/`, are operator decisions too.
 | D13 | Before step 06, the operator runs a spike on a Docker host with a real Google login (`steps/antigravity-spike.sh`, written by the 2026-12-07 session). It answers: the release manifest and checksum source; where agy stores a login with no keyring; whether `agy -p` prints with stdout not a terminal; whether `modelProvider` or `AGY_ADC_AUTH` win over a login file in the home; what agy does with no credential; whether `--settings` exists and what else agy writes under `~/.gemini`. The findings go into steps 06 to 10's plans. Steps 06 to 12 are still proved here against stubs, and before promoting them the operator runs `test/acceptance-antigravity.sh` (step 12) with a real login. | DECIDED 2026-12-07 |
 | D14 | `activity` is published in both `--print-state` modes. Light mode reads at most three capped host files per running container carrying a launch label (the claude record, the codex record, and that launch's marker copy), in one node parser process per call, with no docker spawn. Only node computes `activity`: a host without node publishes `activity: null` (a jq path is deferred to a follow-up issue). `null` means unknown; there is no not-computed marker for this field. A proxy sidecar's `activity` is `null` (no launch tie). | DECIDED 2026-12-12 (operator, #685 option 1); bound and proxy case DECIDED 2026-12-13; node only DECIDED 2026-12-13 (operator, after verify round 4) |
 | D15 | Step 15 adds a field and so ships in a minor, **2.14.0**: its `since` is 2.14.0 and `schema_version` stays `4`. The operator bumped `build` to `2.14.0-dev` with the plan (D5). | DECIDED 2026-12-12 |
+| D16 | Step 16 (#689) ships in **2.14.0** with step 15: `running_containers[].container_workspace_path`, a string or `null` (unknown), per running container, read from that launch's marker copy (the `"workspace"` the container sees in `/etc/sandy-session.json`), never derived from the mount rule. A proxy sidecar's is `null`. `since` 2.14.0; `schema_version` stays `4`. | DECIDED 2026-12-13 (operator, "go on #689") |
 
 ## Loop settings
 
@@ -691,3 +694,40 @@ builds against it.
 - **Tests:** a host section with fixture records and a stubbed `docker ps`, for both
   modes. A scratch copy that drops the run filter, or any one validation rule, makes
   it fail.
+
+## Step 16: `--print-state` publishes each running container's in-container workspace path (#689)
+
+**Goal.** Each `running_containers[]` entry in `--print-state` (full and light)
+carries `container_workspace_path`: the path the container's workspace is mounted at
+inside the container, so a host-side tool can map an absolute path an agent printed
+back to the host workspace without re-deriving sandy's mount rule (#508 item 2).
+#689 states the ask, the consumer's join rule and the caveats.
+
+**Research.**
+- That launch's marker copy (`<sandbox>/launch/<id>/`, read by step 15's light-mode
+  pass) and its `"workspace"` key; how `_sandy_container_ws_for` computes it today.
+- How step 15 ties a running container to its launch (`sandy.launch_id`), so this
+  field reuses the same read and adds no docker spawn and no second pass.
+- macOS: the `/System/Volumes/Data` spelling of `workspace_path` (2.12.1+) against
+  the in-container path.
+
+**Acceptance.**
+- **Shape:** `container_workspace_path` is a string or `null`, on every
+  `running_containers[]` entry, both modes, beside `activity`.
+- **Source:** the value is the launch marker copy's `"workspace"`, validated as an
+  absolute path (starts with `/`, no NUL or newline, no `..` or `.` component, no
+  trailing `/` except the root, a sane length cap). Anything else is `null`.
+- **`null` means unknown:** no launch label, a proxy sidecar, no marker copy, a link
+  where the copy or its directory should be, an unreadable or invalid marker, or an
+  invalid value. Each has a check beside a positive control.
+- **Light mode:** no added docker spawn (asserted on the stub's call count) and no
+  extra pass over the sandboxes; it rides step 15's read.
+- **Contract:** `--print-schema` describes the field; SPEC_INTROSPECTION.md lists it
+  with `since` 2.14.0, its null cases, the consumer's join rule (the path is the
+  prefix only when followed by `/` or the end of the string) and #689's two caveats
+  (host spelling on macOS; paths outside the workspace are not mapped).
+  SPECIFICATION.md C.2 updated. No `schema_version` bump.
+- **Tests:** a host section with fixture sandboxes, marker copies and a stubbed
+  `docker ps`, both modes, checking the published value against expected strings
+  written in the test. A scratch copy that drops the validation or reads the value
+  from the mount rule instead of the marker makes it fail.
