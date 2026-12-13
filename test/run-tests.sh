@@ -43122,6 +43122,662 @@ unset _S286_B _S286_PATH _S286_C _S286_W _S286_D _S286_HX _S286_R _S286_S _S286_
 unset -f _s286_repo _s286_rec _s286_launch
 echo ""
 
+section "§287: --print-state publishes each running container's agent activity (#685): re-validated, tied to that container's launch, null when unknown, [] when the run has no session, node-only, no docker call added, one pass over only the running containers"
+# ============================================================
+# The projector, the label wiring and the record helper are real; docker is a
+# stub that prints 8-field ps rows and logs every call; node, jq, wc and head are
+# logging shims over the real tools. The driver builds one fixture $SANDY_HOME
+# holding every case and runs real `sandy --print-state` over it in two
+# ways (light / full, node on PATH), then compares each container's whole
+# activity value to the expected compact JSON (key order and types included).
+# Real Claude Code / Codex hook delivery of SANDY_LAUNCH_ID is not exercised.
+_fx_schema
+_fx_a6
+_S287_D="$(mktemp -d)"; _S287_D="$(cd "$_S287_D" && pwd -P)"
+cat > "$_S287_D/drive.py" <<'PYEOF'
+import json, os, re, shutil, signal, subprocess, sys, time
+
+SANDY = os.environ["S287_SANDY"]
+WORK = os.path.realpath(sys.argv[1])
+OUTF = sys.argv[2]
+BASH = shutil.which("bash")
+T0 = 1_790_000_000
+RESULTS = []
+
+
+def res(desc, ok, detail=""):
+    RESULTS.append("%s\t%s\t%s" % ("ok" if ok else "FAIL", desc, str(detail).replace("\n", " ")[:600]))
+
+
+# ---- PATH farms: real tools by name, logging shims for node, jq and wc ----
+def farm(name, drop):
+    dest = os.path.join(WORK, "farm-" + name)
+    os.makedirs(dest)
+    seen = set()
+    for d in os.environ["PATH"].split(":"):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            p = os.path.join(d, n)
+            if n in seen or n in drop or n in ("docker", "tmux"):
+                continue
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                seen.add(n)
+                os.symlink(p, os.path.join(dest, n))
+    for t in ("node", "jq", "wc", "head"):
+        if t in seen:
+            real = shutil.which(t, path=os.environ["PATH"]) or os.path.realpath(os.path.join(dest, t))
+            os.unlink(os.path.join(dest, t))
+            # A logging shim. S287_SWAP names a record the shim turns into a FIFO just before the
+            # real tool runs (the swap an agent can make between sandy's file check and its read);
+            # S287_MODE makes the projector (node, jq) misbehave: stall, exit2, garbage, partial,
+            # emptyid, emptyout.
+            body = (
+                '#!/bin/sh\nmkdir -p "$S287_LOG/%(t)s"\nISACT=\n'
+                'for a in "$@"; do printf \'%%s\\0\' "$a"; case "$a" in */sandy-act.*) ISACT=1; mkdir -p "$S287_LOG/%(t)s.spec"; cp "$a" "$S287_LOG/%(t)s.spec/$$" 2>/dev/null ;; esac; done > "$S287_LOG/%(t)s/$$"\n'
+                'if [ -n "$S287_SWAP" ] && [ -f "$S287_SWAP" ]; then rm -f "$S287_SWAP"; mkfifo "$S287_SWAP"; fi\n')
+            if t in ("node", "jq"):
+                body += (
+                    'if [ -n "$ISACT" ]; then case "$S287_MODE" in\n'
+                    '  stall) exec sleep 600 ;;\n  exit2) exit 2 ;;\n  emptyout) exit 0 ;;\n'
+                    '  garbage) printf \'garbage\\n\\nnotanid\\tnull\\n\'; exit 0 ;;\n'
+                    '  partial) printf \'%%s\\t%%s\' "$S287_CID" \'{"summary":"working","since":null,"sessions":[{"agent":"claude"\'; exit 0 ;;\n'
+                    '  emptyid) printf \'\\tnull\\n\'; exit 0 ;;\n'
+                    'esac; fi\n')
+            body += 'exec "%(real)s" "$@"\n'
+            with open(os.path.join(dest, t), "w") as f:
+                f.write(body % {"t": t, "real": real})
+            os.chmod(os.path.join(dest, t), 0o755)
+    return dest
+
+
+stub = os.path.join(WORK, "stub")
+os.makedirs(stub)
+with open(os.path.join(stub, "docker"), "w") as f:
+    f.write('#!/bin/sh\nmkdir -p "$S287_LOG/docker"\nfor a in "$@"; do printf \'%s\\0\' "$a"; done > "$S287_LOG/docker/$$"\n'
+            'case "$1" in ps) cat "$S287_ROWS" ;; esac\nexit 0\n')
+os.chmod(os.path.join(stub, "docker"), 0o755)
+FARMS = {"both": farm("both", ()), "jq": farm("jq", ("node",)), "none": farm("none", ("node", "jq"))}
+RUNN = [0]
+
+
+def logs(logdir, tool):
+    d = os.path.join(logdir, tool)
+    out = []
+    if os.path.isdir(d):
+        for n in sorted(os.listdir(d)):
+            a = open(os.path.join(d, n), "rb").read().decode().split("\0")[:-1]
+            sp = os.path.join(logdir, tool + ".spec", n)
+            if os.path.exists(sp):
+                a.append(open(sp).read())   # the spec temp file the projector was handed
+            out.append(a)
+    return out
+
+
+def act_calls(logdir, tool):
+    return [a for a in logs(logdir, tool) if any("activity-latest.json" in x or "/sandy-act." in x for x in a)]
+
+
+def run(home, rows, kind="both", mode="light", timeout=60, extra=None):
+    RUNN[0] += 1
+    ld = os.path.join(WORK, "log%d" % RUNN[0])
+    os.makedirs(ld)
+    rf = os.path.join(ld, "rows")
+    open(rf, "w").write("".join(r + "\n" for r in rows))
+    env = {"HOME": os.path.join(WORK, "h"), "PATH": stub + ":" + FARMS[kind], "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+           "SANDY_HOME": home, "SANDY_HOST_ID": "h", "S287_LOG": ld, "S287_ROWS": rf}
+    env.update(extra or {})
+    os.makedirs(env["HOME"], exist_ok=True)
+    p = subprocess.Popen([BASH, SANDY, "--print-state", mode], env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+        hung = False
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out, err = p.communicate()
+        hung = True
+    r = {"rc": p.returncode, "out": out.decode(), "err": err.decode(), "log": ld, "hung": hung, "doc": None, "c": {}}
+    try:
+        r["doc"] = json.loads(r["out"])
+        for c in r["doc"]["running_containers"] or []:
+            r["c"][c["id"]] = c
+    except (ValueError, TypeError, KeyError):
+        pass
+    return r
+
+
+def compact(v):
+    return json.dumps(v, separators=(",", ":"))
+
+
+# ---- fixture builders ----
+TS = lambda m: "2026-12-12T18:%02d:00Z" % m
+DECL = {"claude_sessions": [{"slug": "a", "name": "foo", "receives": []}, {"slug": "b", "name": "bar", "receives": []}]}
+
+
+def ent(sid, state="working", agent="claude", L="L1", since=None, last=None, n=0, detail=None, name=None, **kw):
+    e = {"v": 1, "ts": TS(0), "sandbox": "x", "agent": agent, "session_id": sid, "session_name": name, "seq": 1,
+         "event": "Stop", "state": state, "subagents_active": n, "detail": detail, "last_event": "Stop",
+         "last_event_ts": last if last is not None else TS(30), "subagent_ids": [], "launch_id": L,
+         "state_since": since if since is not None else TS(1)}
+    e.update(kw)
+    return e
+
+
+def rec(entries, L="L1", v=1):
+    d = {"v": v}
+    if L is not None:
+        d["launch_id"] = L
+    d["sessions"] = {(k if isinstance(k, str) else k[0]): (e if isinstance(k, str) else e) for k, e in entries}
+    return d
+
+
+def simple(sid, **kw):
+    e = ent(sid, **kw)
+    return (sid, e)
+
+
+def put(path, what):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if what == "fifo":
+        os.mkfifo(path)
+    elif isinstance(what, tuple) and what[0] == "link":
+        os.symlink(what[1], path)
+    elif isinstance(what, bytes):
+        open(path, "wb").write(what)
+    else:
+        open(path, "w").write(json.dumps(what))
+
+
+def mk(home, sb, claude=None, codex=None, marker=DECL, L="L1"):
+    b = os.path.join(home, "sandboxes", sb)
+    os.makedirs(b, exist_ok=True)
+    if claude is not None:
+        put(os.path.join(b, "claude/activity/activity-latest.json"), claude)
+    if codex is not None:
+        put(os.path.join(b, "codex/activity/activity-latest.json"), codex)
+    if marker is not None:
+        put(os.path.join(b, "launch", L, "sandy-session.json"), marker)
+    return b
+
+
+def row(cid, name, label="L1", session=""):
+    r = "%s|%s|sandy-claude|2026-12-12 18:00:00 +0000 UTC||%s|" % (cid, name, session)
+    return r + ("|" + label if label is not None else "")
+
+
+def sess(sid, state, agent="claude", name=None, since=None, last=None, n=0, detail=None):
+    return {"agent": agent, "session_id": sid, "session_name": name, "state": state,
+            "since": since, "last_event_ts": last, "subagents_active": n, "detail": detail}
+
+
+def act(summary, since, sessions):
+    return {"summary": summary, "since": since, "sessions": sessions}
+
+
+# ============ the big fixture ============
+H = os.path.join(WORK, "home")
+os.makedirs(H)
+CASES = []   # (label, cid, row, expected activity or None)
+N = [0]
+
+
+def case(label, expect, claude=None, codex=None, marker=DECL, label_val="L1", make=True, rowname=None, fmt7=False, session=""):
+    N[0] += 1
+    cid = "c%03d" % N[0]
+    sb = "t%03d-aaaaaaaa" % N[0]
+    if make:
+        mk(H, sb, claude=claude, codex=codex, marker=marker)
+    name = rowname or ("sandy-" + sb)
+    r = row(cid, name, None if fmt7 else label_val, session)
+    CASES.append((label, cid, r, expect, sb))
+    return sb
+
+
+GOOD = rec([simple("g1", state="working", since=TS(5))])
+GOODX = act("working", TS(5), [sess("g1", "working", since=TS(5), last=TS(30))])
+
+# 1 shape + precedence + earliest since + order
+case("1 four sessions: precedence, earliest since of the summary state, sort", act("waiting", TS(3), [
+    sess("s-a", "waiting", since=TS(3), last=TS(31), n=2, detail="permission_prompt"),
+    sess("s-b", "waiting", since=TS(5), last=TS(30), detail="permission_prompt"),
+    sess("s-c", "working", name="foo", since=TS(1), last=TS(30), n=1),
+    sess("s-d", "ended", since=TS(0), last=TS(2))]),
+    claude=rec([("s-b", ent("s-b", "waiting", since=TS(5), detail="permission_prompt")),
+                ("s-a", ent("s-a", "waiting", since=TS(3), last=TS(31), n=2, detail="permission_prompt")),
+                ("s-c", ent("s-c", "working", since=TS(1), n=1, name="foo")),
+                ("s-d", ent("s-d", "ended", since=TS(0), last=TS(2)))]))
+for lab, states, exp_sum, exp_since in (
+        ("working beats idle", [("working", 10), ("idle", 0)], "working", TS(10)),
+        ("idle beats ended; earliest since", [("idle", 20), ("idle", 10), ("ended", 0)], "idle", TS(10)),
+        ("ended alone", [("ended", 7)], "ended", TS(7))):
+    ents = [("q%d" % i, ent("q%d" % i, st, since=TS(m))) for i, (st, m) in enumerate(states)]
+    case("2 " + lab, act(exp_sum, exp_since, [sess("q%d" % i, st, since=TS(m), last=TS(30)) for i, (st, m) in enumerate(states)]),
+         claude=rec(ents))
+case("2 summary-state sessions without a valid since give a null top-level since", act("waiting", None, [
+    sess("w1", "waiting", last=TS(30)), sess("w2", "waiting", last=TS(30)), sess("w3", "working", since=TS(1), last=TS(30))]),
+     claude=rec([("w1", ent("w1", "waiting", state_since=None, since=TS(9))), ("w2", ent("w2", "waiting", state_since="soon")),
+                 ("w3", ent("w3", "working", since=TS(1)))]))
+case("2 one valid and one null since among the summary state: the valid one", act("waiting", TS(8), [
+    sess("w1", "waiting", last=TS(30)), sess("w2", "waiting", since=TS(8), last=TS(30))]),
+     claude=rec([("w1", ent("w1", "waiting", state_since="soon")), ("w2", ent("w2", "waiting", since=TS(8)))]))
+# 4 run filter
+case("4 only this run: an entry of another run and an entry with no launch_id are not published", act("working", TS(5), [
+    sess("good", "working", since=TS(5), last=TS(30))]),
+     claude=rec([("old", ent("old", "working", L="L0")), ("good", ent("good", "working", since=TS(5))),
+                 ("nol", ent("nol", "working", L=None)), ("miss", {k: v for k, v in ent("miss").items() if k != "launch_id"})]))
+# 6 [] not null
+case("6 a record of this run whose only entry has an unknown state gives [] , not null", act(None, None, []),
+     claude=rec([("b1", ent("b1", "busy"))]))
+case("6 a record of this run with no entries gives []", act(None, None, []), claude=rec([]))
+# 5 null causes (each, with the positive control in case 1/GOOD)
+case("5a no launch label (7-field row)", None, claude=GOOD, fmt7=True)
+case("5b a proxy sidecar row", None, claude=GOOD, fmt7=True, rowname="sandy-proxy-t%03d-aaaaaaaa" % (N[0] + 1))
+case("5c a label with a bad character", None, claude=GOOD, label_val="ab-cd")
+case("5c2 a label of 65 characters", None, claude=GOOD, label_val="a" * 65)
+case("5d sandbox directory missing", None, make=False)
+sb5e = case("5e sandbox directory is a link", None, make=False)
+os.symlink(os.path.join(H, "sandboxes", "t001-aaaaaaaa"), os.path.join(H, "sandboxes", sb5e))
+case("5f no record files", None)
+case("5g the record is another run's (key off this launch)", None, claude=rec([simple("g1")], L="L0"))
+case("5h a record with no top-level launch_id (old helper)", None, claude=rec([simple("g1")], L=None))
+case("5i v is 2", None, claude=rec([simple("g1")], v=2))
+case("5j sessions is a list", None, claude={"v": 1, "launch_id": "L1", "sessions": []})
+case("5l a record that is not JSON", None, claude=b"{not json")
+case("5m a record that is an array", None, claude=[1, 2])
+case("5n v is the string 1", None, claude={"v": "1", "launch_id": "L1", "sessions": {}})
+# 7 hostile
+pad = json.dumps(GOOD).encode()
+case("7a oversize: 1048577 bytes is not read", None, claude=pad + b" " * (1048577 - len(pad)))
+case("7a the 1048576-byte file is read", GOODX, claude=pad + b" " * (1048576 - len(pad)))
+many = [
+    ("good1", ent("good1", "working", n=1.0, since=TS(5))),
+    ("bad-state", ent("bad-state", "busy")),
+    ("bad-agent", ent("bad-agent", agent="gemini")),
+    ("mis-agent", ent("mis-agent", agent="codex")),
+    ("a/b", ent("a/b")),
+    ("k" * 129, ent("k" * 129)),
+    ("k5", ent("other")),
+    ("ts-a", ent("ts-a", "idle", state_since="2026-13-01T00:00:00Z", last_event_ts="2026-12-12 18:19:06")),
+    ("ts-b", ent("ts-b", "idle", state_since="2026-12-12T18:19:06+00:00", last_event_ts=12345)),
+    ("ts-c", ent("ts-c", "idle", state_since="2026-12-12T18:19:06Z\n", last_event_ts="2026-12-12T25:00:00Z")),
+    ("c-1", ent("c-1", "idle", n=-1)), ("c257", ent("c257", "idle", n=257)), ("c15", ent("c15", "idle", n=1.5)),
+    ("cstr", ent("cstr", "idle", n="3")), ("ctrue", ent("ctrue", "idle", n=True)), ("c0", ent("c0", "idle", n=0)),
+    ("c256", ent("c256", "idle", n=256)), ("c1f", ent("c1f", "idle", n=1.0)), ("cm0", ent("cm0", "idle", n=-0.0)),
+    ("d1", ent("d1", "idle", detail="rm -rf /")), ("d2", ent("d2", "idle", detail="auth_success")),
+    ("d3", ent("d3", "idle", detail="permission_prompt")), ("d4", ent("d4", "idle", detail="idle_prompt")),
+    ("n-ok", ent("n-ok", "idle", name="foo")), ("n-un", ent("n-un", "idle", name="undeclared")),
+    ("n-case", ent("n-case", "idle", name="Foo")), ("n-int", ent("n-int", "idle", name=5)),
+    ("n-nl", ent("n-nl", "idle", name="foo\n")),
+    ("x1", ent("x1", "idle", evil="<script>alert(1)</script>", extra={"a": 1})),
+]
+def S(sid, **kw):
+    kw.setdefault("last", TS(30))
+    kw.setdefault("state", "idle")
+    return sess(sid, kw.pop("state"), **kw)
+hostile_exp = sorted([
+    S("good1", state="working", since=TS(5), n=1),
+    S("ts-a"), S("ts-b"), S("ts-c"),
+    S("c-1"), S("c257"), S("c15"), S("cstr"), S("ctrue"), S("c0", n=0), S("c256", n=256), S("c1f", n=1), S("cm0", n=0),
+    S("d1"), S("d2"), S("d3", detail="permission_prompt"), S("d4", detail="idle_prompt"),
+    S("n-ok", name="foo"), S("n-un"), S("n-case"), S("n-int"), S("n-nl"), S("x1")], key=lambda s: s["session_id"])
+for s in hostile_exp:
+    if s["session_id"] not in ("good1",):
+        s["since"] = TS(1)
+    if s["session_id"].startswith("ts-"):
+        s["since"] = None; s["last_event_ts"] = None
+for s in hostile_exp:
+    if s["session_id"] in ("c-1", "c257", "c15", "cstr", "ctrue"):
+        s["subagents_active"] = None
+hostile_exp = [dict(s) for s in hostile_exp]
+# the wire form of ts-a/b/c above: ent() sets state_since via kwargs, so give them as the record fields
+for sid, e in many:
+    if sid.startswith("ts-"):
+        e["state_since"] = e.pop("state_since")
+HOSTILE = case("7 hostile record: every rule drops or nulls exactly what it should", act("working", TS(5), hostile_exp), claude=rec(many))
+case("7 a declared name whose launch marker copy is missing is null", act("idle", TS(1), [S("n1", name=None, since=TS(1))]),
+     claude=rec([("n1", ent("n1", "idle", name="foo"))]), marker=None)
+case("7 a codex entry has no session name", act("idle", TS(1), [S("n1", agent="codex", since=TS(1))]),
+     codex=rec([("n1", ent("n1", "idle", agent="codex", name="foo"))]))
+case("7 a codex record alone: its sessions, the claude record absent", act("working", TS(5), [S("g1", agent="codex", state="working", since=TS(5))]),
+     codex=rec([("g1", ent("g1", "working", agent="codex", since=TS(5)))]))
+# j: file types
+os.makedirs(os.path.join(WORK, "elsewhere/activity"))
+json.dump(GOOD, open(os.path.join(WORK, "elsewhere/activity/activity-latest.json"), "w"))
+json.dump(GOOD, open(os.path.join(WORK, "elsewhere/real.json"), "w"))
+case("7j the record is a link to a valid record", None, claude=("link", os.path.join(WORK, "elsewhere/real.json")))
+sbj = case("7j the activity directory is a link", None, make=False)
+mk(H, sbj); os.makedirs(os.path.join(H, "sandboxes", sbj, "claude")); os.symlink(os.path.join(WORK, "elsewhere/activity"), os.path.join(H, "sandboxes", sbj, "claude/activity"))
+sbj = case("7j the claude directory is a link", None, make=False)
+mk(H, sbj); os.symlink(os.path.join(WORK, "elsewhere"), os.path.join(H, "sandboxes", sbj, "claude"))
+case("7j the record is a FIFO (no hang)", None, claude="fifo")
+case("7j the marker copy is a FIFO: the record is read, the name is null (no hang)", act("idle", TS(1), [S("n1", since=TS(1))]),
+     claude=rec([("n1", ent("n1", "idle", name="foo"))]), marker="fifo")
+case("7j the marker copy is a link to a valid marker: name is null", act("idle", TS(1), [S("n1", since=TS(1))]),
+     claude=rec([("n1", ent("n1", "idle", name="foo"))]), marker=("link", os.path.join(WORK, "elsewhere/decl.json")))
+json.dump(DECL, open(os.path.join(WORK, "elsewhere/decl.json"), "w"))
+# 8 order
+case("8 sessions sort by agent, then session id, byte order", act("idle", TS(1), [
+    S("-", since=TS(1)), S("B", since=TS(1)), S("_", since=TS(1)), S("a", since=TS(1)), S("z", since=TS(1)),
+    S("b", agent="codex", since=TS(1)), S("m", agent="codex", since=TS(1))]),
+     claude=rec([(i, ent(i, "idle")) for i in ("z", "a", "B", "_", "-")]),
+     codex=rec([(i, ent(i, "idle", agent="codex")) for i in ("m", "b")]))
+
+# 9 one input language: each hostile record is pinned to null or to the exact object node publishes
+RAWBASE = json.dumps(rec([("g1", ent("g1", "working", since=TS(5)))]), separators=(",", ":"))
+def raw(old, new, pre=b"", base=RAWBASE):
+    assert old in base, old
+    return pre + base.replace(old, new).encode()
+for lit in ("NaN", "nan", "Infinity", "-Infinity"):
+    case("9 the literal %s in an unpublished field: not JSON, null" % lit, None, claude=raw('"seq":1', '"seq":' + lit))
+case("9 a UTF-8 byte order mark before the record: null", None, claude=raw('"seq":1', '"seq":1', pre=b"\xef\xbb\xbf"))
+def nest(k): return '"sandbox":' + "[" * k + "]" * k
+case("9 nesting 20000 deep in an unpublished field: null", None, claude=raw('"sandbox":"x"', nest(20000)))
+case("9 nesting exactly 32 deep in all (29 arrays under the entry): read", GOODX, claude=raw('"sandbox":"x"', nest(29)))
+case("9 nesting 33 deep: null", None, claude=raw('"sandbox":"x"', nest(30)))
+case("9 a lone high surrogate escape in an unpublished field: null", None, claude=raw('"sandbox":"x"', r'"sandbox":"\ud800"'))
+case("9 a lone low surrogate escape: null", None, claude=raw('"sandbox":"x"', r'"sandbox":"\udc00"'))
+case("9 a high-low surrogate pair: read", GOODX, claude=raw('"sandbox":"x"', r'"sandbox":"😀"'))
+case("9 an escaped backslash before ud800 is text, not a surrogate: read", GOODX, claude=raw('"sandbox":"x"', r'"sandbox":"\\ud800"'))
+case("9 v is 1.0000000000000001 (not the number 1): null", None, claude=raw('"v":1,', '"v":1.0000000000000001,'))
+case("9 subagents_active 256.0000000000000001 (not an integer in 0..256): null", None, claude=raw('"subagents_active":0', '"subagents_active":256.0000000000000001'))
+case("9 subagents_active 256.00000000000001 (17 digits): null", None, claude=raw('"subagents_active":0', '"subagents_active":256.00000000000001'))
+for lit in (".5", "1.", "+1", "01", "0123", "1-2", "1.5.5"):
+    case("9 the number token %s in an unpublished field: not JSON, null" % lit, None, claude=raw('"seq":1', '"seq":' + lit))
+case("9 a 15-digit number in an unpublished field: read", GOODX, claude=raw('"seq":1', '"seq":123456789012345'))
+case("9 a 16-digit number in an unpublished field: null", None, claude=raw('"seq":1', '"seq":1234567890123456'))
+case("9 exponent forms 1e5, 1E+2 and -0 in an unpublished field: read", GOODX, claude=raw('"seq":1', '"seq":[1e5,1E+2,-0]'))
+case("9 an exponent of 300 (1e300) in an unpublished field: read", GOODX, claude=raw('"seq":1', '"seq":1e300'))
+case("9 an exponent of 301 (1e301) in an unpublished field: null", None, claude=raw('"seq":1', '"seq":1e301'))
+case("9 an exponent of -300 (1e-300): read", GOODX, claude=raw('"seq":1', '"seq":1e-300'))
+for lit in ("-1e-999", "-1e-400", "-4e-325", "1e-999", "-0e-999"):
+    case("9 subagents_active %s (underflow or a signed zero): null, never 0 under one parser and null under the other" % lit, None, claude=raw('"subagents_active":0', '"subagents_active":' + lit))
+case("9 subagents_active -0 (negative zero, in range): read as 0", GOODX, claude=raw('"subagents_active":0', '"subagents_active":-0'))
+case("9 subagents_active 2.56e2 (256 written with an exponent): read as 256", act("working", TS(5), [sess("g1", "working", since=TS(5), last=TS(30), n=256)]), claude=raw('"subagents_active":0', '"subagents_active":2.56e2'))
+case("9 an exponent of 4 digits (1e0001) in an unpublished field: null", None, claude=raw('"seq":1', '"seq":1e0001'))
+case("9 a trailing document after the record: null", None, claude=raw('"seq":1', '"seq":1') + b" 1")
+case("9 whitespace around the record: read", GOODX, claude=b" \n\t" + raw('"seq":1', '"seq":1') + b"\r\n ")
+
+ROWS = [c[2] for c in CASES]
+
+
+def check_run(tag, r, cases, expect_override=None):
+    tagd = "§287(1-8) " + tag
+    if r["hung"] or r["rc"] != 0 or r["doc"] is None:
+        for c in cases:
+            res("%s: %s" % (tagd, c[0]), False, "sandy did not finish cleanly: hung=%s rc=%s err=%s" % (r["hung"], r["rc"], r["err"][:200]))
+        return
+    res("%s: stderr is empty" % tagd, r["err"] == "", r["err"][:300])
+    for label, cid, _row, exp, sb in cases:
+        c = r["c"].get(cid)
+        if c is None:
+            res("%s: %s" % (tagd, label), False, "container entry missing")
+            continue
+        if expect_override is not None:
+            exp = expect_override
+        got = c.get("activity", "ABSENT")
+        want = exp
+        res("%s: %s" % (tagd, label), compact(got) == compact(want), "got %s want %s" % (compact(got), compact(want)))
+    # shape: every session has exactly the 8 keys in order; activity exactly the 3
+    bad = []
+    for c in r["c"].values():
+        a = c.get("activity")
+        if a is not None:
+            if list(a) != ["summary", "since", "sessions"]:
+                bad.append(("activity keys", list(a)))
+            for s in a["sessions"]:
+                if list(s) != ["agent", "session_id", "session_name", "state", "since", "last_event_ts", "subagents_active", "detail"]:
+                    bad.append(("session keys", list(s)))
+    res("%s: activity has exactly summary,since,sessions and each session its 8 keys in order" % tagd, not bad, bad[:2])
+    res("%s: no input-only text (script tag, extra fields) reaches the output" % tagd,
+        "<script>" not in r["out"] and "subagent_ids" not in json.dumps([c.get("activity") for c in r["c"].values()]), "")
+    res("%s: schema_version is still 4 and every container has the activity key" % tagd,
+        r["doc"]["schema_version"] == 4 and all("activity" in c for c in r["c"].values()), "")
+
+
+outs = {}
+for mode in ("light", "full"):
+    r = run(H, ROWS, "both", mode)
+    outs[("both", mode)] = r
+    check_run("node PATH, %s mode" % mode, r, CASES)
+na = act_calls(outs[("both", "light")]["log"], "node")
+res("§287(9) the node PATH ran the node projector once (and the whole fixture went through that one process)", len(na) == 1, len(na))
+# no node on PATH (jq is there): every labelled container is null, the document is whole, no parser starts
+for mode in ("light", "full"):
+    r = run(H, ROWS, "jq", mode)
+    jqc = act_calls(r["log"], "jq") + act_calls(r["log"], "head") + act_calls(r["log"], "wc") + act_calls(r["log"], "node")
+    res("§287(2) a PATH with jq but no node (%s mode): every labelled container reads null, rc 0, empty stderr, a whole document, and no parser or copier starts" % mode,
+        r["doc"] is not None and r["rc"] == 0 and r["err"] == "" and len(r["c"]) == len(ROWS) and all(c["activity"] is None for c in r["c"].values())
+        and r["doc"].get("schema_version") == 4 and len(jqc) == 0, (r["rc"], r["err"][:100], len(r["c"]), len(jqc)))
+# a row with an empty container id (and a valid label) must not break the document
+H9 = os.path.join(WORK, "home9")
+os.makedirs(H9)
+mk(H9, "u1-aaaaaaaa", claude=GOOD, codex=rec([("x1", ent("x1", "idle", agent="codex"))]))
+r = run(H9, ["|sandy-u1-aaaaaaaa|sandy-claude|2026-12-12 18:00:00 +0000 UTC||||L1", row("d01", "sandy-u1-aaaaaaaa")], "both", "light")
+res("§287(2b) a ps row with an empty id and a valid launch label: rc 0, empty stderr, a whole document, and the valid container's activity still computed",
+    r["doc"] is not None and r["rc"] == 0 and r["err"] == "" and r["c"].get("d01", {}).get("activity") is not None
+    and r["c"].get("", {}).get("activity") is None, (r["rc"], r["err"][:160]))
+# neither parser
+r = run(H, [CASES[0][2]], "none", "light")
+c = r["c"].get(CASES[0][1])
+res("§287(5k) with neither node nor jq on PATH the same valid record reads null (and the control read non-null above)",
+    c is not None and "activity" in c and c["activity"] is None and r["err"] == "" and r["rc"] == 0, r["err"][:200])
+# vocabulary: everything emitted is in the published lists
+sch = subprocess.run([BASH, SANDY, "--print-schema"], env={"PATH": os.environ["PATH"], "HOME": os.path.join(WORK, "h")}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+sdoc = json.loads(sch.stdout)
+kk = list(sdoc)
+res("§287(14) --print-schema puts activity after manifest and before compatibility, and schema_version stays 4",
+    kk.index("manifest") + 1 == kk.index("activity") and kk.index("activity") + 1 == kk.index("compatibility") and sdoc["schema_version"] == 4, kk)
+voc = sdoc["activity"]
+emitted = {"state": set(), "agent": set(), "detail": set()}
+for cc in outs[("both", "light")]["c"].values():
+    for s in (cc.get("activity") or {}).get("sessions", []):
+        emitted["state"].add(s["state"]); emitted["agent"].add(s["agent"])
+        if s["detail"]: emitted["detail"].add(s["detail"])
+res("§287(14) every state, agent and detail the projectors emitted is in the --print-schema vocabulary, and the vocabulary is the planned object",
+    voc == {"since": "2.14.0", "states": ["waiting", "working", "idle", "ended"], "agents": ["claude", "codex"], "details": ["permission_prompt", "idle_prompt"]}
+    and emitted["state"] <= set(voc["states"]) and emitted["agent"] == set(voc["agents"]) and emitted["detail"] == set(voc["details"]), (voc, emitted))
+
+# ============ 10: no docker spawn added; 11: one pass bounded by running containers ============
+H2 = os.path.join(WORK, "home2")
+os.makedirs(H2)
+for i in range(1, 9):
+    mk(H2, "u%d-aaaaaaaa" % i, claude=GOOD, codex=rec([("x1", ent("x1", "idle", agent="codex"))]))
+rows3 = [row("d%02d" % i, "sandy-u%d-aaaaaaaa" % i) for i in (3, 6)]
+for kind in ("both",):
+    r = run(H2, rows3, kind, "light")
+    ac, hd, wcs = act_calls(r["log"], "node"), act_calls(r["log"], "head"), act_calls(r["log"], "wc")
+    allp = set()
+    for a in ac:   # node carries the paths in its spec file
+        for x in a:
+            allp |= set(re.findall(r"[^\s\t]*activity-latest\.json", x))
+    sbs = {re.search(r"/sandboxes/(u\d)-", p).group(1) for p in allp}
+    res("§287(11) 2 running of 8 sandboxes cost one node and no other process reading a record, naming only those 2 sandboxes",
+        len(ac) == 1 and len(hd) == 0 and len(wcs) == 0 and sbs == {"u3", "u6"} and r["err"] == "" and
+        all(r["c"][k]["activity"] is not None for k in r["c"]), (len(ac), len(hd), len(wcs), sbs))
+    r0 = run(H2, [row("d%02d" % i, "sandy-u%d-aaaaaaaa" % i, label=None) for i in (3, 6)], kind, "light")
+    res("§287(11) no labelled container means no parser and no process over records",
+        len(r0["c"]) == 2 and len(act_calls(r0["log"], "node")) + len(act_calls(r0["log"], "wc")) + len(act_calls(r0["log"], "head")) == 0, "")
+# docker spawn count
+H3 = os.path.join(WORK, "home3")
+os.makedirs(H3)
+for i in (1, 2, 3):
+    mk(H3, "v%d-aaaaaaaa" % i, claude=GOOD)
+rl = run(H3, [row("e%02d" % i, "sandy-v%d-aaaaaaaa" % i) for i in (1, 2, 3)], "both", "light")
+rn = run(H3, [row("e%02d" % i, "sandy-v%d-aaaaaaaa" % i, label=None) for i in (1, 2, 3)], "both", "light")
+dl, dn = len(logs(rl["log"], "docker")), len(logs(rn["log"], "docker"))
+res("§287(10) light mode with three labelled containers with records makes the same 2 docker calls (ps, network ls) as with none",
+    dl == dn == 2 and all(c["activity"] is not None for c in rl["c"].values()) and len(rl["c"]) == 3, (dl, dn, [a[:2] for a in logs(rl["log"], "docker")]))
+# full mode: label rides existing ps; the activity pass adds no docker call over the unlabelled run
+rfl = run(H3, [row("e%02d" % i, "sandy-v%d-aaaaaaaa" % i) for i in (1, 2, 3)], "both", "full")
+rfn = run(H3, [row("e%02d" % i, "sandy-v%d-aaaaaaaa" % i, label=None) for i in (1, 2, 3)], "both", "full")
+res("§287(10) full mode adds no docker call for activity (same count labelled and unlabelled)",
+    len(logs(rfl["log"], "docker")) == len(logs(rfn["log"], "docker")) and all(c["activity"] is not None for c in rfl["c"].values()),
+    (len(logs(rfl["log"], "docker")), len(logs(rfn["log"], "docker"))))
+
+# ============ 13: the real helper writes a record, the real --print-state publishes it ============
+text = open(SANDY).read()
+m = re.search(r"<<'CLAUDE_ACTIVITY_HELPER' \\\n[^\n]*\n(.*?)\nCLAUDE_ACTIVITY_HELPER\n", text, re.S)
+helper = os.path.join(WORK, "helper.py")
+open(helper, "w").write(m.group(1) + "\n")
+H4 = os.path.join(WORK, "home4")
+os.makedirs(H4)
+tsv = os.path.join(WORK, "sessions.tsv")
+open(tsv, "w").write("launch\tL1\tdone\nctl\tup\te2e-1\tfoo\tyes\tnone\t-\n")
+for sb in ("w1-aaaaaaaa", "w2-aaaaaaaa"):
+    b = mk(H4, sb)
+    for ev, dt in (("SessionStart", 0), ("UserPromptSubmit", 60)):
+        env = {"PATH": os.environ["PATH"], "HOME": WORK, "SANDY_LAUNCH_ID": "L1", "SANDY_ACTIVITY_DIR": os.path.join(b, "claude/activity"),
+               "SANDY_ACTIVITY_MARKER": os.path.join(WORK, "none.json"), "SANDY_ACTIVITY_SESSIONS": tsv, "SANDY_ACTIVITY_NOW": str(T0 + dt)}
+        p = subprocess.run([sys.executable, "-I", helper], input=json.dumps({"hook_event_name": ev, "session_id": "e2e-1"}), env=env, capture_output=True, text=True)
+        assert p.returncode == 0 and p.stdout == "", p.stderr
+    put(os.path.join(b, "launch/L1/sandy-session.json"), DECL)
+r = run(H4, [row("f01", "sandy-w1-aaaaaaaa", "L1"), row("f02", "sandy-w2-aaaaaaaa", "L2")], "both", "light")
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+res("§287(13) the helper's own record, published for a container of its launch: state, since, last event and declared session name",
+    compact(r["c"].get("f01", {}).get("activity", "x")) == compact(act("working", iso(T0 + 60), [
+        sess("e2e-1", "working", name="foo", since=iso(T0 + 60), last=iso(T0 + 60))])), r["c"].get("f01"))
+res("§287(13) the same record under a container of another launch reads null", r["c"].get("f02", {}).get("activity", "x") is None and r["err"] == "", r["err"])
+
+# ============ 15: a record is agent-writable: no shape of up to 1 MiB may stall --print-state ============
+H5 = os.path.join(WORK, "home5")
+os.makedirs(H5)
+CAP = 1048576
+PRE = '{"v":1,"launch_id":"L1","sessions":{},"x":'
+def fill(head, unit, tail=""):
+    n = (CAP - len(head) - len(tail)) // len(unit)
+    return (head + unit * n + tail).encode()
+SHAPES = [
+    ("an unterminated string followed by many escaped quotes", fill(PRE + '"', '\\"')),
+    ("an array opened with an unterminated string of a-backslash-quote", fill('["', 'a\\"')),
+    ("an unterminated string of plain text", fill(PRE + '"', 'a')),
+    ("one million opening brackets, never closed", fill("", "[")),
+    ("one long run of digits", fill(PRE, "9")),
+    ("a long run of minus signs", fill(PRE, "-")),
+    ("a string of truncated unicode escapes", fill(PRE + '"', '\\u12')),
+    ("half a million balanced brackets", ("[" * 524000 + "]" * 524000).encode()),
+    ("a long run of backslashes", fill(PRE + '"', "\\")),
+]
+rows5 = []
+for i, (nm, data) in enumerate(SHAPES):
+    assert len(data) <= CAP, (nm, len(data))
+    sb = "p%d-aaaaaaaa" % i
+    mk(H5, sb, claude=data)
+    rows5.append(row("g%02d" % i, "sandy-" + sb))
+for kind in ("both",):
+    for i, (nm, data) in enumerate(SHAPES):
+        t0 = time.time()
+        r = run(H5, [rows5[i]], kind, "light", timeout=30)
+        el = time.time() - t0
+        c = r["c"].get("g%02d" % i)
+        res("§287(15) %s PATH: %s (%d bytes) finishes in under 5 s (took %.1f s) and reads null, stderr empty" % ("node", nm, len(data), el),
+            not r["hung"] and el < 5 and c is not None and c.get("activity", "x") is None and r["err"] == "", (r["hung"], round(el, 1), r["err"][:100]))
+# 16: more containers than fit in one argument (128 KiB): every one is read
+H6 = os.path.join(WORK, "home6")
+os.makedirs(H6)
+rows6 = []
+for i in range(700):
+    sb = "m%03d-aaaaaaaa" % i
+    mk(H6, sb, claude=GOOD)
+    rows6.append(row("h%03d" % i, "sandy-" + sb))
+o6 = {"both": run(H6, rows6, "both", "light", timeout=120)}
+big = max((len(a[-1]) for a in act_calls(o6["both"]["log"], "node") if a), default=0)
+res("§287(16) 700 labelled containers: the spec handed to the parser is over 128 KiB (%d bytes)" % big, big > 131072, big)
+res("§287(16) 700 labelled containers: every activity is the expected object", len(o6["both"]["c"]) == 700 and all(compact(c["activity"]) == compact(GOODX) for c in o6["both"]["c"].values()), len(o6["both"]["c"]))
+
+# ============ 17: whatever the parser does, the document completes ============
+H7 = os.path.join(WORK, "home7")
+os.makedirs(H7)
+rows7 = []
+for i in range(3):
+    sb = "k%d-aaaaaaaa" % i
+    mk(H7, sb, claude=GOOD)
+    rows7.append(row("k%02d" % i, "sandy-" + sb))
+for kind in ("both",):
+    for pmode in ("stall", "exit2", "garbage", "partial", "emptyid", "emptyout"):
+        for mode in (("light", "full") if pmode in ("stall", "exit2") else ("light",)):
+            t0 = time.time()
+            r = run(H7, rows7, kind, mode, timeout=40, extra={"S287_MODE": pmode, "S287_CID": "k00", "_SANDY_TEST_ACT_BOUND": "2"})
+            el = time.time() - t0
+            whole = r["doc"] is not None and "orphan_networks" in r["doc"] and "sandboxes" in r["doc"] and r["doc"].get("sizes_computed") is not None
+            res("§287(17) %s PATH, %s mode, a parser that %s: the whole document, rc 0, empty stderr, every activity null%s" % (
+                    "node", mode, pmode, " (the bound fired: %.1f s)" % el if pmode == "stall" else ""),
+                whole and r["rc"] == 0 and r["err"] == "" and len(r["c"]) == 3 and all(c["activity"] is None for c in r["c"].values())
+                and (pmode != "stall" or 1.5 <= el < 12), (r["rc"], r["err"][:200], len(r["c"]), round(el, 1), r["out"][-120:]))
+# 18: a record swapped for a FIFO between sandy's file check and the read
+H8 = os.path.join(WORK, "home8")
+os.makedirs(H8)
+mk(H8, "f0-aaaaaaaa", claude=GOOD)
+rec8 = os.path.join(H8, "sandboxes/f0-aaaaaaaa/claude/activity/activity-latest.json")
+row8 = [row("f00", "sandy-f0-aaaaaaaa")]
+r = run(H8, row8, "both", "light")
+res("§287(18) the control (no swap) reads the record", r["c"].get("f00", {}).get("activity") is not None and r["err"] == "", r["err"])
+t0 = time.time()
+r = run(H8, row8, "both", "light", timeout=40, extra={"S287_SWAP": rec8})
+el = time.time() - t0
+res("§287(18) a record turned into a FIFO after the check completes in %.1f s (well under the 10 s bound: node opens it O_NONBLOCK), reads null, rc 0, empty stderr" % el,
+    r["doc"] is not None and r["rc"] == 0 and r["err"] == "" and r["c"].get("f00", {}).get("activity", "x") is None and el < 5, (r["rc"], r["err"][:200], round(el, 1)))
+
+# ============ 19: nothing the section started is still running ============
+def procs():
+    p = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True)
+    out = {}
+    for ln in p.stdout.splitlines():
+        pid, _, args = ln.strip().partition(" ")
+        if pid.isdigit() and int(pid) != os.getpid() and (WORK in args or "sleep 600" in args or "head -c 1048577" in args or "sandy-act." in args):
+            out[int(pid)] = args
+    return out
+left = procs()
+res("§287(19) no process this section started (a parser, a stalled stand-in, a copier, a flipper) is still alive", not left, list(left.values())[:3])
+open(OUTF, "w").write("\n".join(RESULTS) + "\n")
+PYEOF
+mkdir -p "$_S287_D/w"
+_S287_RC=0
+( for _v in $(compgen -e); do case "$_v" in SANDY_*|S287_*) unset "$_v" ;; esac; done
+  S287_SANDY="$SCRIPT" python3 -I "$_S287_D/drive.py" "$_S287_D/w" "$_S287_D/results" ) >"$_S287_D/drive.out" 2>&1 </dev/null || _S287_RC=$?
+check "§287(0) the driver ran every case to its end (rc $_S287_RC)" \
+    bash -c '[ "$1" = 0 ] && [ "$(grep -c . "$2")" -gt 100 ] || { tail -20 "$3"; exit 1; }' _ "$_S287_RC" "$_S287_D/results" "$_S287_D/drive.out"
+while IFS=$'\t' read -r _S287_ST _S287_DESC _S287_DET; do
+    [ -n "$_S287_DESC" ] || continue
+    check "$_S287_DESC" bash -c '[ "$1" = ok ] || { printf "%s\n" "$2"; exit 1; }' _ "$_S287_ST" "$_S287_DET"
+done < "$_S287_D/results"
+# (12) the launch tags its container: the label equals the SANDY_LAUNCH_ID the container is told
+_S287_ENV=(SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6)
+_a6_launch s287-hl "${_S287_ENV[@]}" -- -p fixture
+_S287_HF="$(_a6_agent_args s287-hl)"
+_a6_launch s287-dm "${_S287_ENV[@]}" SANDY_DAEMON_SUPERVISOR=1 A6_TERM_ON_DETACH=1 -- --start --workspace "$_A6_DIR/s287-dm/ws"
+_S287_DF="$(_a6_agent_args s287-dm)"
+_s287_pair() {   # $1 = args file: the id of -e SANDY_LAUNCH_ID=<id>, and whether --label sandy.launch_id=<id> carries it
+    local id
+    [ -n "$1" ] && [ -f "$1" ] || { echo "no agent run recorded"; return 1; }
+    id="$(awk 'p=="-e" && index($0,"SANDY_LAUNCH_ID=")==1 {sub(/^SANDY_LAUNCH_ID=/,""); print; exit} {p=$0}' "$1")"
+    [[ "$id" =~ ^[0-9a-f]{8,}$ ]] || { echo "launch id [$id]"; return 1; }
+    _a6_pair "$1" --label "sandy.launch_id=$id" || { echo "no label for $id"; return 1; }
+}
+check "§287(12a) a headless agent run carries --label sandy.launch_id=<id>, the id of its -e SANDY_LAUNCH_ID" _s287_pair "$_S287_HF"
+check "§287(12b) a --start agent run carries the same pair" _s287_pair "$_S287_DF"
+_a6_done
+# (15) the docs name what the behaviour above does (presence only; C1-C13 prove the behaviour)
+cat > "$_S287_D/docs.py" <<'PYEOF'
+import sys
+si, sp = (open(p).read() for p in sys.argv[1:3])
+need = [(si, 'running_containers[]` entry, both modes, added\n> additively in `2.14.0`'), (si, 'means unknown, never "no sessions"'),
+        (si, "A proxy sidecar's"), (si, 'no record of this run'), (si, 'identify proxies by `image`/`name`'),
+        (si, "does* compute it, because a poller wants it"), (si, "**no `node` is on\n> the host `PATH`**"), (si, "no file is opened outside a 10 s wall-clock bound"), (si, "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$"), (sp, "no `node` on the host `PATH` every container"),
+        (sp, '`state_since`'), (sp, '`launch_id`'), (sp, 'publishes a re-validated subset'), (sp, '`sandy.launch_id` (run-time, 2.14.0')]
+miss = [n for d, n in need if n not in d]
+assert not miss, miss
+PYEOF
+check "§287(15) SPEC_INTROSPECTION.md describes activity (2.14.0, each null cause, the proxy line, the light-mode cost) and SPECIFICATION.md names launch_id, state_since, the published subset and the sandy.launch_id label" \
+    python3 -I "$_S287_D/docs.py" "$(dirname "$SCRIPT")/SPEC_INTROSPECTION.md" "$(dirname "$SCRIPT")/SPECIFICATION.md"
+rm -rf "$_S287_D" "$_A6_DIR"/s287-*
+unset _S287_D _S287_RC _S287_ST _S287_DESC _S287_DET _S287_ENV _S287_HF _S287_DF
+unset -f _s287_pair
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary
