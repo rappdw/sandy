@@ -1,6 +1,6 @@
-# sandy: build plan for the `/step` loop
+# sandy: build plan for the `/step-loop:step` loop
 
-The plan `/step` runs. Each step below is a brief for one open issue: what must be
+The plan `/step-loop:step` runs. Each step below is a brief for one open issue: what must be
 true when the step is done. How to build it is the planner's job, written to
 `steps/NN-<slug>.md`. The contract is `SPECIFICATION.md`; the rules are in
 `CLAUDE.md`; the reasons are in `docs/DESIGN-NOTES.md`.
@@ -92,15 +92,10 @@ and the records under `decisions/`, are operator decisions too.
 
 ## Loop settings
 
-| Setting | Value |
-|---|---|
-| Integration branch | `build` |
-| CI | required |
-| Round cap | 4 failed verify rounds, then stop and ask |
-
-`CI: required` means a step's pull request is merged only after every workflow run
-for its head commit has passed. Set it to `none` only if the operator decides to
-merge on the verifier's verdict alone.
+The loop's settings are in `STEP-LOOP.md` at the repository root: integration
+branch (`build`), CI (`required`), the gate, read-only paths, sandbox rules and
+the rest. That file is the operator's, and it is the only place they are kept.
+The round cap (four failed verify rounds, then stop and ask) is the plugin's own.
 
 ## The count
 
