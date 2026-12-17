@@ -8591,8 +8591,9 @@ _S101_RC_J4=0
 _S101_OUT_J4="$(PATH="$_S101_MACBIN:$_S101_BIN:$PATH" bash "$_S101_DOC4" 2>&1)" || _S101_RC_J4=$?
 _S101_RC_J5=0
 _S101_OUT_J5="$(PATH="$_S101_MACBIN:$_S101_BIN:$PATH" bash "$_S101_DOC5" 2>&1)" || _S101_RC_J5=$?
-_S101_REQ_J4="$(printf '%s\n' "$_S101_OUT_J4" | awk '/^Required$/{f=1; next} f && /^$/{exit} f')"
-_S101_REQ_J5="$(printf '%s\n' "$_S101_OUT_J5" | awk '/^Required$/{f=1; next} f && /^$/{exit} f')"
+# Here-strings, as in §270: awk stops reading early, and a piped writer would get SIGPIPE.
+_S101_REQ_J4="$(awk '/^Required$/{f=1; next} f && /^$/{exit} f' <<<"$_S101_OUT_J4")"
+_S101_REQ_J5="$(awk '/^Required$/{f=1; next} f && /^$/{exit} f' <<<"$_S101_OUT_J5")"
 check "§101(j1) both doctor runs completed and printed a Required section and a Summary (the probe ran)" \
     bash -c 'for o in "$1" "$2"; do printf "%s" "$o" | grep -qx "Summary" || exit 1; done; [ -n "$3" ] && [ -n "$4" ]' -- \
     "$_S101_OUT_J4" "$_S101_OUT_J5" "$_S101_REQ_J4" "$_S101_REQ_J5"
@@ -37355,7 +37356,9 @@ check "§270(3d) each printed nothing on stdout" \
 
 # A4
 _S270_HELP="$(bash "$SCRIPT" --help 2>&1 </dev/null || true)"
-_S270_HSLICE="$(printf '%s\n' "$_S270_HELP" | awk 'f&&(/^  -/||/^$/){exit} index($0,"  --prune-orphans")==1{f=1} f{print}')"
+# A here-string, not a pipe: awk stops reading at the end of the entry, and a writer
+# cut off there dies of SIGPIPE, which pipefail turns into exit 141 for the section.
+_S270_HSLICE="$(awk 'f&&(/^  -/||/^$/){exit} index($0,"  --prune-orphans")==1{f=1} f{print}' <<<"$_S270_HELP")"
 check "§270(4a) the --help entry for --prune-orphans is found and names --dry-run" \
     bash -c 'test -n "$1" && printf "%s" "$1" | grep -qF -- --dry-run' _ "$_S270_HSLICE"
 _S270_DESC="$(python3 -I - "$_SCHEMA_CACHE" <<'PY'
