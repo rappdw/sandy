@@ -31,6 +31,9 @@ true when the step is done. How to build it is the planner's job, written to
 | — | **Stop:** the operator released 2.13.1 and bumped `build` to `2.14.0-dev`. Step 15 is additive and ships in **2.14.0** (D15) | | | |
 | 15 | `--print-state` publishes each running session's agent activity | #685 | — | done |
 | 16 | `--print-state` publishes each running container's in-container workspace path | #689 | 15 | done |
+| — | **Stop:** the operator released 2.14.0 and bumped `build` to `2.14.1-dev`. Steps 17 and 18 are additive and ship in **2.15.0**, after the operator bumps `build` to `2.15.0-dev` (D19) | | | |
+| 17 | A session waiting on the operator reads `waiting`: a pending question, a plan approval, a declared wait | #703 | — | todo |
+| 18 | Claude sessions get the `decide-with-me` skill by default, with `AskUserQuestion` routing hooks | #705 | 17 | todo |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
 existing numbers never move. Only the operator adds a row.
@@ -54,6 +57,8 @@ issues listed here; every other step says `Part of #N`.
 | 14 | #670 | |
 | 15 | #685 | #503 |
 | 16 | #689 | |
+| 17 | #703 | #503 |
+| 18 | #705 | |
 
 ## Decisions
 
@@ -80,6 +85,10 @@ and the records under `decisions/`, are operator decisions too.
 | D14 | `activity` is published in both `--print-state` modes. Light mode reads at most three capped host files per running container carrying a launch label (the claude record, the codex record, and that launch's marker copy), in one node parser process per call, with no docker spawn. Only node computes `activity`: a host without node publishes `activity: null` (a jq path is deferred to a follow-up issue). `null` means unknown; there is no not-computed marker for this field. A proxy sidecar's `activity` is `null` (no launch tie). | DECIDED 2026-12-12 (operator, #685 option 1); bound and proxy case DECIDED 2026-12-13; node only DECIDED 2026-12-13 (operator, after verify round 4) |
 | D15 | Step 15 adds a field and so ships in a minor, **2.14.0**: its `since` is 2.14.0 and `schema_version` stays `4`. The operator bumped `build` to `2.14.0-dev` with the plan (D5). | DECIDED 2026-12-12 |
 | D16 | Step 16 (#689) ships in **2.14.0** with step 15: `running_containers[].container_workspace_path`, a string or `null` (unknown), per running container, read from that launch's marker copy (the `"workspace"` the container sees in `/etc/sandy-session.json`), never derived from the mount rule. A proxy sidecar's is `null`. `since` 2.14.0; `schema_version` stays `4`. | DECIDED 2026-12-13 (operator, "go on #689") |
+| D17 | Step 17 (#703) reports three waits on the operator, in the activity helper alone. A pending `AskUserQuestion` is `waiting` with detail `ask_user`. A pending `ExitPlanMode` is `waiting` with detail `plan_approval`. A turn that ends after the agent ran the no-op command `sandy-await-input` (which sandy ships in the image) is `waiting` with detail `declared`. A `Notification` `idle_prompt` does not downgrade any of the three. The `detail` list stays closed and gains exactly those three values. No free text from the agent is published. The design is the comment on #703 dated 2026-12-17; the record is `decisions/2026-12-17-decide-skill-waiting-signal-step-loop.md`. | DECIDED 2026-12-17 |
+| D18 | Step 18 (#705): `rappdw/thinkkit` is the only source of the `decide-with-me` skill. sandy fetches that one file from thinkkit's latest release at image build, validates it, keeps it current with a check like the agents' (a rebuild only when the file's content changes), and installs it in each Claude sandbox as `decide-with-me`. Nothing is fetched at launch. Two `PreToolUse` hooks on `AskUserQuestion` go in the managed settings, only when the skill is present: a command hook that blocks two or more questions, and a model-judged hook for a single question that is the operator's decision. One config key turns the skill and the hooks off. If the model-judged hook does not work from the managed settings, or judges badly, the step stops and asks; the named fallback is "bounce once". Same record as D17. | DECIDED 2026-12-17 |
+| D19 | Steps 17 and 18 add `detail` values, a config key and an image layer, so they ship in a minor, **2.15.0**: their `since` is 2.15.0 and `schema_version` stays `4`. The operator bumps `build` to `2.15.0-dev` before step 17 (D5). | ASSUMED |
+| D20 | The off switch for step 18 is `SANDY_CLAUDE_DECIDE`, a bool, default `1`, passive-safe (turning a convenience off loosens nothing). | ASSUMED |
 
 ## Loop settings
 
@@ -731,3 +740,122 @@ back to the host workspace without re-deriving sandy's mount rule (#508 item 2).
   `docker ps`, both modes, checking the published value against expected strings
   written in the test. A scratch copy that drops the validation or reads the value
   from the mount rule instead of the marker makes it fail.
+
+## Step 17: A session waiting on the operator reads `waiting`: a pending question, a plan approval, a declared wait (#703)
+
+**Goal.** A Claude session that is waiting on the operator is published as `waiting`
+in `running_containers[].activity`, with a `detail` that says which kind of wait,
+in the three cases D17 names: a pending `AskUserQuestion`, a pending `ExitPlanMode`
+approval, and a turn that ends after the agent ran `sandy-await-input`. Today the
+first two read `working` and then `idle`, and the third reads `idle`, exactly like a
+finished turn. The change is in the activity helper and its vocabulary; the shape
+of `activity` (step 15) does not change.
+
+**Research.** Measure on the current Claude Code, in the pty rig, before planning
+around any of it. Record the version and what each run showed.
+- `PreToolUse` and `PostToolUse` fire for `AskUserQuestion` and for `ExitPlanMode`,
+  with those `tool_name` values.
+- What Esc or a cancel on each dialog fires: a `PostToolUse`, a failure event, or
+  nothing (an interrupt fires nothing today).
+- `PreToolUse` for Bash carries `tool_input.command` as the agent typed it.
+- The order of `PostToolUse` and `Stop` after the marker command.
+- With `SANDY_SKIP_PERMISSIONS=false`, whether the marker's Bash call stops on a
+  permission prompt, and which allow rule for the exact command prevents that.
+- Whether Codex's `PreToolUse` carries the command. Codex is out of scope for this
+  step; write down what was found.
+
+**Acceptance.**
+- **The command:** the image has `sandy-await-input` on `PATH`. It prints nothing
+  and exits `0`.
+- **Tool waits:** `PreToolUse` for `AskUserQuestion` gives `waiting` with detail
+  `ask_user`; for `ExitPlanMode`, `waiting` with detail `plan_approval`. The
+  `PostToolUse` for either gives `working`.
+- **Declared wait:** a `PreToolUse` for Bash whose command is exactly
+  `sandy-await-input`, or exactly
+  `command -v sandy-await-input >/dev/null && sandy-await-input`, marks the session.
+  A `Stop` for a marked session gives `waiting` with detail `declared`. A `Stop`
+  for an unmarked session gives `idle`, as today. No other command string marks.
+- **The mark clears:** on `UserPromptSubmit` (state `working`), on a `PreToolUse`
+  for any other tool or command, on `SessionStart` other than `source=compact`, and
+  on `SessionEnd`.
+- **No downgrade:** a `Notification` `idle_prompt` that arrives in any of the three
+  waits leaves the state `waiting` and its detail unchanged. Every transition this
+  brief does not name is unchanged, a `permission_prompt` wait included.
+- **No prompt for the marker:** with permission prompts on, the marker's Bash call
+  does not wait on an approval. How is for the plan, from the research; it allows
+  that one command string and nothing wider.
+- **Vocabulary:** `_SANDY_ACT_DETAILS` gains `ask_user`, `plan_approval` and
+  `declared`. `--print-schema` lists them, both projectors publish them, and any
+  other `detail` is still published as `null`. No free text from the record is
+  published. No `schema_version` bump.
+- **Trust is unchanged:** the documents say that the agent can run the marker at
+  will, and that activity is a report, never a boundary.
+- **Contract:** SPEC_INTROSPECTION.md lists the three values with `since` 2.15.0.
+  SPECIFICATION.md's state table carries the new transitions and the version they
+  were measured on. `docs/guide/` says what `waiting` now covers.
+- **Tests:** a host section that feeds the helper recorded hook payload sequences
+  and asserts the published `activity` for each case above, in both
+  `--print-state` modes. A scratch copy that drops the mark's clearing, the
+  `idle_prompt` guard, or the exact-match test on the command makes it fail.
+
+## Step 18: Claude sessions get the `decide-with-me` skill by default, with `AskUserQuestion` routing hooks (#705)
+
+**Goal.** Every Claude session in a sandbox has the `decide-with-me` skill without an
+install step, fetched from `rappdw/thinkkit` when the image is built (D18). A batched
+`AskUserQuestion` call, and a single question that is the operator's decision, is
+blocked with a message that sends Claude to the skill. One config key (D20) turns
+both off.
+
+**Research.** Measure in the pty rig, and record the Claude Code version.
+- A `"type": "prompt"` `PreToolUse` hook registered in
+  `/etc/claude-code/managed-settings.json` runs, and with `continueOnBlock: true`
+  its reason reaches Claude, which then starts the skill. Then its verdicts on a set
+  of sample questions that the plan lists (decisions and plain clarifications). If
+  the hook does not run from there, or the verdicts are poor, stop and ask (D18).
+- A command hook's input for `AskUserQuestion` carries `tool_input.questions` as an
+  array.
+- A sandbox-level skill named `decide-with-me` and the thinkkit plugin's
+  `thinkkit:decide-with-me` both load in one session, and the hook's message starts
+  the sandbox-level one.
+- How to learn thinkkit's latest release and fetch one file from it with no
+  credential, within the update checks' existing time bounds and without spending
+  GitHub's unauthenticated rate limit on every launch.
+- How skill packs link into `~/.claude/skills` today, so the two cannot collide.
+
+**Acceptance.**
+- **Build:** the Claude image has the skill in its last layer, with the release tag
+  and the file's content hash beside it. The fetched file is accepted only when it
+  is a regular file under a size limit the plan sets, whose frontmatter says
+  `name: decide-with-me`. A fetch that fails, or a file that fails those tests,
+  gives a warning that names the cause; the image is built without the skill, or
+  keeps the copy it had. The build never fails for it.
+- **Update check:** a newer thinkkit release rebuilds that layer only when the
+  file's content hash differs. `SANDY_OFFLINE=1` runs no check. The check goes
+  through `_sandy_build_allowed` like every other build.
+- **Install at launch:** the sandbox's Claude skills hold `decide-with-me`, copied
+  from the image inside the container. A copy that sandy installed is replaced when
+  the image's differs. A skill of that name that sandy did not install is left
+  alone, with a warning. Nothing is written through a link. Nothing is fetched at
+  launch, so a `--start`, headless or offline launch behaves as it does today.
+- **Hooks only with the skill:** the two hooks are in the managed settings when the
+  image has the skill and the key is on, and absent otherwise.
+- **The batch rule:** the command hook exits `2` for a call with two or more
+  questions, with a message that names `decide-with-me`. It exits `0` for one
+  question, and for a payload it cannot parse: it never blocks on its own error,
+  and it prints nothing on stdout.
+- **The judged hook** is registered with `continueOnBlock: true` and the criteria
+  D18 states. Its behaviour is shown by the research runs, not by a host test.
+- **Off switch:** with the key off there is no skill install, no hook and no update
+  check. The key has its metadata row, a row in `docs/guide/configuration.md`, and
+  the regenerated tables.
+- **Claude only:** a session with no Claude agent gets none of this.
+- **Documents:** SPECIFICATION.md covers the layer, the check, the install and the
+  hooks, with the appendices that list generated files and the managed settings.
+  `docs/guide/` has a short section, and the daemon guide says that a changed skill
+  makes images stale for `--update-sessions`.
+- **Tests:** host sections for the command hook on recorded payloads; for the
+  hooks' registration with and without the skill and the key; for the install rules
+  (sandy's own copy, a user's copy, a link at the path); for the build's
+  fetch-failure and validation-failure paths against a stubbed fetch; and for the
+  update check's "same content, no rebuild". A scratch copy that drops any one of
+  those guards makes its check fail.
