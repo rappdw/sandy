@@ -43,3 +43,7 @@
 [submodule "research/strands-box"]
 	path = research/strands-box
 	url = https://github.com/strands-agents/box
+[submodule "research/omnigent"]
+	path = research/omnigent
+	url = https://github.com/omnigent-ai/omnigent
+	shallow = true
