@@ -27082,6 +27082,31 @@ check "§227(2) an entry that matches no directory is named in a warning, and so
     bash -c 'grep -qF "$2" "$1" && grep -qF "$3" "$1" && ! grep -qF "$4" "$1"' _ "$_A6_DIR/s227/out" \
     "'missing-dir' matches no directory" "'scrlink' matches no directory" "'scratch' matches no directory"
 
+# (6) below: forty scans that finish at once, driven beside the launches. The
+# driver arms EXIT and TERM traps as the launcher does before its scan, records
+# every signal the scan sends, and waits past the 2 s timer before it ends.
+_S227_T="$(cd "$(mktemp -d)" && pwd -P)"
+cat > "$_S227_T/drive.sh" <<'SH'
+set -u
+d="$1"; me=$BASHPID
+eval "$2"
+info() { printf 'INFO %s\n' "$*" >> "$d/notices"; }
+_sandy_symlink_skip_parse() { _SANDY_SL_SKIP_EXPR=(); }
+_sandy_symlink_classify() { :; }
+_sandy_symlink_protected_sweep() { :; }
+_sandy_symlink_internal_sweep() { :; }
+kill() { printf '%s\n' "$*" >> "$d/kills"; builtin kill "$@"; }
+cleanup() { [ "$BASHPID" = "$me" ] || echo x >> "$d/cleanup-in-child"; }
+trap 'rc=$?; cleanup; exit $rc' EXIT
+trap 'cleanup; trap - EXIT; exit 143' TERM
+WORK_DIR="$d/ws"; mkdir -p "$WORK_DIR"
+i=0; while [ "$i" -lt 40 ]; do _sandy_symlink_scan; i=$((i+1)); done
+sleep 3
+echo done > "$d/done"
+SH
+bash "$_S227_T/drive.sh" "$_S227_T" "$(sed -n '/^_sandy_symlink_scan() {/,/^}$/p' "$SANDY_SCRIPT")" </dev/null >"$_S227_T/out" 2>&1 &
+_S227_TPID=$!
+
 # The protected link under the skipped .github/ is still found: approve only
 # keep, and the launch must refuse .github/workflows as new.
 _a6_join s227p
@@ -27105,6 +27130,21 @@ _a6_join s227s
 check "§227(5) a slow scan says it is scanning after 2 s, then prints its duration naming SANDY_SYMLINK_SCAN_SKIP; a fast one prints neither (mutations: the 2 s notice or the duration line removed; rc ${_A6_RC:-none})" \
     bash -c 'test "$1" = 0 && grep -qF "Scanning workspace for symlinks" "$2" && grep -q "Symlink scan took [0-9]*s\..*SANDY_SYMLINK_SCAN_SKIP" "$2" && ! grep -qF "Scanning workspace for symlinks" "$3" && ! grep -q "Symlink scan took" "$3"' \
     _ "$_A6_RC" "$_A6_DIR/s227s/out" "$_A6_DIR/s227/out"
+# The timer is stopped with a signal the launcher cannot trap. A subshell sent
+# a trapped signal in the moment after its fork can lose it, and then prints the
+# notice 2 s after a scan that already finished: into the next launch of a test
+# (the failure this check came from) or into a session. It can also run the
+# launcher's own cleanup. The same loop with a plain kill, measured: the notice
+# printed late after 106 and 153 of 3000 scans, cleanup ran in the child after 40 and 71.
+_S227_TRC=0; wait "$_S227_TPID" || _S227_TRC=$?
+check "§227(6a) the probe ran: the scan was extracted, forty scans finished, each stopped its timer once (rc $_S227_TRC)" \
+    bash -c 'test "$1" = 0 && test -s "$2/done" && test "$(grep -c "" "$2/kills")" = 40' _ "$_S227_TRC" "$_S227_T"
+check "§227(6b) every timer is stopped with KILL, never a signal the launcher traps (mutation: a plain kill, or kill -TERM)" \
+    bash -c 'test -s "$1/kills" && ! grep -qvE "^-(KILL|9) [0-9]+\$" "$1/kills"' _ "$_S227_T"
+check "§227(6c) no scan that finished at once prints the notice, 3 s later included, and the launcher cleanup never runs in a child" \
+    bash -c 'test -s "$1/done" && test ! -e "$1/notices" && test ! -e "$1/cleanup-in-child" && test ! -s "$1/out"' _ "$_S227_T"
+rm -rf "$_S227_T"
+unset _S227_T _S227_TPID _S227_TRC
 unset _S227_H _S227_A _S227_WHY _S227_SB
 unset -f _s227_tree
 _a6_done

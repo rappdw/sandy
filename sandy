@@ -22736,12 +22736,13 @@ _sandy_symlink_scan() {
     _sandy_symlink_skip_parse
     _t0=$SECONDS
     # Never silent (#511): a scan that is still running after 2 s says so.
-    # The timer's sleep has its own stdio, so killing the timer leaves no
-    # process holding the caller's output open; disowned (bare `disown`, the
-    # bash 3.2 form), so its end is never reported as a job.
-    ( _s=""; trap 'kill ${_s:-} 2>/dev/null; exit 0' TERM
-      sleep 2 </dev/null >/dev/null 2>&1 & _s=$!
-      wait "$_s" 2>/dev/null || exit 0
+    # The timer is stopped with KILL, never TERM, which this script traps: a
+    # subshell signalled in the moment after its fork either loses the signal,
+    # and then prints the notice 2 s after a scan that already finished, or
+    # runs the launch's own cleanup (see _sandy_exec_bounded). The sleep has
+    # its own stdio, so the one it leaves behind for at most 2 s holds none of
+    # the caller's output open. Disowned, so its end is never reported as a job.
+    ( sleep 2 </dev/null >/dev/null 2>&1
       info "Scanning workspace for symlinks…" ) &
     _timer=$!
     disown 2>/dev/null || true
@@ -22752,8 +22753,7 @@ _sandy_symlink_scan() {
         \( -type d \( -name node_modules -o -name '.venv*' -o -name .git \
             ${_SANDY_SL_SKIP_EXPR[@]+"${_SANDY_SL_SKIP_EXPR[@]}"} \) -prune \) \
         -o -type l -print0 2>/dev/null)
-    kill "$_timer" 2>/dev/null || true
-    wait "$_timer" 2>/dev/null || true
+    kill -KILL "$_timer" 2>/dev/null || true
     _sandy_symlink_protected_sweep
     _sandy_symlink_internal_sweep
     _dur=$((SECONDS - _t0))
