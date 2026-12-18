@@ -595,7 +595,7 @@ user settings layer). The policy layer is the operator's host check.
 | C12 | **Claude only** | §291(f) (no flag, no docker call, no routing). §293(11): `SANDY_AGENT=codex` gives no thinkkit/raw request, and `Dockerfile.codex` has no block. §292(18): the whole extracted block with `SANDY_AGENT=codex` and MODE 1 installs nothing, and with `SANDY_AGENT=claude,codex` it installs. | stub; real |
 | C13 | **Documents** | §293(docs) presence checks: SPECIFICATION.md has `sandy-ask-guard`, `sandy.decide_skill`, `/usr/local/share/sandy/decide-with-me`, `continueOnBlock` and `SANDY_CLAUDE_DECIDE`; docs/guide/agents.md has `decide-with-me` and `SANDY_CLAUDE_DECIDE`; docs/guide/daemon.md has `decide-with-me` in the fleet-updates section. Presence only: C1–C12 prove the behaviour. | docs text |
 | C14 *(added)* | No skill means no change for existing checks | §293(15): with no cached copy and `--no-update-check`, the generated `Dockerfile` equals `generate_dockerfile`'s output with `_SANDY_DECIDE_DF` unset (extract the function and run it in a scratch `SANDY_HOME`, as the codex check at test line 1568 does), and contains no blank line where the block would go. The whole gate passes with §210 and §289 unedited. | real |
-| C15 *(added)* | Real image, real install (Docker host, CI container group) | `test/container_probe.py`: `/usr/local/share/sandy/decide-with-me/{SKILL.md,release,sha256}` exist; sha256 of `SKILL.md` equals `sha256`; `~/.claude/skills/decide-with-me/SKILL.md` equals the image copy; `~/.claude/.sandy-decide-with-me` = that sha; the policy file's `hooks.PreToolUse` has an entry with matcher `AskUserQuestion` and a prompt hook with `continueOnBlock` true; `sandy-ask-guard` gives rc 2 for a two-question payload and rc 0 for `{}`. This needs github.com reachable from CI at build time. A failed fetch makes these fail loudly, which is the intended signal. | **real image**, Docker host only; not runnable here |
+| C15 *(added)* | Real image, real install (Docker host, CI container group) | `test/container_probe.py`: `/usr/local/share/sandy/decide-with-me/{SKILL.md,release,sha256}` exist; sha256 of `SKILL.md` equals `sha256`; `~/.claude/skills/decide-with-me/SKILL.md` equals the image copy; `~/.claude/.sandy-decide-with-me` = that sha; the policy file's `hooks.PreToolUse` has an entry with matcher `AskUserQuestion` and a prompt hook with `continueOnBlock` true; `sandy-ask-guard` gives rc 2 for a two-question payload and rc 0 for `{}`. The container test seeds a fixture copy (`SKILL.md` and `current` = `<sha> vTEST`) into its isolated `SANDY_HOME`, so the offline build bakes it in and the probe checks that fixture; it does not depend on GitHub. A missing piece is a failed check, not an exception. | **real image**, Docker host only; not runnable here |
 | C16 *(added)* | Generated files in sync; portability | `bash test/regen-config-docs.sh --check`, `bash test/regen-template.sh --check`, `bash test/regen-doctor.sh --check`; `test/lint-bash32.sh` (§89). | real |
 
 ## 7. Verification
@@ -684,8 +684,9 @@ In the session:
 - **The command hook's wording** is the measured prototype's, not new text.
 - **The marker's allow rule is unchanged** (top note, item 3), and there is
   **no `Skill(decide-with-me)` allow rule** (item 2).
-- **The container probe gains checks.** They are the only real-image proof and
-  depend on GitHub at CI build time.
+- **The container probe gains checks.** They are the only real-image proof. The
+  container test seeds a fixture copy into its isolated `SANDY_HOME` (operator
+  answer 5), so they do not depend on GitHub.
 
 ## 9. Out of scope
 
@@ -725,3 +726,27 @@ Accepted as defaults without objection: a skill change rebuilds the whole image
 (top note item 1, option 1; D18 is met, the issue's "only that layer" is not);
 turning the key off removes sandy's own installed copy (item 4); thinkkit is
 still v0.11.0, whose text has no `sandy-await-input` line.
+
+## Operator answers (2026-12-18, after CI on PR #715)
+
+CI run 50227740091 failed in the `test` job's container contracts:
+`decide-with-me: the image carries SKILL.md, release and sha256`
+(`test/container_probe.py`). `test/test_container.py` (about line 438) gives the
+contract test a fresh `SANDY_HOME` and `SANDY_OFFLINE=1`. Its `--build-only`
+therefore had no cached copy and could not fetch one, so the image was built,
+correctly, without the skill. The product behaved as specified; the plan's
+assumption that CI's fetch reaches this test was wrong.
+
+5. **The container contract seeds a fixture copy (option A).** Before
+   `build-current-source`, `test/test_container.py` writes a small valid
+   `SKILL.md` (frontmatter `name: decide-with-me`) into its isolated
+   `$SANDY_HOME/decide-with-me/`, using sandy's own cache layout: `<sha>.md`, and
+   `current` holding `<sha> vTEST` (match exactly what `_sandy_decide_select`
+   reads). The offline build bakes it in. The probe's checks stay strict and
+   check that fixture's sha/content. CI no longer depends on GitHub for this
+   test; the plan's "depends on GitHub at CI build time" caveat goes away (update
+   the plan's and the spec's wording if they state it). Also harden
+   `test/container_probe.py` so that a missing guard (`shutil.which` returns
+   None) or a missing skill/record file is reported as a failed `check(...)`
+   rather than an exception. The proof of the real thinkkit fetch stays the CI
+   build-step log line and the verifier's real probe.

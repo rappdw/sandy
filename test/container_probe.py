@@ -107,23 +107,36 @@ def main():
         'Bash(sandy-await-input)', 'Bash(command -v sandy-await-input >/dev/null && sandy-await-input)']})
     # #705: the decide-with-me skill is baked into the image, installed into the
     # agent home by user-setup.sh, and the policy settings route AskUserQuestion.
+    def text_of(path):
+        try:
+            return path.read_text().strip()
+        except OSError:
+            return None
+
+    def bytes_of(path):
+        try:
+            return path.read_bytes()
+        except OSError:
+            return None
+
     src = Path('/usr/local/share/sandy/decide-with-me')
     check('decide-with-me: the image carries SKILL.md, release and sha256', all((src / n).is_file() for n in ('SKILL.md', 'release', 'sha256')))
-    image_sha = (src / 'sha256').read_text().strip()
-    check('decide-with-me: sha256 is the hash of SKILL.md', hashlib.sha256((src / 'SKILL.md').read_bytes()).hexdigest() == image_sha)
+    image_sha = text_of(src / 'sha256')
+    skill = bytes_of(src / 'SKILL.md')
+    check('decide-with-me: sha256 is the hash of SKILL.md', skill is not None and hashlib.sha256(skill).hexdigest() == image_sha)
     installed = Path.home() / '.claude/skills/decide-with-me/SKILL.md'
-    check('decide-with-me: installed into ~/.claude/skills and equal to the image copy', installed.read_bytes() == (src / 'SKILL.md').read_bytes())
-    check('decide-with-me: the record holds that sha', (Path.home() / '.claude/.sandy-decide-with-me').read_text().strip() == image_sha)
+    check('decide-with-me: installed into ~/.claude/skills and equal to the image copy', skill is not None and bytes_of(installed) == skill)
+    check('decide-with-me: the record holds that sha', image_sha is not None and text_of(Path.home() / '.claude/.sandy-decide-with-me') == image_sha)
     routed = [e for e in policy.get('hooks', {}).get('PreToolUse', []) if e.get('matcher') == 'AskUserQuestion']
     check('decide-with-me: the policy settings register a command hook and a prompt hook with continueOnBlock', len(routed) == 1 and
           [h.get('type') for h in routed[0]['hooks']] == ['command', 'prompt'] and routed[0]['hooks'][1].get('continueOnBlock') is True)
     guard = shutil.which('sandy-ask-guard')
     check('decide-with-me: sandy-ask-guard is /usr/local/bin/sandy-ask-guard', guard == '/usr/local/bin/sandy-ask-guard')
     two = json.dumps({'tool_name': 'AskUserQuestion', 'tool_input': {'questions': [{'question': 'a'}, {'question': 'b'}]}})
-    blocked = subprocess.run([guard], input=two, text=True, capture_output=True, timeout=30)
-    check('decide-with-me: sandy-ask-guard blocks two questions (exit 2)', blocked.returncode == 2 and blocked.stdout == '')
-    allowed = subprocess.run([guard], input='{}', text=True, capture_output=True, timeout=30)
-    check('decide-with-me: sandy-ask-guard lets {} through (exit 0, no output)', (allowed.returncode, allowed.stdout, allowed.stderr) == (0, '', ''))
+    blocked = subprocess.run([guard], input=two, text=True, capture_output=True, timeout=30) if guard else None
+    check('decide-with-me: sandy-ask-guard blocks two questions (exit 2)', blocked is not None and blocked.returncode == 2 and blocked.stdout == '')
+    allowed = subprocess.run([guard], input='{}', text=True, capture_output=True, timeout=30) if guard else None
+    check('decide-with-me: sandy-ask-guard lets {} through (exit 0, no output)', allowed is not None and (allowed.returncode, allowed.stdout, allowed.stderr) == (0, '', ''))
     for command in (('python3', '--version'), ('node', '--version'), ('go', 'version'),
                     ('rustc', '--version'), ('cargo', '--version'), ('uv', '--version'),
                     ('gcc', '--version'), ('git', '--version'), ('git', 'lfs', 'version')):

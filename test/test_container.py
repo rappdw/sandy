@@ -3,6 +3,7 @@
 No provider credentials or registry package downloads are needed by the probes.
 The real image build can need network access. Never run inside a Sandy session.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -447,6 +448,15 @@ else:
             if (cache / name).is_file():
                 shutil.copyfile(cache / name, generated / name)
         self.command('docker-info', ['docker', 'info'], self.home, 30)
+        # #705: the offline build has no network, so seed the decide-with-me cache in
+        # sandy's own layout ($SANDY_HOME/decide-with-me/<sha>.md and `current` =
+        # "<sha> <tag>"). The image then carries this fixture; nothing reaches GitHub.
+        decide = generated / 'decide-with-me'
+        decide.mkdir()
+        body = b'---\nname: decide-with-me\ndescription: Sandy container-test fixture.\n---\n\nFixture body.\n'
+        decide_sha = hashlib.sha256(body).hexdigest()
+        (decide / (decide_sha + '.md')).write_bytes(body)
+        (decide / 'current').write_text(decide_sha + ' vTEST\n')
         # From a project directory: sandy refuses $HOME as the workspace (#636),
         # --build-only included. Its own directory keeps the build's sandbox
         # apart from the launches below.
