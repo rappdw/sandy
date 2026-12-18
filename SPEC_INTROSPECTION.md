@@ -287,7 +287,7 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
       {"agent": "claude", "flag": "--system-prompt-file", "policy": "report"}
     ]
   },
-  "activity": {"since": "2.14.0", "states": ["waiting", "working", "idle", "ended"], "agents": ["claude", "codex"], "details": ["permission_prompt", "idle_prompt"]},
+  "activity": {"since": "2.14.0", "states": ["waiting", "working", "idle", "ended"], "agents": ["claude", "codex"], "details": ["permission_prompt", "idle_prompt", "ask_user", "plan_approval", "declared"]},
   "compatibility": {
     "current_schema_version": 4,
     "supported_schema_versions": [4],
@@ -495,13 +495,26 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
 > (`"working"`, `"waiting"`, `"idle"` or `"ended"`), `since` (UTC time this
 > session entered `state` in this run, or `null`), `last_event_ts` (UTC time of
 > the session's last hook event, change or not, or `null`), `subagents_active`
-> (integer 0..256, or `null`) and `detail` (`"permission_prompt"` or
-> `"idle_prompt"`, the notification that caused the last state change, else
-> `null`). A **UTC timestamp** is a string matching exactly
+> (integer 0..256, or `null`) and `detail` (one of `"permission_prompt"`,
+> `"idle_prompt"`, `"ask_user"`, `"plan_approval"` or `"declared"`, else
+> `null`; see below). A **UTC timestamp** is a string matching exactly
 > `^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$`,
 > so timestamps sort chronologically as plain strings. The closed lists are
 > also in `--print-schema`'s top-level `activity` object (`states` in summary
 > precedence order, most urgent first).
+>
+> **`detail` values added in `2.15.0`** (#703; additive, `schema_version` stays
+> `4`; measured on Claude Code 2.1.352). `"permission_prompt"` and
+> `"idle_prompt"` are the notification that caused the last state change. For a
+> Claude session in state `waiting`: `"ask_user"` is a pending `AskUserQuestion`
+> question, `"plan_approval"` a pending `ExitPlanMode` plan approval, and
+> `"declared"` a turn that ended after the agent ran `sandy-await-input` as its
+> last action. `idle_prompt` does not downgrade any of the three. Esc on a
+> question or plan dialog fires no hook, so a cancelled dialog reads `waiting`
+> until the session's next prompt: judge staleness by `last_event_ts`. Trust:
+> the agent can run `sandy-await-input` whenever it likes, so a session can
+> read `waiting`/`declared` without waiting; activity is a report, never a
+> boundary.
 >
 > `sessions` has one element per `(agent, session_id)` the records of this run
 > hold for this launch, sorted by `agent`, then `session_id`, both in byte

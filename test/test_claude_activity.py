@@ -222,6 +222,176 @@ class States(Base):
         self.assertIsNone(self.entry()["sandbox"])
 
 
+class Waits(Base):
+    """#703: a pending question, a plan approval and a declared wait read waiting."""
+    launch = "L1"
+    M1 = "sandy-await-input"
+    M2 = "command -v sandy-await-input >/dev/null && sandy-await-input"
+
+    def sd(self, sid="s1"):
+        e = self.entry(sid)
+        return e["state"], e["detail"]
+
+    def step(self, ev, **kw):
+        self.t += 7
+        self.hook(ev, **kw)
+
+    def turn_to_marker(self, cmd, tool="Bash"):
+        self.step("UserPromptSubmit")
+        self.step("PreToolUse", tool_name=tool, tool_input={"command": cmd})
+        self.step("PostToolUse", tool_name=tool, tool_input={"command": cmd})
+
+    def test_ask_user_question(self):
+        self.step("UserPromptSubmit")
+        self.step("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": []})
+        self.assertEqual(self.sd(), ("waiting", "ask_user"))
+        self.step("Notification", notification_type="permission_prompt")
+        self.assertEqual(self.sd(), ("waiting", "ask_user"))
+        self.step("Notification", notification_type="idle_prompt")
+        self.assertEqual(self.sd(), ("waiting", "ask_user"))
+        self.step("PostToolUse", tool_name="AskUserQuestion")
+        self.assertEqual(self.sd(), ("working", None))
+        self.step("Stop")
+        self.assertEqual(self.sd(), ("idle", None))
+
+    def test_exit_plan_mode(self):
+        self.step("UserPromptSubmit")
+        self.step("PreToolUse", tool_name="ExitPlanMode", tool_input={})
+        self.assertEqual(self.sd(), ("waiting", "plan_approval"))
+        self.step("Notification", notification_type="permission_prompt")
+        self.step("Notification", notification_type="idle_prompt")
+        self.assertEqual(self.sd(), ("waiting", "plan_approval"))
+        self.step("PostToolUse", tool_name="ExitPlanMode", tool_input={})
+        self.assertEqual(self.sd(), ("working", None))
+
+    def test_declared_both_forms(self):
+        for i, cmd in enumerate((self.M1, self.M2)):
+            sid = "d%d" % i
+            self.step("UserPromptSubmit", sid=sid)
+            self.step("PreToolUse", sid=sid, tool_name="Bash", tool_input={"command": cmd})
+            self.assertEqual(self.sd(sid), ("working", None))
+            self.step("PostToolUse", sid=sid, tool_name="Bash", tool_input={"command": cmd})
+            self.step("Stop", sid=sid)
+            self.step("SubagentStop", sid=sid, agent_id="internal")
+            self.assertEqual(self.sd(sid), ("waiting", "declared"))
+            self.step("Notification", sid=sid, notification_type="idle_prompt")
+            self.assertEqual(self.sd(sid), ("waiting", "declared"))
+
+    def test_unmarked_stop_is_idle(self):
+        self.turn_to_marker("ls")
+        self.step("Stop")
+        self.assertEqual(self.sd(), ("idle", None))
+
+    def test_only_exact_strings_mark(self):
+        bad = [(" " + self.M1, "Bash", None), (self.M1 + " ", "Bash", None), (self.M1 + " now", "Bash", None),
+               (self.M1 + "; true", "Bash", None), (self.M1 + "\n", "Bash", None),
+               ("command -v sandy-await-input && sandy-await-input", "Bash", None),
+               (self.M2 + " ", "Bash", None), ("/usr/local/bin/sandy-await-input", "Bash", None),
+               ("SANDY-AWAIT-INPUT", "Bash", None), (self.M1, "bash", None), (self.M1, "Write", None),
+               (None, "Bash", self.M1), (None, "Bash", {"command": [self.M1]}), (None, "Bash", {}), (None, "Bash", 5)]
+        for i, (cmd, tool, ti) in enumerate(bad):
+            sid = "b%d" % i
+            self.step("UserPromptSubmit", sid=sid)
+            self.step("PreToolUse", sid=sid, tool_name=tool, tool_input=ti if ti is not None else {"command": cmd})
+            self.step("PostToolUse", sid=sid, tool_name=tool)
+            self.step("Stop", sid=sid)
+            self.assertEqual(self.sd(sid), ("idle", None), (cmd, tool, ti))
+
+    def test_mark_clears(self):
+        cases = {
+            "read": [("PreToolUse", {"tool_name": "Read"})],
+            "bash": [("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}})],
+            "prompt": [("UserPromptSubmit", {})],
+            "resume": [("Stop", {}), ("SessionStart", {"source": "resume"})],
+            "end": [("SessionEnd", {})],
+            "ask": [("PreToolUse", {"tool_name": "AskUserQuestion"}), ("PostToolUse", {"tool_name": "AskUserQuestion"})],
+        }
+        for name, evs in cases.items():
+            self.step("UserPromptSubmit", sid=name)
+            self.step("PreToolUse", sid=name, tool_name="Bash", tool_input={"command": self.M1})
+            for ev, kw in evs:
+                self.step(ev, sid=name, **kw)
+            self.step("Stop", sid=name)
+            self.assertEqual(self.sd(name), ("idle", None), name)
+            self.assertFalse(self.entry(name)["awaiting_input"], name)
+
+    def test_compact_keeps_the_mark(self):
+        self.turn_to_marker(self.M1)
+        self.step("SessionStart", source="compact")
+        self.step("Stop")
+        self.assertEqual(self.sd(), ("waiting", "declared"))
+
+    def test_idle_prompt_does_not_downgrade(self):
+        self.turn_to_marker(self.M1)
+        self.step("Stop")
+        self.step("Notification", notification_type="idle_prompt")
+        self.assertEqual(self.sd(), ("waiting", "declared"))
+        self.step("UserPromptSubmit")
+        self.assertEqual(self.sd(), ("working", None))
+
+    def test_dialog_permission_prompt_keeps_the_tool_wait(self):
+        self.step("PreToolUse", tool_name="AskUserQuestion")
+        n = len(self.lines())
+        self.step("Notification", notification_type="permission_prompt")
+        self.assertEqual((self.sd(), len(self.lines())), (("waiting", "ask_user"), n))
+        # any other permission_prompt behaves as before
+        self.step("PreToolUse", sid="o", tool_name="Write")
+        self.step("Notification", sid="o", notification_type="permission_prompt")
+        self.assertEqual(self.sd("o"), ("waiting", "permission_prompt"))
+        self.step("Notification", sid="o", notification_type="idle_prompt")
+        self.assertEqual(self.sd("o"), ("idle", "idle_prompt"))
+
+    def test_detail_change_while_waiting_is_a_change(self):
+        self.step("PreToolUse", tool_name="Write")
+        self.step("Notification", notification_type="permission_prompt")
+        before = self.entry()
+        n = len(self.lines())
+        self.step("PreToolUse", tool_name="AskUserQuestion")
+        ls = self.lines()
+        self.assertEqual(len(ls), n + 1)
+        self.assertEqual((ls[-1]["state"], ls[-1]["detail"], ls[-1]["seq"]), ("waiting", "ask_user", before["seq"] + 1))
+        self.assertEqual(self.entry()["state_since"], before["state_since"])
+
+    def test_permission_prompt_after_a_subagent_change_is_not_a_change(self):
+        # as at HEAD: the subagent-only change re-records the detail as null, and the
+        # next permission_prompt (same state, no held wait) is not a change
+        for ev, kw in (("UserPromptSubmit", {}), ("PreToolUse", {"tool_name": "Write"}),
+                       ("Notification", {"notification_type": "permission_prompt"}),
+                       ("SubagentStart", {"agent_id": "a1"})):
+            self.step(ev, **kw)
+        self.assertEqual((self.sd(), self.entry()["seq"]), (("waiting", None), 3))
+        self.step("Notification", notification_type="permission_prompt")
+        self.assertEqual((self.sd(), self.entry()["seq"], len(self.lines())), (("waiting", None), 3, 3))
+
+    def test_subagent_change_keeps_held_detail(self):
+        self.step("PreToolUse", tool_name="AskUserQuestion")
+        self.step("SubagentStart", agent_id="a1")
+        e = self.entry()
+        self.assertEqual((e["state"], e["detail"], e["subagents_active"]), ("waiting", "ask_user", 1))
+        self.assertEqual((self.lines()[-1]["detail"], self.lines()[-1]["subagents_active"]), ("ask_user", 1))
+
+    def test_mark_is_on_the_entry_only(self):
+        self.step("UserPromptSubmit")
+        self.assertIs(self.entry()["awaiting_input"], False)
+        self.step("PreToolUse", tool_name="Bash", tool_input={"command": self.M1})
+        self.assertIs(self.entry()["awaiting_input"], True)
+        self.step("PostToolUse", tool_name="Bash")
+        self.assertIs(self.entry()["awaiting_input"], True)
+        self.step("UserPromptSubmit")
+        self.assertIs(self.entry()["awaiting_input"], False)
+        for l in self.lines():
+            self.assertEqual(set(l), {"v", "ts", "sandbox", "agent", "session_id", "session_name", "seq",
+                                      "event", "state", "subagents_active", "detail"})
+
+    def test_a_stored_mark_counts_only_when_true(self):
+        self.turn_to_marker(self.M1)
+        latest = self.latest()
+        latest["sessions"]["s1"]["awaiting_input"] = "true"
+        (self.out / "activity-latest.json").write_text(json.dumps(latest))
+        self.step("Stop")
+        self.assertEqual(self.sd(), ("idle", None))
+
+
 class Subagents(Base):
     def test_counted_by_id_and_internal_stops_ignored(self):
         self.hook("UserPromptSubmit")

@@ -214,6 +214,28 @@ Panes appear in the order listed. Each agent has its own config dir(s): `~/.clau
 **Feature support in multi-agent mode**: skill packs apply to the Claude pane only. Telegram channels use the host-side relay and are routed to the first agent in `SANDY_AGENT` by default — override with `SANDY_CHANNEL_TARGET_PANE=0|1|2|3` (the Nth agent, 0-based; sandy finds that agent's pane by name, so the 2×2 grid routes correctly). `--remote` is not supported in any multi-agent combo. `SANDY_LOCAL_LLM_HOST` works in any combo that includes opencode (or any agent that wants to reach a host-side service over the gateway).
 
 
+## Declaring a wait (`sandy-await-input`, 2.15.0)
+
+When a Claude session ends its turn to wait for you, the activity record can say
+so (`waiting` / `declared` in `sandy --print-state`, see [Daemon mode](daemon.md)).
+The agent runs `sandy-await-input` as the **last action of the turn**: a no-op that
+prints nothing and exits 0, in every sandy image. Two forms are recognised, byte for
+byte: `sandy-await-input` and `command -v sandy-await-input >/dev/null && sandy-await-input`
+(the second is safe in a project that may run outside sandy). Anything else (extra
+arguments, a path, a compound command) is just a command. A later tool call or a new
+prompt cancels the declaration. A pending `AskUserQuestion` question and an `ExitPlanMode`
+plan approval read `waiting` without any declaration.
+
+It needs `SANDY_CLAUDE_ACTIVITY` on (the default): sandy then allows exactly those two
+command strings in Claude Code's policy settings, so they run with no approval prompt.
+With the record off, the command asks for approval like any other when prompts are on.
+
+The agent can run `sandy-await-input` whenever it likes, so a session can read `waiting`
+without waiting: activity is a report, never a boundary. The allow rule matches the command
+string, so a program the agent planted earlier on `PATH` under that name (for example in
+`~/.local/bin`) would run under it without a prompt; planting one is a write outside the
+workspace, which is itself prompted when prompts are on.
+
 ## Named Claude sessions (`.sandy/sessions/`)
 
 Some workspaces run long-lived Claude Code agents rather than one conversation: a release captain and a reviewer, say, each with its own thread and memory. Declare each one as a file under `.sandy/sessions/`, and every launch brings them up as **named background sessions** (Claude Code's `claude --bg`), with **Claude Code's agent view** (`claude agents`) in the claude pane. Press Right to open a session, Left on an empty prompt to go back.

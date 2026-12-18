@@ -32,7 +32,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 15 | `--print-state` publishes each running session's agent activity | #685 | — | done |
 | 16 | `--print-state` publishes each running container's in-container workspace path | #689 | 15 | done |
 | — | **Stop:** the operator released 2.14.0 and bumped `build` to `2.14.1-dev`. Steps 17 and 18 are additive and ship in **2.15.0**, after the operator bumps `build` to `2.15.0-dev` (D19) | | | |
-| 17 | A session waiting on the operator reads `waiting`: a pending question, a plan approval, a declared wait | #703 | — | todo |
+| 17 | A session waiting on the operator reads `waiting`: a pending question, a plan approval, a declared wait | #703 | — | done |
 | 18 | Claude sessions get the `decide-with-me` skill by default, with `AskUserQuestion` routing hooks | #705 | 17 | todo |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
@@ -854,3 +854,8 @@ both off.
   fetch-failure and validation-failure paths against a stubbed fetch; and for the
   update check's "same content, no rebuild". A scratch copy that drops any one of
   those guards makes its check fail.
+
+**Note from step 17 (operator, 2026-12-18).** Step 17 writes the marker's allow rule
+only when the activity hooks are on, so with `SANDY_CLAUDE_ACTIVITY=0` and
+permission prompts on, the marker prompts. The planner decides whether this step's
+skill changes that (for example, the rule following the skill instead).

@@ -40,6 +40,15 @@ class Codex(claude.States, claude.Subagents, claude.Retention, claude.Robustness
         self.hook('UserPromptSubmit')
         self.assertIsNone(self.entry()['session_name'], 'Codex must not pick up a Claude session name')
 
+    def test_marker_and_tool_waits_do_not_apply(self):
+        self.hook('UserPromptSubmit')
+        self.hook('PreToolUse', tool_name='Bash', tool_input={'command': 'sandy-await-input'})
+        self.hook('Stop')
+        self.assertEqual((self.entry()['state'], self.entry()['detail']), ('idle', None))
+        self.assertIsNot(self.entry().get('awaiting_input'), True)
+        self.hook('PreToolUse', tool_name='AskUserQuestion')
+        self.assertEqual((self.entry()['state'], self.entry()['detail']), ('working', None))
+
     def test_interrupt_permission_and_compaction(self):
         self.hook('UserPromptSubmit')
         self.hook('PermissionRequest', tool_name='Bash')
