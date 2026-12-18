@@ -33,7 +33,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 16 | `--print-state` publishes each running container's in-container workspace path | #689 | 15 | done |
 | — | **Stop:** the operator released 2.14.0 and bumped `build` to `2.14.1-dev`. Steps 17 and 18 are additive and ship in **2.15.0**, after the operator bumps `build` to `2.15.0-dev` (D19) | | | |
 | 17 | A session waiting on the operator reads `waiting`: a pending question, a plan approval, a declared wait | #703 | — | done |
-| 18 | Claude sessions get the `decide-with-me` skill by default, with `AskUserQuestion` routing hooks | #705 | 17 | todo |
+| 18 | Claude sessions get the `decide-with-me` skill by default, with `AskUserQuestion` routing hooks | #705 | 17 | done |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
 existing numbers never move. Only the operator adds a row.

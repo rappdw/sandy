@@ -222,6 +222,8 @@ A cron/launchd recipe for a nightly quiet-hours refresh:
 0 3 * * * /path/to/sandy --update-sessions --idle-for 30 --yes >> ~/.sandy/update-sessions.log 2>&1
 ```
 
+A changed `decide-with-me` skill (a new thinkkit release with different file content, 2.15.0) makes the Claude image stale like a Claude Code release does, so the next `--update-sessions` restarts running daemon sessions with it. A release whose file is unchanged changes nothing. `SANDY_CLAUDE_DECIDE=0` or `--no-update-check` skip the lookup.
+
 Restarted sessions carry a `sandy.updated_at` container label so tooling (e.g. `sandy-ui`) can distinguish "restarted for an image update" from a session you stopped and started yourself.
 
 
