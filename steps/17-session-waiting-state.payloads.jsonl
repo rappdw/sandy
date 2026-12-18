@@ -1,0 +1,122 @@
+{"run": "ask_answer", "claude_code": "2.1.352", "args": ["--model", "haiku"], "allow": [], "keys_at_s": [[12, "<prompt>"], [13, "\r"], [45, "\r"]]}
+{"run": "ask_answer", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "ask_answer", "t": 12.4, "hook_event_name": "UserPromptSubmit", "permission_mode": "auto"}
+{"run": "ask_answer", "t": 13.8, "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "permission_mode": "auto", "tool_input_keys": ["questions"]}
+{"run": "ask_answer", "t": 13.9, "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion", "permission_mode": "auto", "tool_input_keys": ["questions"]}
+{"run": "ask_answer", "t": 19.9, "hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission"}
+{"run": "ask_answer", "t": 44.1, "hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "permission_mode": "auto", "tool_input_keys": ["annotations", "answers", "questions"]}
+{"run": "ask_answer", "t": 44.9, "hook_event_name": "Stop", "permission_mode": "auto"}
+{"run": "ask_answer", "t": 45.9, "hook_event_name": "SubagentStop", "agent_id": "af354093eb805c90d", "permission_mode": "auto"}
+{"run": "ask_answer", "t": 74.5, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "ask_bypass_idle", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "bypassPermissions"], "allow": [], "keys_at_s": [[12, "<prompt>"], [13, "\r"], [105, "\u001b"]]}
+{"run": "ask_bypass_idle", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "ask_bypass_idle", "t": 12.4, "hook_event_name": "UserPromptSubmit", "permission_mode": "bypassPermissions"}
+{"run": "ask_bypass_idle", "t": 13.7, "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "permission_mode": "bypassPermissions", "tool_input_keys": ["questions"]}
+{"run": "ask_bypass_idle", "t": 13.7, "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion", "permission_mode": "bypassPermissions", "tool_input_keys": ["questions"]}
+{"run": "ask_bypass_idle", "t": 19.8, "hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission"}
+{"run": "ask_bypass_idle", "t": 124.5, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "ask_esc_wait", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "bypassPermissions"], "allow": [], "keys_at_s": [[12, "<prompt>"], [13, "\r"], [28, "\u001b"]]}
+{"run": "ask_esc_wait", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "ask_esc_wait", "t": 12.3, "hook_event_name": "UserPromptSubmit", "permission_mode": "bypassPermissions"}
+{"run": "ask_esc_wait", "t": 13.5, "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "permission_mode": "bypassPermissions", "tool_input_keys": ["questions"]}
+{"run": "ask_esc_wait", "t": 13.6, "hook_event_name": "PermissionRequest", "tool_name": "AskUserQuestion", "permission_mode": "bypassPermissions", "tool_input_keys": ["questions"]}
+{"run": "ask_esc_wait", "t": 19.6, "hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission"}
+{"run": "ask_esc_wait", "t": 159.6, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "plan_approve", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "plan"], "allow": [], "keys_at_s": [[12, "<prompt>"], [13, "\r"], [50, "\r"]]}
+{"run": "plan_approve", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "plan_approve", "t": 12.4, "hook_event_name": "UserPromptSubmit", "permission_mode": "plan"}
+{"run": "plan_approve", "t": 13.9, "hook_event_name": "PreToolUse", "tool_name": "ToolSearch", "permission_mode": "plan", "tool_input_keys": ["max_results", "query"]}
+{"run": "plan_approve", "t": 14.0, "hook_event_name": "PostToolUse", "tool_name": "ToolSearch", "permission_mode": "plan", "tool_input_keys": ["max_results", "query"]}
+{"run": "plan_approve", "t": 15.4, "hook_event_name": "PreToolUse", "tool_name": "Write", "permission_mode": "plan", "tool_input_keys": ["content", "file_path"]}
+{"run": "plan_approve", "t": 15.4, "hook_event_name": "PostToolUse", "tool_name": "Write", "permission_mode": "plan", "tool_input_keys": ["content", "file_path"]}
+{"run": "plan_approve", "t": 17.2, "hook_event_name": "PreToolUse", "tool_name": "ExitPlanMode", "permission_mode": "plan", "tool_input_keys": ["plan", "planFilePath"]}
+{"run": "plan_approve", "t": 17.2, "hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode", "permission_mode": "plan", "tool_input_keys": ["plan", "planFilePath"]}
+{"run": "plan_approve", "t": 23.2, "hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude Code needs your approval for the plan"}
+{"run": "plan_approve", "t": 49.5, "hook_event_name": "PostToolUse", "tool_name": "ExitPlanMode", "permission_mode": "auto", "tool_input_keys": []}
+{"run": "plan_approve", "t": 51.4, "hook_event_name": "PreToolUse", "tool_name": "Write", "permission_mode": "auto", "tool_input_keys": ["content", "file_path"]}
+{"run": "plan_approve", "t": 51.6, "hook_event_name": "PostToolUse", "tool_name": "Write", "permission_mode": "auto", "tool_input_keys": ["content", "file_path"]}
+{"run": "plan_approve", "t": 51.7, "hook_event_name": "PreToolUse", "tool_name": "Read", "permission_mode": "auto", "tool_input_keys": ["file_path"]}
+{"run": "plan_approve", "t": 51.7, "hook_event_name": "PostToolUse", "tool_name": "Read", "permission_mode": "auto", "tool_input_keys": ["file_path"]}
+{"run": "plan_approve", "t": 52.8, "hook_event_name": "Stop", "permission_mode": "auto"}
+{"run": "plan_approve", "t": 53.9, "hook_event_name": "SubagentStop", "agent_id": "af5a3b108483a8916", "permission_mode": "auto"}
+{"run": "plan_approve", "t": 99.8, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "plan_esc", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "plan"], "allow": [], "keys_at_s": [[12, "<prompt>"], [13, "\r"], [35, "\u001b"]]}
+{"run": "plan_esc", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "plan_esc", "t": 12.5, "hook_event_name": "UserPromptSubmit", "permission_mode": "plan"}
+{"run": "plan_esc", "t": 13.9, "hook_event_name": "PreToolUse", "tool_name": "ToolSearch", "permission_mode": "plan", "tool_input_keys": ["max_results", "query"]}
+{"run": "plan_esc", "t": 13.9, "hook_event_name": "PostToolUse", "tool_name": "ToolSearch", "permission_mode": "plan", "tool_input_keys": ["max_results", "query"]}
+{"run": "plan_esc", "t": 15.4, "hook_event_name": "PreToolUse", "tool_name": "Write", "permission_mode": "plan", "tool_input_keys": ["content", "file_path"]}
+{"run": "plan_esc", "t": 15.4, "hook_event_name": "PostToolUse", "tool_name": "Write", "permission_mode": "plan", "tool_input_keys": ["content", "file_path"]}
+{"run": "plan_esc", "t": 17.4, "hook_event_name": "PreToolUse", "tool_name": "ExitPlanMode", "permission_mode": "plan", "tool_input_keys": ["plan", "planFilePath"]}
+{"run": "plan_esc", "t": 17.5, "hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode", "permission_mode": "plan", "tool_input_keys": ["plan", "planFilePath"]}
+{"run": "plan_esc", "t": 23.5, "hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude Code needs your approval for the plan"}
+{"run": "plan_esc", "t": 129.8, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "marker_bypass", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "bypassPermissions"], "allow": [], "keys_at_s": [[12, "<prompt>"], [13, "\r"]]}
+{"run": "marker_bypass", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "marker_bypass", "t": 12.4, "hook_event_name": "UserPromptSubmit", "permission_mode": "bypassPermissions"}
+{"run": "marker_bypass", "t": 13.7, "hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": "bypassPermissions", "tool_input": {"command": "command -v sandy-await-input >/dev/null && sandy-await-input"}}
+{"run": "marker_bypass", "t": 13.7, "hook_event_name": "PostToolUse", "tool_name": "Bash", "permission_mode": "bypassPermissions", "tool_input": {"command": "command -v sandy-await-input >/dev/null && sandy-await-input"}}
+{"run": "marker_bypass", "t": 14.5, "hook_event_name": "Stop", "permission_mode": "bypassPermissions"}
+{"run": "marker_bypass", "t": 16.0, "hook_event_name": "SubagentStop", "agent_id": "a48940b053b4d856b", "permission_mode": "bypassPermissions"}
+{"run": "marker_bypass", "t": 74.5, "hook_event_name": "Notification", "notification_type": "idle_prompt", "message": "Claude is waiting for your input"}
+{"run": "marker_bypass", "t": 149.8, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "d_none_bare", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "default"], "allow": [], "keys_at_s": [[12, "<prompt>"], [13, "\r"]]}
+{"run": "d_none_bare", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "d_none_bare", "t": 12.6, "hook_event_name": "UserPromptSubmit", "permission_mode": "default"}
+{"run": "d_none_bare", "t": 13.6, "hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "sandy-await-input"}}
+{"run": "d_none_bare", "t": 13.7, "hook_event_name": "PermissionRequest", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "sandy-await-input"}}
+{"run": "d_none_bare", "t": 19.7, "hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission"}
+{"run": "d_none_bare", "t": 49.8, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "d_bare_bare", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "default"], "allow": ["Bash(sandy-await-input)"], "keys_at_s": [[12, "<prompt>"], [13, "\r"]]}
+{"run": "d_bare_bare", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "d_bare_bare", "t": 12.4, "hook_event_name": "UserPromptSubmit", "permission_mode": "default"}
+{"run": "d_bare_bare", "t": 13.5, "hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "sandy-await-input"}}
+{"run": "d_bare_bare", "t": 13.6, "hook_event_name": "PostToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "sandy-await-input"}}
+{"run": "d_bare_bare", "t": 14.3, "hook_event_name": "Stop", "permission_mode": "default"}
+{"run": "d_bare_bare", "t": 15.2, "hook_event_name": "SubagentStop", "agent_id": "a5d698cc7779ac15e", "permission_mode": "default"}
+{"run": "d_bare_bare", "t": 49.7, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "d_bare_guard", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "default"], "allow": ["Bash(sandy-await-input)"], "keys_at_s": [[12, "<prompt>"], [13, "\r"]]}
+{"run": "d_bare_guard", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "d_bare_guard", "t": 12.5, "hook_event_name": "UserPromptSubmit", "permission_mode": "default"}
+{"run": "d_bare_guard", "t": 13.7, "hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "command -v sandy-await-input >/dev/null && sandy-await-input"}}
+{"run": "d_bare_guard", "t": 13.7, "hook_event_name": "PermissionRequest", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "command -v sandy-await-input >/dev/null && sandy-await-input"}}
+{"run": "d_bare_guard", "t": 19.7, "hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission"}
+{"run": "d_bare_guard", "t": 49.6, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "d_guardonly_guard", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "default"], "allow": ["Bash(command -v sandy-await-input >/dev/null && sandy-await-input)"], "keys_at_s": [[12, "<prompt>"], [13, "\r"]]}
+{"run": "d_guardonly_guard", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "d_guardonly_guard", "t": 12.6, "hook_event_name": "UserPromptSubmit", "permission_mode": "default"}
+{"run": "d_guardonly_guard", "t": 14.3, "hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "command -v sandy-await-input >/dev/null && sandy-await-input"}}
+{"run": "d_guardonly_guard", "t": 14.3, "hook_event_name": "PostToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "command -v sandy-await-input >/dev/null && sandy-await-input"}}
+{"run": "d_guardonly_guard", "t": 15.1, "hook_event_name": "Stop", "permission_mode": "default"}
+{"run": "d_guardonly_guard", "t": 15.8, "hook_event_name": "SubagentStop", "agent_id": "a049d2af8106a5fae", "permission_mode": "default"}
+{"run": "d_guardonly_guard", "t": 49.8, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "d_both_guard", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "default"], "allow": ["Bash(sandy-await-input)", "Bash(command -v sandy-await-input >/dev/null && sandy-await-input)"], "keys_at_s": [[12, "<prompt>"], [13, "\r"]]}
+{"run": "d_both_guard", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "d_both_guard", "t": 12.6, "hook_event_name": "UserPromptSubmit", "permission_mode": "default"}
+{"run": "d_both_guard", "t": 13.8, "hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "command -v sandy-await-input >/dev/null && sandy-await-input"}}
+{"run": "d_both_guard", "t": 13.9, "hook_event_name": "PostToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "command -v sandy-await-input >/dev/null && sandy-await-input"}}
+{"run": "d_both_guard", "t": 14.5, "hook_event_name": "Stop", "permission_mode": "default"}
+{"run": "d_both_guard", "t": 15.5, "hook_event_name": "SubagentStop", "agent_id": "ae7d410201e3103e2", "permission_mode": "default"}
+{"run": "d_both_guard", "t": 49.9, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "d_both_wider", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "default"], "allow": ["Bash(sandy-await-input)", "Bash(command -v sandy-await-input >/dev/null && sandy-await-input)"], "keys_at_s": [[12, "<prompt>"], [13, "\r"]]}
+{"run": "d_both_wider", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "d_both_wider", "t": 12.5, "hook_event_name": "UserPromptSubmit", "permission_mode": "default"}
+{"run": "d_both_wider", "t": 13.5, "hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "sandy-await-input; echo hi"}}
+{"run": "d_both_wider", "t": 13.6, "hook_event_name": "PostToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "sandy-await-input; echo hi"}}
+{"run": "d_both_wider", "t": 14.8, "hook_event_name": "Stop", "permission_mode": "default"}
+{"run": "d_both_wider", "t": 15.8, "hook_event_name": "SubagentStop", "agent_id": "a6909235d811643ce", "permission_mode": "default"}
+{"run": "d_both_wider", "t": 49.8, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "d_both_touch", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "default"], "allow": ["Bash(sandy-await-input)", "Bash(command -v sandy-await-input >/dev/null && sandy-await-input)"], "keys_at_s": [[12, "<prompt>"], [13, "\r"]]}
+{"run": "d_both_touch", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "d_both_touch", "t": 12.4, "hook_event_name": "UserPromptSubmit", "permission_mode": "default"}
+{"run": "d_both_touch", "t": 13.6, "hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "sandy-await-input; touch x"}}
+{"run": "d_both_touch", "t": 13.6, "hook_event_name": "PermissionRequest", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "sandy-await-input; touch x"}}
+{"run": "d_both_touch", "t": 19.7, "hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission"}
+{"run": "d_both_touch", "t": 49.8, "hook_event_name": "SessionEnd", "reason": "other"}
+{"run": "d_both_args", "claude_code": "2.1.352", "args": ["--model", "haiku", "--permission-mode", "default"], "allow": ["Bash(sandy-await-input)", "Bash(command -v sandy-await-input >/dev/null && sandy-await-input)"], "keys_at_s": [[12, "<prompt>"], [13, "\r"]]}
+{"run": "d_both_args", "t": 0.0, "hook_event_name": "SessionStart", "source": "startup"}
+{"run": "d_both_args", "t": 12.5, "hook_event_name": "UserPromptSubmit", "permission_mode": "default"}
+{"run": "d_both_args", "t": 13.6, "hook_event_name": "PreToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "sandy-await-input now"}}
+{"run": "d_both_args", "t": 13.6, "hook_event_name": "PermissionRequest", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "sandy-await-input now"}}
+{"run": "d_both_args", "t": 19.6, "hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission"}
+{"run": "d_both_args", "t": 49.8, "hook_event_name": "SessionEnd", "reason": "other"}

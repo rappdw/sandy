@@ -137,6 +137,16 @@ the time of its last hook event, its running subagent count and (for a named
 Claude session) its name. Only what was written during **this** launch counts,
 and every value is checked before it is shown.
 
+A session in `waiting` has a `detail` saying what it waits for (2.15.0, measured
+on Claude Code 2.1.352): `permission_prompt` (a tool permission prompt),
+`ask_user` (an `AskUserQuestion` question is open), `plan_approval` (an
+`ExitPlanMode` plan is waiting for approval) or `declared` (the turn ended after
+the agent ran `sandy-await-input`, see [Agents](agents.md)). `idle_prompt` does not turn
+any of the last three into `idle`. Cancelling a question or plan dialog with Esc
+fires no hook, so the session stays `waiting` until its next prompt: judge a
+wait that looks stale by the session's `last_event_ts`. Activity comes from the
+agent's own hooks: a report, never a boundary.
+
 `activity` is `null` when sandy cannot say: a container from an older sandy (or
 a proxy sidecar, which has no launch to tie to; tell proxies apart by `image`
 or `name`), no hook yet in this launch, an agent without hooks, the key turned

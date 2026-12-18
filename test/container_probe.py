@@ -96,6 +96,14 @@ def main():
     check('staged context excludes config', not Path('/opt/sandy-test-context/config').exists())
     check('staged context excludes secrets', not Path('/opt/sandy-test-context/.secrets').exists())
     check('local bin first', os.environ['PATH'].split(':')[0] == str(Path.home() / '.local/bin'))
+    # #703: the declared-wait command is in the image and is a silent no-op, and the
+    # policy settings allow exactly its two forms.
+    check('sandy-await-input is /usr/local/bin/sandy-await-input', shutil.which('sandy-await-input') == '/usr/local/bin/sandy-await-input')
+    awaited = subprocess.run(['sandy-await-input'], text=True, capture_output=True, timeout=30)
+    check('sandy-await-input exits 0 and prints nothing', (awaited.returncode, awaited.stdout, awaited.stderr) == (0, '', ''))
+    policy = json.loads(Path('/etc/claude-code/managed-settings.json').read_text())
+    check('policy settings allow exactly the two sandy-await-input forms', policy.get('permissions') == {'allow': [
+        'Bash(sandy-await-input)', 'Bash(command -v sandy-await-input >/dev/null && sandy-await-input)']})
     for command in (('python3', '--version'), ('node', '--version'), ('go', 'version'),
                     ('rustc', '--version'), ('cargo', '--version'), ('uv', '--version'),
                     ('gcc', '--version'), ('git', '--version'), ('git', 'lfs', 'version')):

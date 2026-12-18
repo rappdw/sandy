@@ -6289,7 +6289,7 @@ DISCORD_BOT_TOKEN|secret|||0.7.6|stable|Discord bot token for the channel relay.
 DISCORD_ALLOWED_SENDERS|string|||0.7.6|stable|Comma-separated Discord user IDs allowed to send messages.
 SANDY_TOOL_AUDIT|bool|0||1.4.0|stable|Seed a Claude Code PreToolUse audit hook (HF-incident Issue 6) that appends {ts,tool,args} JSONL to ~/.claude/tool-audit.jsonl for per-session tool-use telemetry — instrumenting the agent harness itself, not just the box. Only-if-absent: a user's own PreToolUse hook is never clobbered. Passive-safe (only ADDS visibility). Claude-only (no equivalent seam for codex/gemini/opencode). Not tamper-proof against a determined agent (runs in-box) — telemetry for the primary wrong-but-not-evil adversary. Default 0 (off).
 SANDY_CLAUDE_USAGE|bool|1||2.9.0|stable|Claude Code status line shows which credential the session bills against (the operator's label from $SANDY_HOME/credential-labels, its fingerprint, or the account login's email), its plan usage (7-day and 5-hour windows) and the last reply's output rate, and records each usage change to ~/.claude/rate-limits/ in the sandbox. Makes sandy's statusLine a managed key; a statusLine command in the host settings.json keeps running, its output printed above sandy's line. 0 restores the earlier behaviour: sandy's model/effort/context line only when no statusLine is configured, and nothing recorded. Claude-only. Passive-safe in both directions (display and a sandbox-local record only). Default 1.
-SANDY_CLAUDE_ACTIVITY|bool|1||2.9.0|stable|Records each Claude Code session's turn state to ~/.claude/activity/ in the sandbox: activity-latest.json (one entry per session: working, waiting, idle or ended, the running subagent count, and the time of its last hook event) and one JSONL line per change in activity-YYYY-MM-DD.jsonl, kept 14 days. Hook commands in the policy settings, so they run beside the user's own hooks; zero tokens and no prompt change. An interrupted turn fires no hook, so its state stays working or waiting until the next event. Claude-only. sandy --print-state publishes the entries of the container's own launch, re-validated, as running_containers[].activity (2.14.0). Passive-safe in both directions (turning it off only makes activity null). Default 1.
+SANDY_CLAUDE_ACTIVITY|bool|1||2.9.0|stable|Records each Claude Code session's turn state to ~/.claude/activity/ in the sandbox: activity-latest.json (one entry per session: working, waiting, idle or ended, the running subagent count, and the time of its last hook event) and one JSONL line per change in activity-YYYY-MM-DD.jsonl, kept 14 days. Hook commands in the policy settings, so they run beside the user's own hooks; zero tokens and no prompt change. waiting covers a permission prompt, an AskUserQuestion question, an ExitPlanMode plan approval and a declared wait (the agent ran sandy-await-input as the last action of its turn; the policy settings allow exactly that command, so it runs with no prompt). An interrupted turn fires no hook, so its state stays working or waiting until the next event. Claude-only. sandy --print-state publishes the entries of the container's own launch, re-validated, as running_containers[].activity (2.14.0). Passive-safe in both directions (turning it off only makes activity null). Default 1.
 SANDY_CODEX_ACTIVITY|bool|1||2.9.0|stable|Records Codex session activity to ~/.codex/activity/ with the same v1 record as Claude, agent codex and session_name null. Managed hooks in /etc/codex/requirements.toml; Interrupt records idle and PermissionRequest records waiting. sandy --print-state publishes this launch's entries, re-validated, as running_containers[].activity (2.14.0). Default 1; passive-safe in both directions. Respects disabled Codex hooks and warns; requires an image with the shared helper and Codex 0.164.0 or newer (validated floor).
 SANDY_CLAUDE_CONNECTORS|bool|0||1.9.0|stable|Expose the claude.ai ACCOUNT connectors (Gmail, Google Drive, ...) inside the sandbox (#129). Default 0 = SUPPRESSED. The OAuth token sandy mounts is account-scoped, so without this every connector the user ever enabled on claude.ai was reachable from EVERY sandbox -- including untrusted-repo sessions, with no extra prompt -- which is ambient authority crossing the per-project boundary sandy exists to draw. Implemented by seeding Claude Code's disableClaudeAiConnectors as a MANAGED settings.json key (always overwritten, both directions): Claude resolves it true-in-ANY-settings-scope-wins, so writing false is not enough to expose them -- an inherited true from the host settings.json would win. VALUE-AWARE TIER: 0 is passive-safe wherever it is set, but =1 WEAKENS the sandbox, so a workspace .sandy/config setting it triggers the per-workspace approval prompt like SANDY_EGRESS_NO_ISOLATION=1. Claude-only (the account-connector rider is a Claude Code phenomenon); gates AUTO-FETCHED connectors only -- a server passed explicitly via --mcp-config still follows the normal MCP trust flow.
 SANDY_SUSPICIOUS|bool|0||1.9.0|experimental|Hardened-credential posture for a workspace you actively distrust (#130) -- the pre-broker slice of #121. When 1: (a) the mounted Claude .credentials.json is REWRITTEN to drop claudeAiOauth.refreshToken, so an exfiltrated copy is worth only the remaining access-token lifetime (hours) instead of permanent renewable account access; the strip is verified after the rewrite and FAILS CLOSED -- if it cannot be performed or verified, no credentials file is mounted at all; (b) if ANTHROPIC_API_KEY is set and no long-lived CLAUDE_CODE_OAUTH_TOKEN is, the API key is used and OAuth credentials are not mounted (clean, instantly-revocable compartmentalization); (c) claude.ai account connectors are forced off, overriding an approved SANDY_CLAUDE_CONNECTORS=1; (d) egress DEFAULTS to strict -- an explicit egress setting still wins but is named loudly. Since 1.12.0 this also covers SANDY_CLAUDE_AUTH=profile (#252): the ephemeral copy of the Console profile has its refresh_token stripped (the host profile is never touched) and cred_mode becomes profile-access-only; a strip that cannot be performed or verified mounts NO profile at all. The resolved posture is recorded as cred_mode in /etc/sandy-session.json so a run protection level is provable after the fact. Passive-safe to turn ON from a committed .sandy/config (a repo may make itself tighter); =0 from a workspace is approval-gated (never looser). HONEST LIMITS: in-session token refresh stops working once the access token expires (rerun sandy or /login -- acceptable for a deliberately short suspicious session); a long-lived CLAUDE_CODE_OAUTH_TOKEN is NOT shrunk by this (recorded honestly as cred_mode oauth-token, with a warning); Claude-only for the credential specifics; real prevention (token never in-container) is #121.
@@ -6812,7 +6812,7 @@ console.log("ok\t" + (typeof v === "string" ? JSON.stringify(v) : JSON.stringify
 # _SANDY_ACT_STATES is in summary precedence order, most urgent first.
 _SANDY_ACT_STATES="waiting working idle ended"
 _SANDY_ACT_AGENTS="claude codex"
-_SANDY_ACT_DETAILS="permission_prompt idle_prompt"
+_SANDY_ACT_DETAILS="permission_prompt idle_prompt ask_user plan_approval declared"
 # running_containers[].container_workspace_path (#689): the length cap, in bytes.
 _SANDY_CWP_MAX=4096
 
@@ -14791,11 +14791,21 @@ RUN cat > /usr/local/bin/sandy-claude-activity <<'CLAUDE_ACTIVITY_HELPER' \
 # replaced atomically, plus one JSONL line per change in
 # activity-YYYY-MM-DD.jsonl. Timestamps are UTC.
 #
-# States, measured on Claude Code 2.1.310:
+# States, measured on Claude Code 2.1.310 (the waits below on 2.1.352):
 #   working  UserPromptSubmit, PreToolUse, PostToolUse
-#   waiting  Notification permission_prompt
+#   waiting  Notification permission_prompt (detail permission_prompt);
+#            PreToolUse AskUserQuestion (ask_user), PreToolUse ExitPlanMode
+#            (plan_approval); a Stop after the agent ran the marker command
+#            sandy-await-input (declared). Claude only.
 #   idle     Stop, StopFailure, Notification idle_prompt, SessionStart
 #   ended    SessionEnd
+# The three waits above are held: Notification idle_prompt does not downgrade
+# them, and the dialog's own permission_prompt (it follows an AskUserQuestion or
+# ExitPlanMode dialog about 6 s later) keeps ask_user / plan_approval. The
+# declared wait is carried from the marker PreToolUse to the Stop by a per-session
+# mark on the entry (awaiting_input), cleared by the next prompt, the next other
+# tool call, SessionStart (not compact) and SessionEnd. Esc on a dialog fires no
+# hook, so a cancelled dialog stays waiting until the next prompt.
 # An interrupted turn (Esc, or a permission prompt denied) fires no hook at
 # all, so its state stays working or waiting until the next event. That is
 # reported through last_event_ts, never guessed here.
@@ -14815,6 +14825,9 @@ IDLE = ("Stop", "StopFailure")
 PRUNE_S = 24 * 3600
 KEEP_DAYS = 14
 MAX_SUBAGENTS = 256
+MARKERS = ("sandy-await-input", "command -v sandy-await-input >/dev/null && sandy-await-input")
+TOOL_WAITS = {"AskUserQuestion": "ask_user", "ExitPlanMode": "plan_approval"}
+HELD = ("ask_user", "plan_approval", "declared")
 LAUNCH = os.environ.get("SANDY_LAUNCH_ID")
 LAUNCH = LAUNCH if isinstance(LAUNCH, str) and re.fullmatch(r"[A-Za-z0-9]{1,64}", LAUNCH) else None
 TS_RE = r"[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z"
@@ -14854,26 +14867,50 @@ def session_name(sid):
     except OSError:
         pass
     return None
+def held_of(e):
+    # the stored wait, when it is one of the three held waits (Claude only)
+    d = e.get("detail")
+    return AGENT == "claude" and e.get("state") == "waiting" and isinstance(d, str) and d in HELD
 def transition(e, event, p):
+    # Returns (state, ids, sets, detail, mark): sets is True when the event
+    # assigns the state (and then detail is its detail).
     state, ids = e.get("state"), list(e.get("subagent_ids") or [])
+    sets, detail, mark = False, None, e.get("awaiting_input") is True
+    held = held_of(e)
+    tool_held = held and e.get("detail") != "declared"
     if event in WORKING:
-        state = "working"
+        state, sets = "working", True
+        if AGENT == "claude" and event == "UserPromptSubmit":
+            mark = False
+        elif AGENT == "claude" and event == "PreToolUse":
+            tool, ti = p.get("tool_name"), p.get("tool_input")
+            cmd = ti.get("command") if isinstance(ti, dict) else None
+            if isinstance(tool, str) and tool in TOOL_WAITS:
+                state, detail, mark = "waiting", TOOL_WAITS[tool], False
+            elif tool == "Bash" and isinstance(cmd, str) and cmd in MARKERS:
+                mark = True
+            else:
+                mark = False
     elif event in IDLE or (AGENT == "codex" and event == "Interrupt"):
-        state = "idle"
+        state, sets = "idle", True
+        if AGENT == "claude" and event == "Stop" and mark:
+            state, detail = "waiting", "declared"
     elif AGENT == "codex" and event == "PermissionRequest":
-        state = "waiting"
+        state, sets = "waiting", True
     elif event == "Notification":
         nt = p.get("notification_type")
         if nt == "permission_prompt":
-            state = "waiting"
+            if not tool_held:
+                state, sets, detail = "waiting", True, "permission_prompt"
         elif nt == "idle_prompt":
-            state = "idle"
+            if not held:
+                state, sets, detail = "idle", True, "idle_prompt"
     elif event == "SessionStart":
         # compact fires mid-turn and keeps the same running agents.
         if p.get("source") != "compact":
-            state, ids = "idle", []
+            state, ids, mark, sets = "idle", [], False, True
     elif event == "SessionEnd":
-        state, ids = "ended", []
+        state, ids, mark, sets = "ended", [], False, True
     elif event == "SubagentStart":
         a = ident(p.get("agent_id"))
         if a and a not in ids and len(ids) < MAX_SUBAGENTS:
@@ -14882,7 +14919,7 @@ def transition(e, event, p):
         a = ident(p.get("agent_id"))
         if a in ids:
             ids.remove(a)
-    return state, ids
+    return state, ids, sets, detail, mark
 def write_atomic(out, name, text):
     fd, tmp = tempfile.mkstemp(prefix="." + name + ".", dir=str(out))
     try:
@@ -14923,19 +14960,27 @@ def main():
         new = e is None
         if new:
             e = {"seq": 0, "state": None, "subagent_ids": []}
-        state, ids = transition(e, event, p)
+        state, ids, sets, wait_detail, mark = transition(e, event, p)
         if state is None:
             state = "idle"
-        changed = new or state != e.get("state") or len(ids) != len(e.get("subagent_ids") or [])
+        changed = new or state != e.get("state") or len(ids) != len(e.get("subagent_ids") or []) \
+            or (sets and state == "waiting" and wait_detail != e.get("detail") and (wait_detail in HELD or held_of(e)))
+        if sets:
+            det = wait_detail
+        elif changed and held_of(e):
+            det = e.get("detail")
+        else:
+            det = ident(p.get("notification_type")) if event == "Notification" else None
         seq = e.get("seq") if isinstance(e.get("seq"), int) and not isinstance(e.get("seq"), bool) else 0
         if changed:
             seq += 1
         rec = {"v": 1, "ts": iso(t), "sandbox": sandbox(), "agent": AGENT,
                "session_id": sid, "session_name": session_name(sid) if AGENT == "claude" else None, "seq": seq,
                "event": event, "state": state, "subagents_active": len(ids),
-               "detail": ident(p.get("notification_type")) if event == "Notification" else None}
+               "detail": det}
         entry = dict(rec)
-        entry.update({"last_event": event, "last_event_ts": iso(t), "subagent_ids": ids, "launch_id": LAUNCH})
+        entry.update({"last_event": event, "last_event_ts": iso(t), "subagent_ids": ids, "launch_id": LAUNCH,
+                      "awaiting_input": mark})
         # state_since: when this session entered its current state in this run
         # (ts also moves on a subagent-only change).
         old_since = e.get("state_since")
@@ -14980,6 +15025,17 @@ if __name__ == "__main__":
         pass
     sys.exit(0)
 CLAUDE_ACTIVITY_HELPER
+
+# A no-op an agent runs as the last action of a turn that waits on the operator
+# (#703): the activity helper sees the call and records the wait. It lives in
+# the base image so every agent image has it.
+RUN cat > /usr/local/bin/sandy-await-input <<'AWAIT_INPUT_HELPER' \
+    && chmod 0755 /usr/local/bin/sandy-await-input
+#!/bin/sh
+# sandy-await-input: a no-op an agent runs as the last action of a turn that
+# waits on the operator; the activity hook sees the call and records the wait.
+exit 0
+AWAIT_INPUT_HELPER
 
 # User
 RUN useradd -m -s /bin/bash -u 1001 sandy
@@ -30026,7 +30082,10 @@ if [ "$_sandy_policy_skip" = true ] || [ "$_sandy_policy_act" = true ]; then
                 printf '%s    "%s": [{"matcher": "*", "hooks": [{"type": "command", "command": "/usr/local/bin/sandy-claude-activity 2>/dev/null; exit 0", "timeout": 5}]}]' "$_sandy_policy_sep" "$_sandy_policy_ev"
                 _sandy_policy_sep=$',\n'
             done
-            printf '\n  }\n'
+            printf '\n  },\n'
+            # The one command an agent runs to declare a wait (#703), exactly
+            # the two forms and nothing wider, so it never asks for approval.
+            printf '  "permissions": {"allow": ["Bash(sandy-await-input)", "Bash(command -v sandy-await-input >/dev/null && sandy-await-input)"]}\n'
         fi
         printf '}\n'
     } > "$_sandy_policy_dir/managed-settings.json"

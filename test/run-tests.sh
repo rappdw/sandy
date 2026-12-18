@@ -43486,6 +43486,8 @@ many = [
     ("c256", ent("c256", "idle", n=256)), ("c1f", ent("c1f", "idle", n=1.0)), ("cm0", ent("cm0", "idle", n=-0.0)),
     ("d1", ent("d1", "idle", detail="rm -rf /")), ("d2", ent("d2", "idle", detail="auth_success")),
     ("d3", ent("d3", "idle", detail="permission_prompt")), ("d4", ent("d4", "idle", detail="idle_prompt")),
+    ("d5", ent("d5", "idle", detail="ask_user")), ("d6", ent("d6", "idle", detail="plan_approval")),
+    ("d7", ent("d7", "idle", detail="declared")),
     ("n-ok", ent("n-ok", "idle", name="foo")), ("n-un", ent("n-un", "idle", name="undeclared")),
     ("n-case", ent("n-case", "idle", name="Foo")), ("n-int", ent("n-int", "idle", name=5)),
     ("n-nl", ent("n-nl", "idle", name="foo\n")),
@@ -43500,6 +43502,7 @@ hostile_exp = sorted([
     S("ts-a"), S("ts-b"), S("ts-c"),
     S("c-1"), S("c257"), S("c15"), S("cstr"), S("ctrue"), S("c0", n=0), S("c256", n=256), S("c1f", n=1), S("cm0", n=0),
     S("d1"), S("d2"), S("d3", detail="permission_prompt"), S("d4", detail="idle_prompt"),
+    S("d5", detail="ask_user"), S("d6", detail="plan_approval"), S("d7", detail="declared"),
     S("n-ok", name="foo"), S("n-un"), S("n-case"), S("n-int"), S("n-nl"), S("x1")], key=lambda s: s["session_id"])
 for s in hostile_exp:
     if s["session_id"] not in ("good1",):
@@ -43655,7 +43658,7 @@ for cc in outs[("both", "light")]["c"].values():
         emitted["state"].add(s["state"]); emitted["agent"].add(s["agent"])
         if s["detail"]: emitted["detail"].add(s["detail"])
 res("§287(14) every state, agent and detail the projectors emitted is in the --print-schema vocabulary, and the vocabulary is the planned object",
-    voc == {"since": "2.14.0", "states": ["waiting", "working", "idle", "ended"], "agents": ["claude", "codex"], "details": ["permission_prompt", "idle_prompt"]}
+    voc == {"since": "2.14.0", "states": ["waiting", "working", "idle", "ended"], "agents": ["claude", "codex"], "details": ["permission_prompt", "idle_prompt", "ask_user", "plan_approval", "declared"]}
     and emitted["state"] <= set(voc["states"]) and emitted["agent"] == set(voc["agents"]) and emitted["detail"] == set(voc["details"]), (voc, emitted))
 
 # ============ 10: no docker spawn added; 11: one pass bounded by running containers ============
@@ -44256,6 +44259,268 @@ _a6_done
 rm -rf "$_S288_D" "$_A6_DIR"/s288-*
 unset _S288_D _S288_RC _S288_ST _S288_DESC _S288_DET _S288_ENV _S288_UTF8
 unset -f _s288_e2e
+echo ""
+
+section "§289: a Claude session waiting on the operator reads waiting: a pending AskUserQuestion is ask_user, a pending ExitPlanMode is plan_approval, a turn ended after sandy-await-input is declared; the mark clears, idle_prompt and the dialog's own permission_prompt do not downgrade, only the two exact command strings mark and are allowed in the policy settings, Codex is unchanged (#703)"
+# ============================================================
+# The helper, sandy --print-state, the projector, node, the policy block and the
+# command's body are real. Claude Code is FAKED: payloads measured on 2.1.352 are
+# replayed. docker is a stub that prints 8-field ps rows. A real image and the
+# policy layer honouring permissions.allow are not exercised here (container probe).
+_fx_schema
+_S289_D="$(mktemp -d)"; _S289_D="$(cd "$_S289_D" && pwd -P)"
+cat > "$_S289_D/drive.py" <<'PYEOF'
+import json, os, re, shutil, subprocess, sys
+
+SANDY = os.environ["S289_SANDY"]
+SCHEMA = sys.argv[3]
+WORK = os.path.realpath(sys.argv[1])
+OUTF = sys.argv[2]
+BASH = shutil.which("bash")
+T0 = 1_790_000_000
+RESULTS = []
+M1 = "sandy-await-input"
+M2 = "command -v sandy-await-input >/dev/null && sandy-await-input"
+
+
+def res(desc, ok, detail=""):
+    RESULTS.append("%s\t%s\t%s" % ("ok" if ok else "FAIL", "§289 " + desc, str(detail).replace("\n", " ")[:500]))
+
+
+text = open(SANDY).read()
+m = re.search(r"<<'CLAUDE_ACTIVITY_HELPER' \\\n[^\n]*\n(.*?)\nCLAUDE_ACTIVITY_HELPER\n", text, re.S)
+res("(0) the helper was extracted from sandy", bool(m))
+helper = os.path.join(WORK, "helper.py")
+open(helper, "w").write(m.group(1) + "\n")
+H = os.path.join(WORK, "home")
+os.makedirs(H)
+tick = [0]
+CONT = []   # (cid, row, expected, desc)
+N = [0]
+
+
+def sbname():
+    N[0] += 1
+    return "c%03d-aaaaaaaa" % N[0], "c%03d" % N[0]
+
+
+def fire(act_dir, ev, agent="claude", sid="s1", **kw):
+    tick[0] += 7
+    p = dict(kw, hook_event_name=ev, session_id=sid)
+    env = {"PATH": os.environ["PATH"], "HOME": WORK, "SANDY_LAUNCH_ID": "L1", "SANDY_ACTIVITY_DIR": act_dir,
+           "SANDY_ACTIVITY_MARKER": os.path.join(WORK, "none.json"), "SANDY_ACTIVITY_SESSIONS": os.path.join(WORK, "none.tsv"),
+           "SANDY_ACTIVITY_NOW": str(T0 + tick[0])}
+    args = ["--agent", "codex"] if agent == "codex" else []
+    r = subprocess.run([sys.executable, "-I", helper] + args, input=json.dumps(p), env=env, capture_output=True, text=True, timeout=30)
+    if r.returncode != 0 or r.stdout != "":
+        res("(0) the helper ran %s cleanly" % ev, False, r.stderr)
+
+
+def container(sb_agent="claude"):
+    sb, cid = sbname()
+    b = os.path.join(H, "sandboxes", sb)
+    os.makedirs(os.path.join(b, sb_agent, "activity"))
+    os.makedirs(os.path.join(b, "launch", "L1"))
+    open(os.path.join(b, "launch", "L1", "sandy-session.json"), "w").write(json.dumps({"claude_sessions": []}))
+    return sb, cid, os.path.join(b, sb_agent, "activity")
+
+
+def expect_pub(desc, cid, sb, state, detail, agent="claude"):
+    CONT.append((cid, "%s|sandy-%s|sandy-claude|2026-12-12 18:00:00 +0000 UTC||||L1" % (cid, sb), (state, detail, agent), desc))
+
+
+def snapshot(desc, act_dir, state, detail, agent="claude"):
+    # a copy of the record as it stands, published as its own container
+    sb, cid, d2 = container(agent)
+    shutil.copy(os.path.join(act_dir, "activity-latest.json"), os.path.join(d2, "activity-latest.json"))
+    expect_pub(desc, cid, sb, state, detail, agent)
+    e = list(json.load(open(os.path.join(d2, "activity-latest.json")))["sessions"].values())[0]
+    res("(rec) " + desc + ": the record says %s/%s" % (state, detail), (e["state"], e["detail"]) == (state, detail), (e["state"], e["detail"]))
+
+
+def case(name, steps, agent="claude"):
+    sb, cid, d = container(agent)
+    for st in steps:
+        ev, kw, exp = st
+        fire(d, ev, agent=agent, **kw)
+        if exp is not None:
+            snapshot("%s after %s" % (name, ev + (" " + str(kw.get("notification_type") or kw.get("tool_name") or "")).rstrip()), d, exp[0], exp[1], agent)
+    return d
+
+
+def pre(tool, cmd=None, **extra):
+    kw = {"tool_name": tool}
+    if cmd is not None:
+        kw["tool_input"] = {"command": cmd}
+    kw.update(extra)
+    return kw
+
+
+UPS = ("UserPromptSubmit", {}, None)
+W = ("working", None)
+I = ("idle", None)
+for tool, det in (("AskUserQuestion", "ask_user"), ("ExitPlanMode", "plan_approval")):
+    wt = ("waiting", det)
+    case(det, [UPS, ("PreToolUse", {"tool_name": tool, "tool_input": {}}, wt),
+               ("Notification", {"notification_type": "permission_prompt"}, wt),
+               ("Notification", {"notification_type": "idle_prompt"}, wt),
+               ("PostToolUse", {"tool_name": tool, "tool_input": {}}, W), ("Stop", {}, I)])
+for nm, cmd in (("declared-bare", M1), ("declared-guarded", M2)):
+    wt = ("waiting", "declared")
+    case(nm, [UPS, ("PreToolUse", pre("Bash", cmd), W), ("PostToolUse", pre("Bash", cmd), None), ("Stop", {}, wt),
+              ("SubagentStop", {"agent_id": "internal"}, wt), ("Notification", {"notification_type": "idle_prompt"}, wt),
+              ("UserPromptSubmit", {}, W)])
+case("plain", [UPS, ("PreToolUse", pre("Bash", "ls"), None), ("PostToolUse", pre("Bash", "ls"), None), ("Stop", {}, I)])
+near = [(" " + M1, "Bash"), (M1 + " ", "Bash"), (M1 + " now", "Bash"), (M1 + "; true", "Bash"), (M1 + "\n", "Bash"),
+        ("command -v sandy-await-input && sandy-await-input", "Bash"), (M2 + " ", "Bash"),
+        ("/usr/local/bin/sandy-await-input", "Bash"), ("SANDY-AWAIT-INPUT", "Bash"), (M1, "bash"), (M1, "Write")]
+for cmd, tool in near:
+    case("near-miss %r %s" % (cmd, tool), [UPS, ("PreToolUse", pre(tool, cmd), None), ("PostToolUse", pre(tool), None), ("Stop", {}, I)])
+case("near-miss tool_input as a bare string", [UPS, ("PreToolUse", {"tool_name": "Bash", "tool_input": M1}, None), ("Stop", {}, I)])
+case("near-miss command as a list", [UPS, ("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": [M1]}}, None), ("Stop", {}, I)])
+MK = ("PreToolUse", pre("Bash", M1), None)
+case("clear: marker then Read", [UPS, MK, ("PreToolUse", pre("Read"), None), ("Stop", {}, I)])
+case("clear: marker then another command", [UPS, MK, ("PreToolUse", pre("Bash", "ls"), None), ("Stop", {}, I)])
+case("clear: marker then a new prompt", [UPS, MK, ("UserPromptSubmit", {}, W), ("Stop", {}, I)])
+case("clear: marker, Stop, resume", [UPS, MK, ("Stop", {}, ("waiting", "declared")), ("SessionStart", {"source": "resume"}, I), ("Stop", {}, I)])
+case("clear: marker then SessionEnd", [UPS, MK, ("SessionEnd", {}, ("ended", None)), ("Stop", {}, I)])
+case("clear: marker then AskUserQuestion", [UPS, MK, ("PreToolUse", pre("AskUserQuestion"), ("waiting", "ask_user")), ("PostToolUse", pre("AskUserQuestion"), None), ("Stop", {}, I)])
+case("control: marker then compact keeps the mark", [UPS, MK, ("SessionStart", {"source": "compact"}, None), ("Stop", {}, ("waiting", "declared"))])
+PERM = ("waiting", "permission_prompt")
+case("perm", [UPS, ("PreToolUse", pre("Write"), None), ("Notification", {"notification_type": "permission_prompt"}, PERM),
+              ("Notification", {"notification_type": "idle_prompt"}, ("idle", "idle_prompt")), ("PostToolUse", pre("Write"), W)])
+case("legacy: permission_prompt, subagent change, permission_prompt stays waiting/null", [UPS, ("PreToolUse", pre("Write"), None),
+     ("Notification", {"notification_type": "permission_prompt"}, PERM), ("SubagentStart", {"agent_id": "a1"}, ("waiting", None)),
+     ("Notification", {"notification_type": "permission_prompt"}, ("waiting", None))])
+case("plain-idle", [UPS, ("Stop", {}, I), ("Notification", {"notification_type": "idle_prompt"}, I)])
+case("codex ignores the marker", [("UserPromptSubmit", {}, None), ("PreToolUse", pre("Bash", M1), None), ("Stop", {}, I)], agent="codex")
+case("codex ignores the tool waits", [("UserPromptSubmit", {}, None), ("PreToolUse", pre("AskUserQuestion"), W)], agent="codex")
+
+# a hand-written record: only the five values publish
+def entry(sid, detail):
+    return {"v": 1, "ts": "2026-12-12T18:00:00Z", "sandbox": "x", "agent": "claude", "session_id": sid, "session_name": None, "seq": 1,
+            "event": "Stop", "state": "waiting", "subagents_active": 0, "detail": detail, "last_event": "Stop",
+            "last_event_ts": "2026-12-12T18:00:30Z", "subagent_ids": [], "launch_id": "L1", "state_since": "2026-12-12T18:00:00Z"}
+for det in ("Declared", "declared ", "ask_user\n", "declared;rm", "free text"):
+    sb, cid, d = container()
+    json.dump({"v": 1, "launch_id": "L1", "sessions": {"h1": entry("h1", det)}}, open(os.path.join(d, "activity-latest.json"), "w"))
+    expect_pub("hand-written detail %r reads null" % det, cid, sb, "waiting", None)
+
+# ---- print-state, both modes, one run over every container ----
+stub = os.path.join(WORK, "stub")
+os.makedirs(stub)
+with open(os.path.join(stub, "docker"), "w") as f:
+    f.write('#!/bin/sh\ncase "$1" in ps) cat "$S289_ROWS" ;; esac\nexit 0\n')
+os.chmod(os.path.join(stub, "docker"), 0o755)
+rows = os.path.join(WORK, "rows")
+open(rows, "w").write("".join(c[1] + "\n" for c in CONT))
+docs = {}
+for mode in ("light", "full"):
+    env = {"HOME": os.path.join(WORK, "h"), "PATH": stub + ":" + os.environ["PATH"], "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+           "SANDY_HOME": H, "SANDY_HOST_ID": "h", "S289_ROWS": rows}
+    os.makedirs(env["HOME"], exist_ok=True)
+    r = subprocess.run([BASH, SANDY, "--print-state", mode], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    try:
+        docs[mode] = {c["id"]: c for c in json.loads(r.stdout)["running_containers"]}
+    except (ValueError, KeyError, TypeError):
+        docs[mode] = {}
+    res("(ps) --print-state %s ran: rc 0, empty stderr, every container listed (%d)" % (mode, len(CONT)), r.returncode == 0 and r.stderr == "" and len(docs[mode]) == len(CONT), (r.returncode, r.stderr[:200], len(docs[mode])))
+for cid, _, (state, detail, agent), desc in CONT:
+    a, b = docs["light"].get(cid, {}).get("activity"), docs["full"].get(cid, {}).get("activity")
+    ok = False
+    if isinstance(a, dict) and a.get("sessions") and a == b:
+        s = a["sessions"][0]
+        ok = (s["state"], s["detail"], s["agent"]) == (state, detail, agent) and a["summary"] == state
+    res("(pub) " + desc + " publishes %s/%s in both modes" % (state, detail), ok, a)
+
+# ---- the vocabulary ----
+sd = json.load(open(SCHEMA))
+res("(13) --print-schema lists the five details in order and schema_version stays 4",
+    sd["activity"]["details"] == ["permission_prompt", "idle_prompt", "ask_user", "plan_approval", "declared"] and sd["activity"]["since"] == "2.14.0"
+    and sd["compatibility"]["current_schema_version"] == 4, sd["activity"])
+
+# ---- the command's body ----
+mm = re.search(r"<<'AWAIT_INPUT_HELPER' \\\n[^\n]*\n(.*?)\nAWAIT_INPUT_HELPER\n", text, re.S)
+res("(1) the command's heredoc was found", bool(mm))
+cmdf = os.path.join(WORK, "sandy-await-input")
+open(cmdf, "w").write(mm.group(1) + "\n")
+for args, inp in (([], ""), (["x", "--y"], ""), ([], "stdin data\n")):
+    r = subprocess.run(["/bin/sh", cmdf] + args, input=inp, capture_output=True, text=True, timeout=20)
+    res("(1) the command run with args %r and stdin %r exits 0 and prints nothing" % (args, inp), (r.returncode, r.stdout, r.stderr) == (0, "", ""), (r.returncode, r.stdout, r.stderr))
+base = re.search(r"<<'DOCKERFILE_BASE'\n(.*?)\nDOCKERFILE_BASE\n", text, re.S).group(1)
+i1 = base.find("RUN cat > /usr/local/bin/sandy-await-input <<'AWAIT_INPUT_HELPER' \\\n    && chmod 0755 /usr/local/bin/sandy-await-input\n")
+i2 = base.find('ENV PATH="')
+res("(2) Dockerfile.base installs the command with mode 0755 before its ENV PATH line", 0 <= i1 < i2, (i1, i2))
+open(OUTF, "w").write("\n".join(RESULTS) + "\n")
+PYEOF
+mkdir -p "$_S289_D/w"
+_S289_RC=0
+( for _v in $(compgen -e); do case "$_v" in SANDY_*|S289_*) unset "$_v" ;; esac; done
+  S289_SANDY="$SCRIPT" python3 -I "$_S289_D/drive.py" "$_S289_D/w" "$_S289_D/results" "$_SCHEMA_CACHE" ) >"$_S289_D/drive.out" 2>&1 </dev/null || _S289_RC=$?
+check "§289(0) the driver ran every case to its end (rc $_S289_RC)" \
+    bash -c '[ "$1" = 0 ] && [ "$(grep -c . "$2")" -gt 100 ] || { tail -20 "$3"; exit 1; }' _ "$_S289_RC" "$_S289_D/results" "$_S289_D/drive.out"
+while IFS=$'\t' read -r _S289_ST _S289_DESC _S289_DET; do
+    [ -n "$_S289_DESC" ] || continue
+    check "$_S289_DESC" bash -c '[ "$1" = ok ] || { printf "%s\n" "$2"; exit 1; }' _ "$_S289_ST" "$_S289_DET"
+done < "$_S289_D/results"
+# (12) the policy settings: exactly the two marker strings, only with the activity hooks
+_S289_BLK="$(awk '/^# BEGIN claude policy settings/,/^# END claude policy settings/' "$SANDY_SCRIPT")"
+_s289_pol() {   # <has-claude> <skip> <activity>: the settings file path (it may not exist)
+    local d="$_S289_D/p-$1-$2-$3"
+    mkdir -p "$d/sb"
+    HAS="$1" D="$d" SANDY_SKIP_PERMISSIONS="$2" SANDY_CLAUDE_ACTIVITY="$3" bash -c '
+        set -euo pipefail
+        _sandy_agent_has(){ [ "$HAS" = 1 ]; }; info(){ :; }
+        SANDBOX_DIR="$D/sb"; _sandy_launch_id=L1
+        _sandy_launch_dir(){ printf "%s/launch/%s" "$SANDBOX_DIR" "$_sandy_launch_id"; }
+        RUN_FLAGS=(); SANDY_VERBOSE=0
+        eval "$1"; : > "$D/ran"' _ "$_S289_BLK" >/dev/null 2>&1 || return 1
+    printf '%s' "$d/sb/launch/L1/claude-policy/managed-settings.json"
+}
+cat > "$_S289_D/pol.py" <<'PYEOF'
+import json, os, sys
+want = ["Bash(sandy-await-input)", "Bash(command -v sandy-await-input >/dev/null && sandy-await-input)"]
+mode, path = sys.argv[1], sys.argv[2]
+if mode == "none":
+    # the sentinel proves the block ran to its end, so "no file" is not an extraction failure
+    assert os.path.exists(os.path.join(path.split("/sb/launch/")[0], "ran")), "the policy block did not run"
+    assert not os.path.exists(path), "a file was written"
+    sys.exit(0)
+d = json.load(open(path))
+if mode == "perm":
+    assert d["permissions"] == {"allow": want}, d.get("permissions")
+    assert len(d["hooks"]) == 10, len(d["hooks"])
+else:
+    assert "permissions" not in d, d.get("permissions")
+PYEOF
+check "§289(12a) activity on, skip on: the policy settings parse and allow exactly the two marker strings, with the 10 hooks" \
+    python3 -I "$_S289_D/pol.py" perm "$(_s289_pol 1 true 1)"
+check "§289(12b) activity on, skip off: the same two strings (the rule does not depend on skip)" \
+    python3 -I "$_S289_D/pol.py" perm "$(_s289_pol 1 false 1)"
+check "§289(12c) activity off, skip on: no permissions member" \
+    python3 -I "$_S289_D/pol.py" noperm "$(_s289_pol 1 true 0)"
+check "§289(12d) activity off, skip off: no policy file at all" \
+    python3 -I "$_S289_D/pol.py" none "$(_s289_pol 1 false 0)"
+check "§289(12e) no claude agent: no policy file" \
+    python3 -I "$_S289_D/pol.py" none "$(_s289_pol 0 true 1)"
+# (14, 15) the docs name the waits, their version and the trust statement (presence only; the behaviour is checked above)
+cat > "$_S289_D/docs.py" <<'PYEOF'
+import sys
+sp, si, dm, ag, cf = (" ".join(open(p).read().replace("\n> ", " ").split()) for p in sys.argv[1:6])
+trust = ["can run `sandy-await-input` whenever", "a report, never a boundary"]
+need = [(sp, "2.1.352"), (sp, "ask_user"), (sp, "plan_approval"), (sp, "sandy-await-input"), (si, "ask_user"), (si, "plan_approval"), (si, "declared"),
+        (si, "2.15.0"), (dm, "AskUserQuestion"), (dm, "sandy-await-input"), (dm, "last_event_ts"), (ag, "AskUserQuestion"), (ag, "sandy-await-input"),
+        (cf, "sandy-await-input")]
+need += [(d, t) for d in (sp, si, ag) for t in trust]
+miss = [n for d, n in need if n not in d]
+assert not miss, miss
+PYEOF
+_S289_R="$(dirname "$SCRIPT")"
+check "§289(14,15) SPECIFICATION.md, SPEC_INTROSPECTION.md and the guide name the three waits, 2.1.352, 2.15.0 and the trust statement" \
+    python3 -I "$_S289_D/docs.py" "$_S289_R/SPECIFICATION.md" "$_S289_R/SPEC_INTROSPECTION.md" "$_S289_R/docs/guide/daemon.md" "$_S289_R/docs/guide/agents.md" "$_S289_R/docs/guide/configuration.md"
+rm -rf "$_S289_D"
+unset _S289_D _S289_RC _S289_ST _S289_DESC _S289_DET _S289_BLK _S289_R
+unset -f _s289_pol
 echo ""
 
 # BEGIN SUMMARY
