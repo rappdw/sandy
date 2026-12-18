@@ -44523,6 +44523,564 @@ unset _S289_D _S289_RC _S289_ST _S289_DESC _S289_DET _S289_BLK _S289_R
 unset -f _s289_pol
 echo ""
 
+section "§290: sandy-ask-guard blocks an AskUserQuestion call that batches two or more questions, and lets everything else through, including a payload it cannot read (#705)"
+# ============================================================
+# The guard is the real script, extracted from the Dockerfile.base heredoc and
+# run with python3 -I. Claude Code is FAKED: the payloads are shaped like the
+# ones measured on 2.1.352 (a command hook's input carries tool_input.questions
+# as an array of {question, header, options, multiSelect}).
+_S290_D="$(cd "$(mktemp -d)" && pwd -P)"
+cat > "$_S290_D/drive.py" <<'PYEOF'
+import json, os, re, subprocess, sys
+
+SANDY, WORK, OUTF = sys.argv[1], sys.argv[2], sys.argv[3]
+RESULTS = []
+
+
+def res(desc, ok, detail=""):
+    RESULTS.append("%s\t%s\t%s" % ("ok" if ok else "FAIL", "§290" + desc, str(detail).replace("\n", " ")[:500]))
+
+
+text = open(SANDY).read()
+m = re.search(r"<<'ASK_GUARD_HELPER' \\\n[^\n]*\n(.*?)\nASK_GUARD_HELPER\n", text, re.S)
+res("(pre) the guard heredoc was found and is a python script", bool(m) and m.group(1).startswith("#!/usr/bin/python3 -I\n"))
+guard = os.path.join(WORK, "sandy-ask-guard")
+open(guard, "w").write(m.group(1) + "\n" if m else "raise SystemExit(99)\n")
+
+
+def run(inp):
+    if not isinstance(inp, bytes):
+        inp = inp.encode()
+    r = subprocess.run([sys.executable, "-I", guard], input=inp, capture_output=True, timeout=30)
+    return r.returncode, r.stdout, r.stderr
+
+
+def question(n):
+    return {"question": "Question %d?" % n, "header": "Q%d" % n,
+            "options": [{"label": "A", "description": "first"}, {"label": "B", "description": "second"}], "multiSelect": False}
+
+
+def payload(n, tool="AskUserQuestion"):
+    return {"session_id": "<id>", "hook_event_name": "PreToolUse", "tool_name": tool, "tool_use_id": "<id>",
+            "tool_input": {"questions": [question(i) for i in range(n)]}}
+
+
+def msg(n):
+    return ("Blocked: this AskUserQuestion call carries %d questions. Do not batch decisions. Run the decide-with-me skill "
+            "(Skill tool, skill \"decide-with-me\") and walk the user through them one at a time." % n).encode()
+
+
+rc, out, err = run(json.dumps(payload(1)))
+res("(1) one question: rc 0, empty stdout and stderr", (rc, out, err) == (0, b"", b""), (rc, out, err))
+rc, out, err = run(json.dumps(payload(2)))
+res("(2) two questions: rc 2, empty stdout, the message naming decide-with-me on stderr", (rc, out, err) == (2, b"", msg(2)), (rc, out, err))
+rc, out, err = run(json.dumps(payload(3)))
+res("(3) three questions: rc 2, the message carries N=3", (rc, out, err) == (2, b"", msg(3)), (rc, out, err))
+rc, out, err = run(json.dumps(payload(4)))
+res("(3b) four questions: rc 2, N=4", (rc, out, err) == (2, b"", msg(4)), (rc, out, err))
+ti = lambda v: {"tool_name": "AskUserQuestion", "tool_input": v}
+for desc, inp in (
+        ("empty input", ""), ("not json", "not json"), ("a list", "[]"), ("null", "null"), ("an empty object", "{}"),
+        ("no tool_input", '{"tool_name":"AskUserQuestion"}'),
+        ("tool_input a string", json.dumps(ti("x"))),
+        ("questions a string", json.dumps(ti({"questions": "ab"}))),
+        ("questions a dict of 2", json.dumps(ti({"questions": {"a": 1, "b": 2}}))),
+        ("questions empty", json.dumps(ti({"questions": []}))),
+        ("questions missing", json.dumps(ti({}))),
+        ("another tool with 2 questions", json.dumps(payload(2, "Bash"))),
+        ("invalid UTF-8", b"\xff\xfe\x80{"),
+        ("a JSON string", '"AskUserQuestion"')):
+    rc, out, err = run(inp)
+    res("(4) %s: rc 0, empty stdout and stderr" % desc, (rc, out, err) == (0, b"", b""), (rc, out[:80], err[:200]))
+i1 = text.find("RUN cat > /usr/local/bin/sandy-ask-guard <<'ASK_GUARD_HELPER' \\\n    && chmod 0755 /usr/local/bin/sandy-ask-guard\n")
+i2 = text.find("<<'DOCKERFILE_BASE'")
+i3 = text.find("\nDOCKERFILE_BASE\n", i2)
+res("(5) Dockerfile.base installs the guard with mode 0755 (the chmod follows the RUN line)", 0 <= i2 < i1 < i3, (i1, i2, i3))
+open(OUTF, "w").write("\n".join(RESULTS) + "\n")
+PYEOF
+mkdir -p "$_S290_D/w"
+_S290_RC=0
+( for _v in $(compgen -e); do case "$_v" in SANDY_*|CLAUDE_*|ANTHROPIC_*) unset "$_v" ;; esac; done
+  python3 -I "$_S290_D/drive.py" "$SANDY_SCRIPT" "$_S290_D/w" "$_S290_D/results" ) >"$_S290_D/drive.out" 2>&1 </dev/null || _S290_RC=$?
+check "§290(0) the driver ran every case to its end (rc $_S290_RC)" \
+    bash -c '[ "$1" = 0 ] && [ "$(grep -c . "$2")" -gt 18 ] || { tail -20 "$3"; exit 1; }' _ "$_S290_RC" "$_S290_D/results" "$_S290_D/drive.out"
+while IFS=$'\t' read -r _S290_ST _S290_DESC _S290_DET; do
+    [ -n "$_S290_DESC" ] || continue
+    check "$_S290_DESC" bash -c '[ "$1" = ok ] || { printf "%s\n" "$2"; exit 1; }' _ "$_S290_ST" "$_S290_DET"
+done < "$_S290_D/results"
+rm -rf "$_S290_D"
+unset _S290_D _S290_RC _S290_ST _S290_DESC _S290_DET
+echo ""
+
+section "§291: the AskUserQuestion routing hooks are registered only when the image carries the decide-with-me skill and SANDY_CLAUDE_DECIDE is on (#705)"
+# ============================================================
+# The routing gate block and the policy block of sandy are real and run together
+# under stubs; docker is a stub that logs its calls and prints the label this
+# case names. Claude Code is FAKED: that the judged hook fires from the policy
+# layer is the operator's host check; the rig measured it from user settings.
+_S291_D="$(cd "$(mktemp -d)" && pwd -P)"
+_S291_GATE="$(awk '/^# BEGIN decide-with-me routing gate/,/^# END decide-with-me routing gate/' "$SANDY_SCRIPT")"
+_S291_POL="$(awk '/^# BEGIN claude policy settings/,/^# END claude policy settings/' "$SANDY_SCRIPT")"
+mkdir -p "$_S291_D/bin"
+cat > "$_S291_D/bin/docker" <<'EOF'
+#!/bin/sh
+printf 'docker %s\n' "$*" >> "$S291_DOCKER_LOG"
+case "$1" in image) printf '%s\n' "$S291_LABEL" ;; esac
+exit 0
+EOF
+chmod +x "$_S291_D/bin/docker"
+_S291_SHA="56ab6c381ea20e866283cf96f2650c067baee15f524be2c9325c0f34d4469289"
+# _s291_run <name> <has-claude 0|1> <SANDY_CLAUDE_DECIDE> <label> <skip> <act> [offline] [decide-sha]
+#   -> $_S291_D/<name>/{out,flags,docker.log}, policy file under sb/launch/L1/claude-policy/
+_s291_run() {
+    local d="$_S291_D/$1"
+    mkdir -p "$d/sb"; : > "$d/docker.log"
+    ( for _v in $(compgen -e); do case "$_v" in SANDY_*|CLAUDE_*|ANTHROPIC_*|S291_*) unset "$_v" ;; esac; done
+      HAS="$2" D="$d" SANDY_CLAUDE_DECIDE="$3" S291_LABEL="$4" S291_DOCKER_LOG="$d/docker.log" SANDY_SKIP_PERMISSIONS="$5" SANDY_CLAUDE_ACTIVITY="$6" \
+      SANDY_OFFLINE="${7:-0}" _SANDY_DECIDE_SHA="${8:-}" PATH="$_S291_D/bin:$PATH" bash -c '
+        set -euo pipefail
+        trap "echo ERR-TRAP-FIRED >&2" ERR
+        _sandy_agent_has(){ [ "$HAS" = 1 ]; }; info(){ printf "INFO: %s\n" "$*"; }; warn(){ printf "WARN: %s\n" "$*"; }
+        SANDBOX_DIR="$D/sb"; _sandy_launch_id=L1; IMAGE_NAME=sandy-claude-code
+        _sandy_launch_dir(){ printf "%s/launch/%s" "$SANDBOX_DIR" "$_sandy_launch_id"; }
+        RUN_FLAGS=(); SANDY_VERBOSE=0
+        eval "$1"
+        eval "$2"
+        printf "%s\n" "${RUN_FLAGS[@]+"${RUN_FLAGS[@]}"}" > "$D/flags"
+        : > "$D/ran"' _ "$_S291_GATE" "$_S291_POL" ) > "$d/out" 2>&1 </dev/null || true
+}
+_s291_file() { printf '%s' "$_S291_D/$1/sb/launch/L1/claude-policy/managed-settings.json"; }
+cat > "$_S291_D/pj.py" <<'PYEOF'
+# pj.py <run dir> <expression>: the policy file parsed as d, the run's output as out; the expression must be true
+import json, os, sys
+run, expr = sys.argv[1], sys.argv[2]
+assert os.path.exists(os.path.join(run, "ran")), "the blocks did not run to their end: " + open(os.path.join(run, "out")).read()[:300]
+out = open(os.path.join(run, "out")).read()
+flags = open(os.path.join(run, "flags")).read()
+dlog = open(os.path.join(run, "docker.log")).read()
+p = os.path.join(run, "sb/launch/L1/claude-policy/managed-settings.json")
+d = json.load(open(p)) if os.path.exists(p) else None
+PROMPT = open(os.path.join(os.path.dirname(os.path.abspath(run)), "prompt.txt")).read()
+E = None
+if d is not None:
+    pre = d.get("hooks", {}).get("PreToolUse", [])
+    E = [e for e in pre if e.get("matcher") == "AskUserQuestion"]
+assert eval(expr), (expr, out[:300], d)
+PYEOF
+_s291_ok() { python3 -I "$_S291_D/pj.py" "$_S291_D/$1" "$2"; }
+cat > "$_S291_D/prompt.txt" <<'EOF'
+Judge one AskUserQuestion call: $ARGUMENTS
+If tool_input.questions holds more than one question, or its one question is a plain clarification (a missing fact, which file or item was meant, a preference with no lasting effect, a yes or no to go ahead with what was agreed), answer {"ok": true}.
+If its one question is a decision for the user (a trade-off between approaches, a choice hard to reverse, the scope of the work, security or compatibility policy), answer {"ok": false, "reason": "This is a decision for the user: run the decide-with-me skill (Skill tool) instead of AskUserQuestion, and walk them through it there."}
+EOF
+# the file ends in a newline the registered prompt does not have
+python3 -I -c 'import sys; p=sys.argv[1]; s=open(p).read(); open(p,"w").write(s[:-1] if s.endswith("\n") else s)' "$_S291_D/prompt.txt"
+
+_s291_run a 1 1 "$_S291_SHA" true 1
+check "§291(pre) the gate and policy blocks were extracted and the first case ran to its end" \
+    bash -c '[ -n "$1" ] && [ -n "$2" ] && [ -e "$3/a/ran" ] || { cat "$3/a/out"; exit 1; }' _ "$_S291_GATE" "$_S291_POL" "$_S291_D"
+check "§291(a) label present, key on, skip on, activity on: PreToolUse is [activity entry, routing entry], still 10 events, permissions unchanged" \
+    _s291_ok a 'len(d["hooks"]["PreToolUse"]) == 2 and d["hooks"]["PreToolUse"][0]["matcher"] == "*" and "sandy-claude-activity" in d["hooks"]["PreToolUse"][0]["hooks"][0]["command"] and len(E) == 1 and d["hooks"]["PreToolUse"][1] is E[0] and len(d["hooks"]) == 10 and d["permissions"]["allow"] == ["Bash(sandy-await-input)", "Bash(command -v sandy-await-input >/dev/null && sandy-await-input)"] and d["skipAutoPermissionPrompt"] is True'
+check "§291(a2) ...and the other nine events carry only the activity entry, the run flag says the key is on, and no warning or error was printed" \
+    _s291_ok a 'all(len(v) == 1 for k, v in d["hooks"].items() if k != "PreToolUse") and "SANDY_CLAUDE_DECIDE=1" in flags and "WARN" not in out and "ERR-TRAP" not in out'
+_s291_run b 1 1 "$_S291_SHA" false 0
+check "§291(b) label present, skip off, activity off: the file holds exactly {hooks: {PreToolUse: [the routing entry]}}" \
+    _s291_ok b 'list(d) == ["hooks"] and list(d["hooks"]) == ["PreToolUse"] and len(d["hooks"]["PreToolUse"]) == 1 and len(E) == 1 and "-v" in flags and "/etc/claude-code:ro" in flags'
+_s291_run c 1 1 "$_S291_SHA" true 0
+check "§291(c) label present, skip on, activity off: skipAutoPermissionPrompt plus the routing entry only, no permissions" \
+    _s291_ok c 'sorted(d) == ["hooks", "skipAutoPermissionPrompt"] and len(d["hooks"]["PreToolUse"]) == 1 and len(E) == 1 and list(d["hooks"]) == ["PreToolUse"]'
+_s291_run d1 1 1 "" true 1 0 ""
+_s291_run d2 1 1 "abc" true 1
+_s291_run d3 1 1 "${_S291_SHA}
+${_S291_SHA}" true 1
+check "§291(d1) an image with no label: no routing entry anywhere, the activity hooks as before, a warning that names the image and the cause" \
+    _s291_ok d1 'len(E) == 0 and "AskUserQuestion" not in json.dumps(d) and len(d["hooks"]["PreToolUse"]) == 1 and "WARN: image sandy-claude-code has no decide-with-me skill" in out and "no copy has been fetched" in out'
+check "§291(d2) a label that is not 64 hex digits is no label" \
+    _s291_ok d2 '"AskUserQuestion" not in json.dumps(d) and "has no decide-with-me skill" in out'
+check "§291(d3) two shas in one label are no label" \
+    _s291_ok d3 '"AskUserQuestion" not in json.dumps(d) and "has no decide-with-me skill" in out'
+_s291_run d4 1 1 "" true 1 0 "$_S291_SHA"
+check "§291(d4) a held copy the image predates: the warning says so and names sandy --rebuild" \
+    _s291_ok d4 '"a copy the image predates" in out and "sandy --rebuild" in out and len(E) == 0'
+_s291_run d5 1 1 "" true 1 1 ""
+check "§291(d5) offline with no copy fetched: the warning says SANDY_OFFLINE=1 skips the lookup" \
+    _s291_ok d5 '"SANDY_OFFLINE=1 skips its lookup" in out and len(E) == 0'
+_s291_run e 1 0 "$_S291_SHA" true 1
+check "§291(e) key 0: no routing entry, the message, the 0 flag, and not one docker call" \
+    _s291_ok e 'len(E) == 0 and "SANDY_CLAUDE_DECIDE=0: the decide-with-me skill is not installed and AskUserQuestion is not routed this launch." in out and "SANDY_CLAUDE_DECIDE=0" in flags and dlog == "" and len(d["hooks"]["PreToolUse"]) == 1'
+_s291_run f 0 1 "$_S291_SHA" true 1
+check "§291(f) no Claude agent: no flag, no docker call, no policy file at all, no routing" \
+    _s291_ok f 'd is None and "SANDY_CLAUDE_DECIDE" not in flags and dlog == "" and out == ""'
+for _S291_N in a b c d1 e; do
+    check "§291(g) case $_S291_N: the policy file is valid JSON" \
+        python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$(_s291_file $_S291_N)"
+done
+_s291_run h1 1 0 "$_S291_SHA" false 0
+_s291_run h2 1 1 "" false 0
+check "§291(h1) key 0, skip off, activity off: no policy file and no /etc/claude-code mount" \
+    _s291_ok h1 'd is None and "/etc/claude-code" not in flags'
+check "§291(h2) no label, skip off, activity off: no policy file and no /etc/claude-code mount" \
+    _s291_ok h2 'd is None and "/etc/claude-code" not in flags'
+check "§291(i) the judged hook: type prompt, continueOnBlock true, timeout 30, no model key, the prompt text byte for byte; the command hook has timeout 5" \
+    _s291_ok a 'E[0]["hooks"][1] == {"type": "prompt", "prompt": PROMPT, "continueOnBlock": True, "timeout": 30} and E[0]["hooks"][0]["type"] == "command" and E[0]["hooks"][0]["timeout"] == 5 and E[0]["matcher"] == "AskUserQuestion" and len(E[0]["hooks"]) == 2'
+check "§291(j) the registered command, run as Claude Code runs it with the helper absent: rc 0, no output" \
+    bash -c 'cmd="$(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))[\"hooks\"][\"PreToolUse\"][1][\"hooks\"][0][\"command\"])" "$1")"; [ -n "$cmd" ] && [ ! -e /usr/local/bin/sandy-ask-guard ] || exit 0; out="$(printf "{}" | env -i PATH=/usr/bin:/bin sh -c "$cmd" 2>&1)"; rc=$?; [ "$rc" = 0 ] && [ -z "$out" ]' _ "$(_s291_file a)"
+check "§291(k) SANDY_CLAUDE_DECIDE is a passive key with its metadata row (bool, default 1, 2.15.0)" \
+    bash -c 'grep -qx "    SANDY_CLAUDE_DECIDE" "$1" && grep -q "^SANDY_CLAUDE_DECIDE|bool|1||2.15.0|stable|" "$1"' _ "$SANDY_SCRIPT"
+rm -rf "$_S291_D"
+unset _S291_D _S291_GATE _S291_POL _S291_SHA _S291_N
+unset -f _s291_run _s291_file _s291_ok
+echo ""
+
+section "§292: the decide-with-me skill is copied from the image into ~/.claude/skills at launch: sandy's own copy is replaced, a user's is left alone, nothing is written through a link, the key off removes sandy's copy (#705)"
+# ============================================================
+# The install code is the real helper (sandy-decide-install, extracted from the
+# Dockerfile.base heredoc) and the real call from templates/user-setup.sh.tmpl,
+# run on this host under set -e with the ERR trap; the container and its image
+# are FAKED by a scratch directory laid out like
+# /usr/local/share/sandy/decide-with-me. A real image is the container probe.
+_S292_D="$(cd "$(mktemp -d)" && pwd -P)"
+_S292_BLK="$(awk '/<<.DECIDE_INSTALL_HELPER. \\$/ {f = 2; next} f == 2 {f = 1; next} /^DECIDE_INSTALL_HELPER$/ {f = 0} f == 1' "$SANDY_SCRIPT")"
+_S292_CALL="$(awk '/^# BEGIN decide-with-me install/,/^# END decide-with-me install/' "$(dirname "$SANDY_SCRIPT")/templates/user-setup.sh.tmpl" \
+    | sed -e 's|^_SANDY_DECIDE_SRC=.*|_SANDY_DECIDE_SRC="$S292_SRC"|' -e 's|/usr/local/bin/sandy-decide-install|"$S292_BIN"|g')"
+mkdir -p "$_S292_D/bin"
+# the container has sha256sum; a macOS host does not
+printf '%s\n' "$_S292_BLK" > "$_S292_D/sandy-decide-install"; chmod +x "$_S292_D/sandy-decide-install"
+command -v sha256sum >/dev/null 2>&1 || printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' > "$_S292_D/bin/sha256sum"
+[ ! -e "$_S292_D/bin/sha256sum" ] || chmod +x "$_S292_D/bin/sha256sum"
+_s292_sha() { python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+# _s292_src <name> <content>: the image's copy -> $_S292_D/src-<name>/{SKILL.md,sha256}
+_s292_src() {
+    mkdir -p "$_S292_D/src-$1"
+    printf '%s\n' "$2" > "$_S292_D/src-$1/SKILL.md"
+    _s292_sha "$_S292_D/src-$1/SKILL.md" > "$_S292_D/src-$1/sha256"
+}
+# _s292_run <home> <src dir> <mode> [agent]: runs the block; sets _S292_RC and _S292_OUT
+_s292_run() {
+    _S292_RC=0
+    _S292_OUT="$( ( for _v in $(compgen -e); do case "$_v" in SANDY_*|CLAUDE_*|ANTHROPIC_*|S292_*) unset "$_v" ;; esac; done
+        HOME="$1" S292_SRC="$2" S292_BIN="$_S292_D/sandy-decide-install" SANDY_AGENT="${4:-claude}" SANDY_CLAUDE_DECIDE="$3" PATH="$_S292_D/bin:$PATH" bash -c '
+            set -eE
+            trap "echo ERROR: the ERR trap fired at line \$LINENO >&2" ERR
+            _sandy_has_claude() { case ",${SANDY_AGENT:-claude}," in *,claude,*) return 0 ;; esac; return 1; }
+            eval "$1"
+            echo DONE' _ "$_S292_CALL" ) 2>&1 </dev/null)" || _S292_RC=$?
+}
+_s292_home() { rm -rf "$_S292_D/h-$1"; mkdir -p "$_S292_D/h-$1/.claude"; printf '%s' "$_S292_D/h-$1"; }
+_s292_clean() { printf '%s' "$_S292_OUT" | grep -v '^DONE$' || true; }
+_S292_V1="---
+name: decide-with-me
+---
+walk the user through one decision"
+_S292_V2="---
+name: decide-with-me
+---
+walk the user through one decision, now better"
+_s292_src v1 "$_S292_V1"; _s292_src v2 "$_S292_V2"
+_S292_SHA1="$(cat "$_S292_D/src-v1/sha256")"; _S292_SHA2="$(cat "$_S292_D/src-v2/sha256")"
+
+_S292_H="$(_s292_home t1)"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1
+check "§292(pre) the helper and the user-setup.sh call were extracted and the first case ran to its end (rc $_S292_RC)" \
+    bash -c '[ -n "$1" ] && [ -n "$4" ] && [ "$2" = 0 ] && printf "%s" "$3" | grep -q "^DONE$" || { printf "%s\n" "$3"; exit 1; }' _ "$_S292_BLK" "$_S292_RC" "$_S292_OUT" "$_S292_CALL"
+check "§292(1) a fresh home, mode 1: SKILL.md equals the image's copy with mode 0644, the record holds its sha, rc 0, no output" \
+    bash -c 'cmp -s "$1/.claude/skills/decide-with-me/SKILL.md" "$2/SKILL.md" && [ "$(cat "$1/.claude/.sandy-decide-with-me")" = "$3" ] && [ -z "$4" ] && python3 -I -c "import os,sys,stat; sys.exit(0 if stat.S_IMODE(os.stat(sys.argv[1]).st_mode)==0o644 else 1)" "$1/.claude/skills/decide-with-me/SKILL.md"' _ "$_S292_H" "$_S292_D/src-v1" "$_S292_SHA1" "$(_s292_clean)"
+_S292_INO1="$(ls -i "$_S292_H/.claude/skills/decide-with-me/SKILL.md" | awk '{print $1}')"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1
+_S292_INO2="$(ls -i "$_S292_H/.claude/skills/decide-with-me/SKILL.md" | awk '{print $1}')"
+check "§292(2) run again: no output, and the file is not replaced (same inode and content)" \
+    bash -c '[ "$1" = 0 ] && [ -z "$2" ] && [ "$3" = "$4" ] && cmp -s "$5/.claude/skills/decide-with-me/SKILL.md" "$6/SKILL.md"' _ "$_S292_RC" "$(_s292_clean)" "$_S292_INO1" "$_S292_INO2" "$_S292_H" "$_S292_D/src-v1"
+_s292_run "$_S292_H" "$_S292_D/src-v2" 1
+check "§292(3) the image's copy changed: sandy's copy is replaced and the record follows" \
+    bash -c 'cmp -s "$1/.claude/skills/decide-with-me/SKILL.md" "$2/SKILL.md" && [ "$(cat "$1/.claude/.sandy-decide-with-me")" = "$3" ] && [ -z "$4" ]' _ "$_S292_H" "$_S292_D/src-v2" "$_S292_SHA2" "$(_s292_clean)"
+
+_S292_H="$(_s292_home t4)"; mkdir -p "$_S292_H/.claude/skills/decide-with-me"
+printf 'my own skill\n' > "$_S292_H/.claude/skills/decide-with-me/SKILL.md"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1
+check "§292(4) a user's own copy with no record: byte-identical afterwards, the warning says so, no record written" \
+    bash -c '[ "$(cat "$1/.claude/skills/decide-with-me/SKILL.md")" = "my own skill" ] && printf "%s" "$2" | grep -q "WARN: ~/.claude/skills/decide-with-me was not installed by sandy, or was changed since; left as it is" && [ ! -e "$1/.claude/.sandy-decide-with-me" ] && [ "$3" = 0 ]' _ "$_S292_H" "$_S292_OUT" "$_S292_RC"
+_S292_H="$(_s292_home t5)"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1
+printf 'edited by the user\n' >> "$_S292_H/.claude/skills/decide-with-me/SKILL.md"
+cp "$_S292_H/.claude/skills/decide-with-me/SKILL.md" "$_S292_D/edited"
+_s292_run "$_S292_H" "$_S292_D/src-v2" 1
+check "§292(5) sandy's copy edited by the user: left alone with the warning, even though the image has a newer one" \
+    bash -c 'cmp -s "$1/.claude/skills/decide-with-me/SKILL.md" "$2" && printf "%s" "$3" | grep -q "left as it is"' _ "$_S292_H" "$_S292_D/edited" "$_S292_OUT"
+
+_S292_H="$(_s292_home t6)"; mkdir -p "$_S292_D/t6-target"; ln -s "$_S292_D/t6-target" "$_S292_H/.claude/skills"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1
+check "§292(6) ~/.claude/skills a link: the directory it points to stays empty, the link stays, W7-link, rc 0" \
+    bash -c '[ -L "$1/.claude/skills" ] && [ -z "$(ls -A "$2")" ] && [ ! -e "$1/.claude/.sandy-decide-with-me" ] && printf "%s" "$3" | grep -q "skills is a link; the decide-with-me skill is not installed through it" && [ "$4" = 0 ]' _ "$_S292_H" "$_S292_D/t6-target" "$_S292_OUT" "$_S292_RC"
+_S292_H="$(_s292_home t7)"; mkdir -p "$_S292_H/.claude/skills" "$_S292_D/t7-target"; echo keep > "$_S292_D/t7-target/SKILL.md"
+ln -s "$_S292_D/t7-target" "$_S292_H/.claude/skills/decide-with-me"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1
+check "§292(7) the skill directory a link: its target is unchanged and the link stays" \
+    bash -c '[ -L "$1/.claude/skills/decide-with-me" ] && [ "$(cat "$2/SKILL.md")" = keep ] && [ "$(ls -A "$2" | wc -l | tr -d " ")" = 1 ] && printf "%s" "$3" | grep -q "is a link"' _ "$_S292_H" "$_S292_D/t7-target" "$_S292_OUT"
+_S292_H="$(_s292_home t8)"; mkdir -p "$_S292_H/.claude/skills/decide-with-me"; echo keep > "$_S292_D/t8-file"
+ln -s "$_S292_D/t8-file" "$_S292_H/.claude/skills/decide-with-me/SKILL.md"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1
+check "§292(8) SKILL.md a link: the file it points to is unchanged and the link stays" \
+    bash -c '[ -L "$1/.claude/skills/decide-with-me/SKILL.md" ] && [ "$(cat "$2")" = keep ] && printf "%s" "$3" | grep -q "is a link"' _ "$_S292_H" "$_S292_D/t8-file" "$_S292_OUT"
+_S292_H="$(_s292_home t9)"; echo keep > "$_S292_D/t9-file"; ln -s "$_S292_D/t9-file" "$_S292_H/.claude/.sandy-decide-with-me"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1
+check "§292(9) the record a link: its target is unchanged, nothing is installed" \
+    bash -c '[ -L "$1/.claude/.sandy-decide-with-me" ] && [ "$(cat "$2")" = keep ] && [ ! -e "$1/.claude/skills/decide-with-me" ] && printf "%s" "$3" | grep -q "is a link"' _ "$_S292_H" "$_S292_D/t9-file" "$_S292_OUT"
+_S292_H="$(_s292_home t10)"; mkdir -p "$_S292_H/.claude/skills"; echo keep > "$_S292_H/.claude/skills/decide-with-me"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1
+check "§292(10) the skill directory a regular file: unchanged, W7-notdir" \
+    bash -c '[ -f "$1/.claude/skills/decide-with-me" ] && [ "$(cat "$1/.claude/skills/decide-with-me")" = keep ] && printf "%s" "$2" | grep -q "is not a directory; the decide-with-me skill is not installed" && [ "$3" = 0 ]' _ "$_S292_H" "$_S292_OUT" "$_S292_RC"
+_S292_H="$(_s292_home t11)"; mkdir -p "$_S292_D/src-none"
+_s292_run "$_S292_H" "$_S292_D/src-none" 1
+check "§292(11) an image without the skill: nothing created, no output, rc 0" \
+    bash -c '[ ! -e "$1/.claude/skills" ] && [ ! -e "$1/.claude/.sandy-decide-with-me" ] && [ -z "$2" ] && [ "$3" = 0 ]' _ "$_S292_H" "$(_s292_clean)" "$_S292_RC"
+_S292_H="$(_s292_home t12)"; mkdir -p "$_S292_D/src-bad"
+printf 'changed after the hash\n' > "$_S292_D/src-bad/SKILL.md"; cp "$_S292_D/src-v1/sha256" "$_S292_D/src-bad/sha256"
+_s292_run "$_S292_H" "$_S292_D/src-bad" 1
+check "§292(12) the image's SKILL.md does not match its sha256: W7-corrupt, nothing installed" \
+    bash -c '[ ! -e "$1/.claude/skills" ] && printf "%s" "$2" | grep -q "the image.s decide-with-me copy does not match its sha256; not installed" && [ "$3" = 0 ]' _ "$_S292_H" "$_S292_OUT" "$_S292_RC"
+_S292_H="$(_s292_home t13)"; mkdir -p "$_S292_H/.claude/skills/decide-with-me"; cp "$_S292_D/src-v1/SKILL.md" "$_S292_H/.claude/skills/decide-with-me/SKILL.md"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1
+check "§292(13) the content already equals the image's but the record is missing: the record is written, no warning" \
+    bash -c '[ "$(cat "$1/.claude/.sandy-decide-with-me")" = "$2" ] && [ -z "$3" ]' _ "$_S292_H" "$_S292_SHA1" "$(_s292_clean)"
+check "§292(14) every case above ended rc 0 with no ERROR line from the ERR trap (the last one shown; the others assert rc 0 themselves)" \
+    bash -c '[ "$1" = 0 ] && ! printf "%s" "$2" | grep -q "ERROR"' _ "$_S292_RC" "$_S292_OUT"
+check "§292(15) the helper makes no network call (no curl, wget or http)" \
+    bash -c '! printf "%s" "$1" | grep -Eq "curl|wget|http"' _ "$_S292_BLK"
+
+_S292_H="$(_s292_home t16)"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1
+_s292_run "$_S292_H" "$_S292_D/src-v1" 0
+check "§292(16) mode 0 removes sandy's copy: the skill directory and the record are gone" \
+    bash -c '[ ! -e "$1/.claude/skills/decide-with-me" ] && [ ! -e "$1/.claude/.sandy-decide-with-me" ] && [ -d "$1/.claude/skills" ] && [ "$2" = 0 ]' _ "$_S292_H" "$_S292_RC"
+_S292_H="$(_s292_home t17)"; mkdir -p "$_S292_H/.claude/skills/decide-with-me"; printf 'my own skill\n' > "$_S292_H/.claude/skills/decide-with-me/SKILL.md"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 0
+check "§292(17) mode 0 leaves a user's own copy byte-identical, with no warning" \
+    bash -c '[ "$(cat "$1/.claude/skills/decide-with-me/SKILL.md")" = "my own skill" ] && [ -z "$2" ]' _ "$_S292_H" "$(_s292_clean)"
+_S292_H="$(_s292_home t18a)"
+_s292_run "$_S292_H" "$_S292_D/src-v1" 1 codex
+_S292_H2="$(_s292_home t18b)"
+_s292_run "$_S292_H2" "$_S292_D/src-v1" 1 claude,codex
+check "§292(18) SANDY_AGENT=codex installs nothing, and claude,codex installs" \
+    bash -c '[ ! -e "$1/.claude/skills" ] && [ -f "$2/.claude/skills/decide-with-me/SKILL.md" ]' _ "$_S292_H" "$_S292_H2"
+_S292_H="$(_s292_home t19)"
+_s292_run "$_S292_H" "$_S292_D/src-v1" ""
+check "§292(19) the key unset or empty in the container (an older launcher): nothing is installed" \
+    bash -c '[ ! -e "$1/.claude/skills" ] && [ "$2" = 0 ]' _ "$_S292_H" "$_S292_RC"
+rm -rf "$_S292_D"
+unset _S292_D _S292_BLK _S292_CALL _S292_V1 _S292_V2 _S292_SHA1 _S292_SHA2 _S292_H _S292_H2 _S292_RC _S292_OUT _S292_INO1 _S292_INO2
+unset -f _s292_sha _s292_src _s292_run _s292_home _s292_clean
+echo ""
+
+section "§293: sandy fetches the latest rappdw/thinkkit decide-with-me skill on the host, validates it, bakes it into the Claude image, and rebuilds only when its content changes (#705)"
+# ============================================================
+# The REAL sandy runs --build-only against a stub curl that logs every URL and a
+# stub docker that logs its calls (the way §164 does). GitHub and thinkkit are
+# FAKED: the stub curl answers the releases/latest redirect with $S293_REDIRECT
+# and the raw file with the contents of $S293_BODY. Everything sandy does with
+# the answers (lookup, fetch, validation, cache, Dockerfile, build decision) is real.
+_S293_D="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$_S293_D/bin"
+cat > "$_S293_D/bin/curl" <<'EOF'
+#!/bin/bash
+out=""; prev=""; head=0
+for a in "$@"; do
+    case "$a" in http*) printf '%s\n' "$a" >> "$S293_CURL_LOG" ;; esac
+    [ "$prev" = -o ] && out="$a"
+    [ "$a" = -I ] && head=1
+    prev="$a"
+done
+case "$*" in
+    *github.com/rappdw/thinkkit/releases/latest*) printf '%s' "${S293_REDIRECT:-}"; exit 0 ;;
+    *raw.githubusercontent.com/*)
+        [ -z "${S293_RAW_RC:-}" ] || exit "$S293_RAW_RC"
+        [ -z "$out" ] || cp "$S293_BODY" "$out"
+        exit 0 ;;
+    *deb.debian.org*|*registry.npmjs.org*) [ "${S293_NET_DOWN:-0}" = 1 ] && exit 7; exit 0 ;;
+    *claude-code-releases/latest*) echo "1.0.0" ;;
+esac
+exit 0
+EOF
+cat > "$_S293_D/bin/docker" <<'EOF'
+#!/bin/bash
+printf 'docker %s\n' "$*" >> "$S293_DOCKER_LOG"
+case "$1" in
+    image) case "$*" in *'{{.Id}}'*) echo sha256:0000 ;; esac ;;
+    run) case "$*" in *.version*) echo "1.0.0" ;; esac ;;
+esac
+exit 0
+EOF
+chmod +x "$_S293_D/bin/curl" "$_S293_D/bin/docker"
+_S293_URL="https://github.com/rappdw/thinkkit/releases/tag"
+_s293_body() {   # <file> <label>: a valid skill whose content depends on the label
+    printf -- '---\nname: decide-with-me\ndescription: x\n---\nbody %s\n' "$2" > "$1"
+}
+_s293_sha() { python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+# _s293_env <name> -> a fresh sandy home + workspace; _S293_E is its directory
+_s293_env() {
+    _S293_E="$_S293_D/$1"
+    mkdir -p "$_S293_E/home/ws" "$_S293_E/sh"
+    : > "$_S293_E/curl.log"; : > "$_S293_E/docker.log"
+}
+# _s293_run <redirect> <body file> [VAR=value ...] [-- sandy args]: sets _S293_RC and _S293_OUT; logs reset per run
+_s293_run() {
+    local redirect="$1" body="$2"; shift 2
+    local envs=()
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
+    [ "${1:-}" = "--" ] && shift
+    : > "$_S293_E/curl.log"; : > "$_S293_E/docker.log"
+    _S293_RC=0
+    _S293_OUT="$(cd "$_S293_E/home/ws" && env -i PATH="$_S293_D/bin:$PATH" HOME="$_S293_E/home" SANDY_HOME="$_S293_E/sh" TMPDIR="${TMPDIR:-/tmp}" \
+        S293_CURL_LOG="$_S293_E/curl.log" S293_DOCKER_LOG="$_S293_E/docker.log" S293_REDIRECT="$redirect" S293_BODY="$body" \
+        ${envs[@]+"${envs[@]}"} bash "$SANDY_SCRIPT" --build-only "$@" </dev/null 2>&1)" || _S293_RC=$?
+}
+_s293_builds() { grep -c '^docker build.* -t sandy-claude-code ' "$_S293_E/docker.log" || true; }
+_s293_hits() { grep -c "$1" "$_S293_E/curl.log" || true; }
+_s293_blk() { grep -c 'decide-with-me' "$1" || true; }
+_S293_B1="$_S293_D/body1"; _s293_body "$_S293_B1" one
+_S293_SHA1="$(_s293_sha "$_S293_B1")"
+
+# --- C1: the first build ---
+_s293_env m
+_s293_run "$_S293_URL/v1" "$_S293_B1"
+check "§293(pre) the priming run completed (rc $_S293_RC) and asked github.com for the release" \
+    bash -c '[ "$1" = 0 ] && [ "$2" -ge 1 ]' _ "$_S293_RC" "$(_s293_hits 'github.com/rappdw/thinkkit/releases/latest')"
+check "§293(1) the first copy: I1 is printed, the cache holds the body and current says <sha> v1, and the Claude image was built" \
+    bash -c 'printf "%s" "$1" | grep -q "decide-with-me skill: fetched from rappdw/thinkkit v1\." && cmp -s "$2/sh/decide-with-me/$3.md" "$4" && [ "$(cat "$2/sh/decide-with-me/current")" = "$3 v1" ] && [ "$(cat "$2/sh/decide-with-me/checked")" = v1 ] && [ "$5" -ge 1 ]' _ "$_S293_OUT" "$_S293_E" "$_S293_SHA1" "$_S293_B1" "$(_s293_builds)"
+check "§293(1b) Dockerfile: the block comes after COPY user-setup.sh and the chmod RUN, carries the sha and the tag, and WORKDIR /workspace follows the LABEL" \
+    python3 -I -c '
+import sys
+t = open(sys.argv[1]).read().split("\n"); sha = sys.argv[2]
+def at(p): return next(i for i, l in enumerate(t) if l.startswith(p))
+cu, ch, cp, ru, lb, wd = at("COPY user-setup.sh"), at("RUN chmod 0755 /usr/local/bin/entrypoint.sh"), at("COPY decide-with-me/"), at("RUN printf"), at("LABEL sandy.decide_skill="), at("WORKDIR /workspace")
+assert cu < ch < cp < ru < lb < wd, (cu, ch, cp, ru, lb, wd)
+assert t[cp] == "COPY decide-with-me/%s.md /usr/local/share/sandy/decide-with-me/SKILL.md" % sha, t[cp]
+assert t[lb] == "LABEL sandy.decide_skill=" + sha and "\x27v1\x27 > /usr/local/share/sandy/decide-with-me/release" in t[ru] and sha in t[ru + 1]
+assert all(l.startswith("#") for l in t[ch + 1:cp]) and t[ch + 1] != "" and wd == lb + 1
+' "$_S293_E/sh/Dockerfile" "$_S293_SHA1"
+cp "$_S293_E/sh/Dockerfile" "$_S293_E/Dockerfile.v1"
+
+# --- C4: the update check ---
+_s293_run "$_S293_URL/v1" "$_S293_B1"
+check "§293(2) the same tag again: the release is looked up, the file is not requested, nothing is rebuilt" \
+    bash -c '[ "$1" = 0 ] && [ "$2" -ge 1 ] && [ "$3" = 0 ] && [ "$4" = 0 ]' _ "$_S293_RC" "$(_s293_hits 'github.com/rappdw/thinkkit/releases/latest')" "$(_s293_hits raw.githubusercontent.com)" "$(_s293_builds)"
+_s293_run "$_S293_URL/v2" "$_S293_B1"
+check "§293(3) a new tag with the SAME content: one request for the file (v2), no rebuild, current keeps v1, checked says v2, the Dockerfile is byte-identical" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 1 ] && grep -q "thinkkit/v2/skills/decide-with-me/SKILL.md" "$3/curl.log" && [ "$4" = 0 ] && [ "$(cat "$3/sh/decide-with-me/current")" = "$5 v1" ] && [ "$(cat "$3/sh/decide-with-me/checked")" = v2 ] && cmp -s "$3/sh/Dockerfile" "$3/Dockerfile.v1"' _ "$_S293_RC" "$(_s293_hits raw.githubusercontent.com)" "$_S293_E" "$(_s293_builds)" "$_S293_SHA1"
+_S293_B3="$_S293_D/body3"; _s293_body "$_S293_B3" three; _S293_SHA3="$(_s293_sha "$_S293_B3")"
+_s293_run "$_S293_URL/v3" "$_S293_B3"
+check "§293(4) a new tag with CHANGED content: the Claude image is rebuilt, the Dockerfile has the new sha and v3, current says <sha3> v3, I1b is printed, the previous copy is kept" \
+    bash -c '[ "$1" = 0 ] && [ "$2" -ge 1 ] && grep -q "LABEL sandy.decide_skill=$3\$" "$4/sh/Dockerfile" && grep -q "^RUN printf .%s.n. .v3. > " "$4/sh/Dockerfile" && [ "$(cat "$4/sh/decide-with-me/current")" = "$3 v3" ] && printf "%s" "$5" | grep -q "decide-with-me skill: rappdw/thinkkit v1 .* v3; the Claude image rebuilds with it\." && [ -f "$4/sh/decide-with-me/$6.md" ]' _ "$_S293_RC" "$(_s293_builds)" "$_S293_SHA3" "$_S293_E" "$_S293_OUT" "$_S293_SHA1"
+_S293_B5="$_S293_D/body5"; _s293_body "$_S293_B5" five; _S293_SHA5="$(_s293_sha "$_S293_B5")"
+_s293_run "$_S293_URL/v5" "$_S293_B5"
+check "§293(4b) a third content: only the new copy and the one before it remain in the cache" \
+    bash -c '[ "$(ls "$1/sh/decide-with-me" | grep -c "\.md\$")" = 2 ] && [ -f "$1/sh/decide-with-me/$2.md" ] && [ -f "$1/sh/decide-with-me/$3.md" ] && [ ! -f "$1/sh/decide-with-me/$4.md" ]' _ "$_S293_E" "$_S293_SHA5" "$_S293_SHA3" "$_S293_SHA1"
+
+# --- C3: failures name their cause and never fail the build ---
+_s293_env e5
+_s293_run "$_S293_URL/v1" "$_S293_B1"; cp "$_S293_E/sh/Dockerfile" "$_S293_E/Dockerfile.v1"
+_s293_run "$_S293_URL/v4" "$_S293_B1" S293_RAW_RC=22
+check "§293(5) the file cannot be fetched (curl exit 22): rc 0, W3 names the cause and the kept copy, the Dockerfile is unchanged, no rebuild, checked is still v1" \
+    bash -c '[ "$1" = 0 ] && printf "%s" "$2" | grep -q "decide-with-me: could not fetch skills/decide-with-me/SKILL.md from rappdw/thinkkit v4 (curl exit 22); keeping the copy from v1\." && cmp -s "$3/sh/Dockerfile" "$3/Dockerfile.v1" && [ "$4" = 0 ] && [ "$(cat "$3/sh/decide-with-me/checked")" = v1 ]' _ "$_S293_RC" "$_S293_OUT" "$_S293_E" "$(_s293_builds)"
+printf 'no frontmatter\n' > "$_S293_D/badbody"
+_s293_run "$_S293_URL/v4" "$_S293_D/badbody"
+check "§293(5b) the file fails validation: rc 0, W4 with the reason and the kept copy, checked is still v1" \
+    bash -c '[ "$1" = 0 ] && printf "%s" "$2" | grep -q "decide-with-me: refused skills/decide-with-me/SKILL.md from rappdw/thinkkit v4: its frontmatter does not say name: decide-with-me; keeping the copy from v1\." && [ "$(cat "$3/sh/decide-with-me/checked")" = v1 ]' _ "$_S293_RC" "$_S293_OUT" "$_S293_E"
+_s293_run "https://github.com/rappdw/thinkkit/releases" "$_S293_B1"
+check "§293(7) the redirect names no release tag: W1 'named no release', no request for the file" \
+    bash -c '[ "$1" = 0 ] && printf "%s" "$2" | grep -q "github.com named no release" && [ "$3" = 0 ]' _ "$_S293_RC" "$_S293_OUT" "$(_s293_hits raw.githubusercontent.com)"
+_s293_run "" "$_S293_B1"
+check "§293(7b) no redirect at all: W1 'no reply', no request for the file" \
+    bash -c '[ "$1" = 0 ] && printf "%s" "$2" | grep -q "no reply from github.com within 5 s" && [ "$3" = 0 ]' _ "$_S293_RC" "$_S293_OUT" "$(_s293_hits raw.githubusercontent.com)"
+_S293_LONG="v$(printf 'a%.0s' $(seq 1 64))"
+for _S293_T in 'v1;rm' '../x' '-v1' "$_S293_LONG"; do
+    _s293_run "$_S293_URL/$_S293_T" "$_S293_B1"
+    check "§293(8) the tag '${_S293_T:0:12}' is refused: W2 and no request for the file" \
+        bash -c '[ "$1" = 0 ] && printf "%s" "$2" | grep -q "release tag is not one sandy accepts" && [ "$3" = 0 ]' _ "$_S293_RC" "$_S293_OUT" "$(_s293_hits raw.githubusercontent.com)"
+done
+
+# --- C2: validation, each in a fresh home with no earlier copy ---
+_S293_N=0
+_s293_bad() {   # <label> <why> <body file>
+    _S293_N=$((_S293_N + 1))
+    _s293_env "v$_S293_N"
+    _s293_run "$_S293_URL/t$_S293_N" "$3"
+    check "§293($1) refused ($2): rc 0, W4 with the reason, no cached copy, no current, no decide-with-me in the Dockerfile, and the build still ran" \
+        bash -c '[ "$1" = 0 ] && printf "%s" "$2" | grep -q "decide-with-me: refused skills/decide-with-me/SKILL.md from rappdw/thinkkit t[0-9]*: $3; the Claude image is built without the skill\." && [ -z "$(ls "$4/sh/decide-with-me" | grep "\.md\$")" ] && [ ! -e "$4/sh/decide-with-me/current" ] && [ "$(grep -c decide-with-me "$4/sh/Dockerfile")" = 0 ] && [ "$5" -ge 1 ]' _ "$_S293_RC" "$_S293_OUT" "$2" "$_S293_E" "$(_s293_builds)"
+}
+python3 -I -c 'import sys; open(sys.argv[1],"wb").write(b"---\nname: decide-with-me\n---\n" + b"x" * (65537 - 29))' "$_S293_D/big"
+_s293_bad 6a "it is larger than 65536 bytes" "$_S293_D/big"
+printf -- '---\nname: other\n---\nx\n' > "$_S293_D/other"; _s293_bad 6b "its frontmatter does not say name: decide-with-me" "$_S293_D/other"
+printf 'just text\nname: decide-with-me\n' > "$_S293_D/nofm"; _s293_bad 6c "its frontmatter does not say name: decide-with-me" "$_S293_D/nofm"
+printf -- '---\ndescription: x\n---\nname: decide-with-me\n' > "$_S293_D/outside"; _s293_bad 6d "its frontmatter does not say name: decide-with-me" "$_S293_D/outside"
+: > "$_S293_D/empty"; _s293_bad 6e "it is empty" "$_S293_D/empty"
+python3 -I -c 'import sys; open(sys.argv[1],"wb").write(b"---\nname: decide-with-me\n---\n" + b"x" * (65536 - 29))' "$_S293_D/exact"
+_s293_env v6f
+_s293_run "$_S293_URL/t6f" "$_S293_D/exact"
+check "§293(6f) CONTROL: a valid file of exactly 65536 bytes is accepted" \
+    bash -c '[ "$1" = 0 ] && [ -f "$2/sh/decide-with-me/$3.md" ] && [ "$(grep -c "^LABEL sandy.decide_skill=" "$2/sh/Dockerfile")" = 1 ]' _ "$_S293_RC" "$_S293_E" "$(_s293_sha "$_S293_D/exact")"
+
+# --- C2 (12): a damaged cache is refused, never used ---
+_s293_cache_case() {   # <label> <what> <tamper command taking the sha>
+    _s293_env "c$1"
+    _s293_run "$_S293_URL/v1" "$_S293_B1"
+    ( cd "$_S293_E/sh/decide-with-me" && eval "$3" )
+    _s293_run "$_S293_URL/v1" "$_S293_B1" -- --no-update-check
+    check "§293(12$1) $2: W5 names the cached copy, the Dockerfile has no decide-with-me block, rc 0" \
+        bash -c '[ "$1" = 0 ] && printf "%s" "$2" | grep -q "decide-with-me: refused the cached copy .*; the Claude image is built without the skill\." && [ "$(grep -c decide-with-me "$3/sh/Dockerfile")" = 0 ]' _ "$_S293_RC" "$_S293_OUT" "$_S293_E"
+}
+_s293_cache_case a "the copy is a link to a valid file" "cp $_S293_SHA1.md ../real.md && rm $_S293_SHA1.md && ln -s ../real.md $_S293_SHA1.md"
+_s293_cache_case b "one byte of the copy changed (its hash is no longer its name)" "printf 'x' >> $_S293_SHA1.md"
+_s293_cache_case c "current is a link" "mv current ../cur && ln -s ../cur current"
+
+# --- C5, C11, C12: no lookup ---
+_s293_env o
+_s293_run "$_S293_URL/v1" "$_S293_B1"; cp "$_S293_E/sh/Dockerfile" "$_S293_E/Dockerfile.v1"
+_s293_run "$_S293_URL/v9" "$_S293_B3" SANDY_OFFLINE=1
+check "§293(9) SANDY_OFFLINE=1: no request to github.com/rappdw/thinkkit or raw.githubusercontent.com, and the cached copy still selects" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ "$3" = 0 ] && cmp -s "$4/sh/Dockerfile" "$4/Dockerfile.v1"' _ "$_S293_RC" "$(_s293_hits rappdw/thinkkit)" "$(_s293_hits raw.githubusercontent.com)" "$_S293_E"
+_s293_run "$_S293_URL/v9" "$_S293_B3" -- --no-update-check
+check "§293(9b) --no-update-check: the same" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ "$3" = 0 ] && cmp -s "$4/sh/Dockerfile" "$4/Dockerfile.v1"' _ "$_S293_RC" "$(_s293_hits rappdw/thinkkit)" "$(_s293_hits raw.githubusercontent.com)" "$_S293_E"
+_s293_env k0
+_s293_run "$_S293_URL/v1" "$_S293_B1" SANDY_CLAUDE_DECIDE=0
+check "§293(10) SANDY_CLAUDE_DECIDE=0 in the environment: no lookup, no cache directory" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ "$3" = 0 ] && [ ! -e "$4/sh/decide-with-me" ]' _ "$_S293_RC" "$(_s293_hits rappdw/thinkkit)" "$(_s293_hits raw.githubusercontent.com)" "$_S293_E"
+_s293_env k1
+printf 'SANDY_CLAUDE_DECIDE=0\n' > "$_S293_E/home/ws/.sandy-config.tmp"; mkdir -p "$_S293_E/home/ws/.sandy"; mv "$_S293_E/home/ws/.sandy-config.tmp" "$_S293_E/home/ws/.sandy/config"
+_s293_run "$_S293_URL/v1" "$_S293_B1"
+check "§293(10b) SANDY_CLAUDE_DECIDE=0 in a WORKSPACE .sandy/config, with no approval variable set: honoured (passive-safe), no lookup" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ "$3" = 0 ] && [ ! -e "$4/sh/decide-with-me" ]' _ "$_S293_RC" "$(_s293_hits rappdw/thinkkit)" "$(_s293_hits raw.githubusercontent.com)" "$_S293_E"
+_s293_env k2
+_s293_run "$_S293_URL/v1" "$_S293_B1" SANDY_AGENT=codex
+check "§293(11) SANDY_AGENT=codex: no lookup, and Dockerfile.codex has no decide-with-me" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ "$3" = 0 ] && [ -f "$4/sh/Dockerfile.codex" ] && [ "$(grep -c decide-with-me "$4/sh/Dockerfile.codex")" = 0 ]' _ "$_S293_RC" "$(_s293_hits rappdw/thinkkit)" "$(_s293_hits raw.githubusercontent.com)" "$_S293_E"
+_s293_env k3
+_s293_run "$_S293_URL/v1" "$_S293_B1" SANDY_AGENT=claude,codex
+check "§293(13) SANDY_AGENT=claude,codex: Dockerfile.full carries the identical block" \
+    bash -c '[ "$1" = 0 ] && [ -f "$2/sh/Dockerfile.full" ] && grep -q "^LABEL sandy.decide_skill=$3\$" "$2/sh/Dockerfile.full" && grep -q "^COPY decide-with-me/$3.md /usr/local/share/sandy/decide-with-me/SKILL.md\$" "$2/sh/Dockerfile.full" && [ "$(grep -n "^WORKDIR /workspace" "$2/sh/Dockerfile.full" | cut -d: -f1)" = "$(( $(grep -n "^LABEL sandy.decide_skill=" "$2/sh/Dockerfile.full" | cut -d: -f1) + 1 ))" ]' _ "$_S293_RC" "$_S293_E" "$_S293_SHA1"
+
+# --- C6: the rebuild goes through the build gate ---
+_s293_env nd
+_s293_run "$_S293_URL/v1" "$_S293_B1"
+_s293_run "$_S293_URL/v3" "$_S293_B3" S293_NET_DOWN=1
+check "§293(14) build resources unreachable and a new skill: the rebuild is skipped by the gate (rc 0), the new copy is kept so the next healthy launch rebuilds" \
+    bash -c '[ "$1" = 0 ] && printf "%s" "$2" | grep -q "Build resources unreachable" && [ "$3" = 0 ] && [ "$(cat "$4/sh/decide-with-me/current")" = "$5 v3" ]' _ "$_S293_RC" "$_S293_OUT" "$(_s293_builds)" "$_S293_E" "$_S293_SHA3"
+
+# --- C14: no skill means no change ---
+_s293_env nc
+_s293_run "$_S293_URL/v1" "$_S293_B1" -- --no-update-check
+_S293_FROM="$(grep -m1 '^FROM ' "$_S293_E/sh/Dockerfile" | cut -d' ' -f2)"
+mkdir -p "$_S293_E/gen"
+SANDY_HOME="$_S293_E/gen" BASE_IMAGE_NAME="$_S293_FROM" bash -c 'eval "$(sed -n "/^generate_dockerfile() {/,/^}\$/p" "$1")"; generate_dockerfile' _ "$SANDY_SCRIPT" 2>/dev/null
+check "§293(15) no cached copy, offline: Dockerfile is exactly what generate_dockerfile writes with no block, and has no decide-with-me line" \
+    bash -c '[ "$1" = 0 ] && [ -s "$2/gen/Dockerfile.new" ] && cmp -s "$2/gen/Dockerfile.new" "$2/sh/Dockerfile" && [ "$(grep -c decide-with-me "$2/sh/Dockerfile")" = 0 ]' _ "$_S293_RC" "$_S293_E"
+check "§293(docs) the documents name the mechanism" \
+    bash -c 'r="$(dirname "$1")"; for p in sandy-ask-guard sandy.decide_skill /usr/local/share/sandy/decide-with-me continueOnBlock SANDY_CLAUDE_DECIDE; do grep -q -- "$p" "$r/SPECIFICATION.md" || { echo "SPECIFICATION.md lacks $p"; exit 1; }; done; grep -q "decide-with-me" "$r/docs/guide/agents.md" && grep -q SANDY_CLAUDE_DECIDE "$r/docs/guide/agents.md" && grep -q "decide-with-me" "$r/docs/guide/daemon.md" && grep -q SANDY_CLAUDE_DECIDE "$r/docs/guide/configuration.md"' _ "$SANDY_SCRIPT"
+rm -rf "$_S293_D"
+unset _S293_D _S293_URL _S293_B1 _S293_B3 _S293_B5 _S293_SHA1 _S293_SHA3 _S293_SHA5 _S293_E _S293_RC _S293_OUT _S293_N _S293_LONG _S293_T _S293_FROM
+unset -f _s293_body _s293_sha _s293_env _s293_run _s293_builds _s293_hits _s293_blk _s293_bad _s293_cache_case
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary

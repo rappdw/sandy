@@ -187,6 +187,13 @@ if [ -d /opt/skills/gstack/.browsers ]; then
     export PLAYWRIGHT_BROWSERS_PATH=/opt/skills/gstack/.browsers
 fi
 
+# BEGIN decide-with-me install
+# decide-with-me (#705): a helper in the base image installs the image's copy
+# (this script is close to the size one argument can carry).
+_SANDY_DECIDE_SRC=/usr/local/share/sandy/decide-with-me
+if _sandy_has_claude && [ -x /usr/local/bin/sandy-decide-install ]; then /usr/local/bin/sandy-decide-install "$_SANDY_DECIDE_SRC" "$HOME" "${SANDY_CLAUDE_DECIDE:-}" || true; fi
+# END decide-with-me install
+
 # Resilient file writer. Works around an intermittent Docker Desktop macOS
 # bug where `mkdir -p` returns 0 but a subsequent `cat > file` in the same
 # new directory fails with "No such file or directory" — the directory

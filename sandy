@@ -202,6 +202,7 @@ SANDY_PASSIVE_KEYS=(
     SANDY_TOOL_AUDIT
     SANDY_CLAUDE_USAGE
     SANDY_CLAUDE_ACTIVITY
+    SANDY_CLAUDE_DECIDE
     SANDY_CODEX_ACTIVITY
     SANDY_CLAUDE_CONNECTORS
     SANDY_SUSPICIOUS
@@ -507,6 +508,13 @@ SKILL_PACK_REPOS=("https://github.com/garrytan/gstack")
 SKILL_PACK_VERSIONS=("main")
 # Release tag prefix per pack (tags matching this prefix are checked for updates)
 SKILL_PACK_TAG_PREFIXES=("")
+
+# The decide-with-me skill (#705) is not a skill pack: sandy fetches this one
+# file from the latest release of the repository on the host, checks it, keeps
+# it under $SANDY_HOME/decide-with-me/ and bakes it into the Claude image.
+_SANDY_DECIDE_REPO=rappdw/thinkkit
+_SANDY_DECIDE_FILE=skills/decide-with-me/SKILL.md
+_SANDY_DECIDE_MAX=65536
 
 skill_pack_lookup() {
     local pack="$1" field="$2"
@@ -6290,6 +6298,7 @@ DISCORD_ALLOWED_SENDERS|string|||0.7.6|stable|Comma-separated Discord user IDs a
 SANDY_TOOL_AUDIT|bool|0||1.4.0|stable|Seed a Claude Code PreToolUse audit hook (HF-incident Issue 6) that appends {ts,tool,args} JSONL to ~/.claude/tool-audit.jsonl for per-session tool-use telemetry — instrumenting the agent harness itself, not just the box. Only-if-absent: a user's own PreToolUse hook is never clobbered. Passive-safe (only ADDS visibility). Claude-only (no equivalent seam for codex/gemini/opencode). Not tamper-proof against a determined agent (runs in-box) — telemetry for the primary wrong-but-not-evil adversary. Default 0 (off).
 SANDY_CLAUDE_USAGE|bool|1||2.9.0|stable|Claude Code status line shows which credential the session bills against (the operator's label from $SANDY_HOME/credential-labels, its fingerprint, or the account login's email), its plan usage (7-day and 5-hour windows) and the last reply's output rate, and records each usage change to ~/.claude/rate-limits/ in the sandbox. Makes sandy's statusLine a managed key; a statusLine command in the host settings.json keeps running, its output printed above sandy's line. 0 restores the earlier behaviour: sandy's model/effort/context line only when no statusLine is configured, and nothing recorded. Claude-only. Passive-safe in both directions (display and a sandbox-local record only). Default 1.
 SANDY_CLAUDE_ACTIVITY|bool|1||2.9.0|stable|Records each Claude Code session's turn state to ~/.claude/activity/ in the sandbox: activity-latest.json (one entry per session: working, waiting, idle or ended, the running subagent count, and the time of its last hook event) and one JSONL line per change in activity-YYYY-MM-DD.jsonl, kept 14 days. Hook commands in the policy settings, so they run beside the user's own hooks; zero tokens and no prompt change. waiting covers a permission prompt, an AskUserQuestion question, an ExitPlanMode plan approval and a declared wait (the agent ran sandy-await-input as the last action of its turn; the policy settings allow exactly that command, so it runs with no prompt). An interrupted turn fires no hook, so its state stays working or waiting until the next event. Claude-only. sandy --print-state publishes the entries of the container's own launch, re-validated, as running_containers[].activity (2.14.0). Passive-safe in both directions (turning it off only makes activity null). Default 1.
+SANDY_CLAUDE_DECIDE|bool|1||2.15.0|stable|Installs the decide-with-me skill into Claude Code and routes AskUserQuestion to it (#705). The skill comes from the latest release of rappdw/thinkkit: sandy looks the release up on the host at launch (github.com releases/latest, one bounded request, not the REST API), fetches skills/decide-with-me/SKILL.md only when the tag is new, checks it (a regular file of at most 65536 bytes whose frontmatter says name: decide-with-me) and bakes it into the Claude image, which rebuilds only when the file's content changes; nothing is fetched in the container. At launch user-setup.sh copies it to ~/.claude/skills/decide-with-me; a copy of your own there is left alone with a warning. Two PreToolUse hooks on AskUserQuestion are registered in the policy settings when the image carries the skill: a command hook blocks a call that batches two or more questions, and a small-model prompt hook blocks a single question that is a decision for the user (a trade-off, a hard-to-reverse choice, scope, security or compatibility policy) while letting plain clarifications through; either way Claude is told to run the skill and walk you through the decision one at a time. A model judges, so this is routing for convenience, never a boundary. 0 turns off the lookup, the install (sandy's own copy is removed) and the hooks. SANDY_OFFLINE=1 skips the lookup. Claude-only. Passive-safe. Default 1.
 SANDY_CODEX_ACTIVITY|bool|1||2.9.0|stable|Records Codex session activity to ~/.codex/activity/ with the same v1 record as Claude, agent codex and session_name null. Managed hooks in /etc/codex/requirements.toml; Interrupt records idle and PermissionRequest records waiting. sandy --print-state publishes this launch's entries, re-validated, as running_containers[].activity (2.14.0). Default 1; passive-safe in both directions. Respects disabled Codex hooks and warns; requires an image with the shared helper and Codex 0.164.0 or newer (validated floor).
 SANDY_CLAUDE_CONNECTORS|bool|0||1.9.0|stable|Expose the claude.ai ACCOUNT connectors (Gmail, Google Drive, ...) inside the sandbox (#129). Default 0 = SUPPRESSED. The OAuth token sandy mounts is account-scoped, so without this every connector the user ever enabled on claude.ai was reachable from EVERY sandbox -- including untrusted-repo sessions, with no extra prompt -- which is ambient authority crossing the per-project boundary sandy exists to draw. Implemented by seeding Claude Code's disableClaudeAiConnectors as a MANAGED settings.json key (always overwritten, both directions): Claude resolves it true-in-ANY-settings-scope-wins, so writing false is not enough to expose them -- an inherited true from the host settings.json would win. VALUE-AWARE TIER: 0 is passive-safe wherever it is set, but =1 WEAKENS the sandbox, so a workspace .sandy/config setting it triggers the per-workspace approval prompt like SANDY_EGRESS_NO_ISOLATION=1. Claude-only (the account-connector rider is a Claude Code phenomenon); gates AUTO-FETCHED connectors only -- a server passed explicitly via --mcp-config still follows the normal MCP trust flow.
 SANDY_SUSPICIOUS|bool|0||1.9.0|experimental|Hardened-credential posture for a workspace you actively distrust (#130) -- the pre-broker slice of #121. When 1: (a) the mounted Claude .credentials.json is REWRITTEN to drop claudeAiOauth.refreshToken, so an exfiltrated copy is worth only the remaining access-token lifetime (hours) instead of permanent renewable account access; the strip is verified after the rewrite and FAILS CLOSED -- if it cannot be performed or verified, no credentials file is mounted at all; (b) if ANTHROPIC_API_KEY is set and no long-lived CLAUDE_CODE_OAUTH_TOKEN is, the API key is used and OAuth credentials are not mounted (clean, instantly-revocable compartmentalization); (c) claude.ai account connectors are forced off, overriding an approved SANDY_CLAUDE_CONNECTORS=1; (d) egress DEFAULTS to strict -- an explicit egress setting still wins but is named loudly. Since 1.12.0 this also covers SANDY_CLAUDE_AUTH=profile (#252): the ephemeral copy of the Console profile has its refresh_token stripped (the host profile is never touched) and cred_mode becomes profile-access-only; a strip that cannot be performed or verified mounts NO profile at all. The resolved posture is recorded as cred_mode in /etc/sandy-session.json so a run protection level is provable after the fact. Passive-safe to turn ON from a committed .sandy/config (a repo may make itself tighter); =0 from a workspace is approval-gated (never looser). HONEST LIMITS: in-session token refresh stops working once the access token expires (rerun sandy or /login -- acceptable for a deliberately short suspicious session); a long-lived CLAUDE_CODE_OAUTH_TOKEN is NOT shrunk by this (recorded honestly as cred_mode oauth-token, with a warning); Claude-only for the credential specifics; real prevention (token never in-container) is #121.
@@ -6297,7 +6306,7 @@ SANDY_CROSS_SESSION_INBOUND|enum:accept,hold,refuse|||1.10.0|experimental|Claude
 ANTHROPIC_PROFILE|string||^[A-Za-z0-9._-]+$|1.11.0|experimental|Privileged. Name of the Anthropic Console profile to use when SANDY_CLAUDE_AUTH=profile (overrides the host active_config); forwarded into the container so Claude Code selects it explicitly (its /status shows the Profile row as profile-explicit). Privileged on purpose: it chooses WHICH profile's token enters the box, and a profile logged in with --scope org:admin carries organization-wide access, so a committed .sandy/config must not be able to select it. Ignored with a notice unless SANDY_CLAUDE_AUTH=profile.
 SANDY_HANDOFF_RELAY|path|||1.10.0|deprecated|REMOVED AS A CONFIGURATION KEY in 2.2.0 (#354) -- setting it from the environment or any config file is a HARD ERROR naming the replacement (declare the executable as an 'entry' in a feature manifest). The INTERNAL CHANNEL it later served -- carrying the relay-designated entry's path from host to container-side supervisor -- was itself removed in 2.6.0 (#382, decisions 4-5): the host now passes every adopted entry to the container only via SANDY_FEATURE_ENTRIES (internal, no metadata row; see 'feature_entries' below), and no entry is designated any more -- every entry is supervised and reported identically. What an entry gets: a container-level process (a sibling of the tmux server, not a pane, not a child of any agent session), started once per container by user-setup.sh before the tmux session exists (never in headless -p runs, never under --remote, never under --provision), held to one instance by flock, restarted on death with exponential backoff (1s doubling to 60s, reset after a 60s+ run), never given up on. Every entry's state (.state, supervisor.log) lives at its own $SANDBOX_DIR/feature-state/<feature>, mounted rw at /opt/sandy/feature-state/<feature> and exported to that entry's own process as SANDY_FEATURE_STATE -- an entry reads its own directory from that variable rather than constructing the path, uniform across every entry. Env contract: SANDY_FEATURE_STATE, SANDY_AGENT, SANDY_WORKSPACE. An entry that cannot start FAILS THE LAUNCH, never warn-and-proceed: missing or not executable, its state dir not mounted, or no flock (user-setup.sh exits 1, the container dies, --start reports crash-looping/exit 7) -- one shared 5s startup window covers every entry at once, and since 2.9.0 (B5) it runs alongside the agent, after the panes exist: an entry that starts and then exits non-zero inside it tears the session down (interactive: exit 1; --start: exit 6, was 7). DOCUMENTED EXCEPTION: a stale image predating per-feature entries (a deferred build per #218, or any other image built before the sandy.feature_entries=1 Dockerfile label existed) knows only the removed SANDY_HANDOFF_RELAY channel and so starts NONE of the entries -- sandy warns at launch, naming every one, and --print-state reports them all as state absent. There is no runtime toggle to stop them: SANDY_RELAY is a HARD ERROR as of 2.6.0 (see its own row below) with no per-feature replacement, so every adopted entry always runs. Reported in /etc/sandy-session.json as feature_entries.<feature>.{path} -- schema_version 4 (2.6.0, #382, decisions 1-2): relay{} itself, and its two companions relay_alias and disabled_by, are gone from both the marker and --print-state -- and live in --print-state as feature_entries.<feature>.state (every entry, identically). In daemon mode an entry (and anything else planted at the uid) outlives sessions until the container is recreated -- run sandy --update-sessions --yes on a 24h cron.
 SANDY_RELAY|bool|||1.11.0|deprecated|REMOVED in 2.6.0 (#382) after its 2.5.0 announcement: setting it from ANY source (environment, host config or a workspace .sandy/config), to any value, is a HARD ERROR naming the replacement -- add the sandbox to a feature manifest's "sandboxes": {"exclude": [...]}. There is deliberately no per-feature off switch and no replacement key. The key stays in the passive tier only so the loader recognizes it and fails rather than silently ignoring it as unknown.
-SANDY_OFFLINE|bool|0||2.4.0|stable|Offline mode (#219): skip the lookups a launch makes only to learn whether something NEWER exists -- the per-agent version checks (a hit forces a --no-cache agent rebuild), skill-pack version resolution from GitHub (falls back to the local cache, then the built-in pin), and sandy's own release nag. Builds that are REQUIRED still run: a missing image or a changed Dockerfile builds through the build-reachability gate and fails there as it always has. For a known-bad network (in-flight wifi, captive portal) or an air-gapped host, where the checks cost latency and a detected update would force a rebuild that cannot succeed. The one-shot CLI form is --no-update-check, which wins over this key. Passive-safe: it defers the auto-patch pickup the wrapped-agent CVE posture relies on, but only until the next launch without it -- equivalent to not relaunching -- and it is never silent: one line at launch, one at session end, and 'offline': true in /etc/sandy-session.json. Default 0.
+SANDY_OFFLINE|bool|0||2.4.0|stable|Offline mode (#219): skip the lookups a launch makes only to learn whether something NEWER exists -- the per-agent version checks (a hit forces a --no-cache agent rebuild), skill-pack version resolution from GitHub (falls back to the local cache, then the built-in pin), the decide-with-me skill release lookup (falls back to the copy sandy already holds), and sandy's own release nag. Builds that are REQUIRED still run: a missing image or a changed Dockerfile builds through the build-reachability gate and fails there as it always has. For a known-bad network (in-flight wifi, captive portal) or an air-gapped host, where the checks cost latency and a detected update would force a rebuild that cannot succeed. The one-shot CLI form is --no-update-check, which wins over this key. Passive-safe: it defers the auto-patch pickup the wrapped-agent CVE posture relies on, but only until the next launch without it -- equivalent to not relaunching -- and it is never silent: one line at launch, one at session end, and 'offline': true in /etc/sandy-session.json. Default 0.
 SANDY_GH_ACCOUNT|string||^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$|2.9.0|stable|Which forwarded gh account is active in the container. Sandy forwards every account the host's gh is logged in to; without this it picks: the only account; else the account named like origin's owner; else the first account GitHub says can push to origin (one API call per account at launch -- what an org-owned repo needs, since no account is named like the org); else the host's active gh account. Chosen on the host at launch, recorded in the session marker as github{account,reason}, and shown by sandy --accounts. The push check is skipped with SANDY_OFFLINE=1. Set it where more than one account can push and the choice is a preference, or host-wide so switching the host's active gh account does not change sandboxes. A name that is not one of the host's accounts warns and falls back to that automatic choice. Passive-safe: it only chooses among tokens already forwarded.
 SANDY_AUTO_APPROVE_PRIVILEGED|bool|||0.11.2|internal|Bypass TWO of the launch approval gates: the passive-privileged config-key prompt AND the per-project .sandy/Dockerfile build prompt (an unreviewed project image then builds, running its RUN commands on the host docker daemon with unfiltered network). It does NOT bypass the dangerous-symlink gate, deliberately: that gate is built so no approval of a new escaping symlink can happen without a deliberate human act (a new escape is a hard error, never a re-prompt), and a blanket bypass would silently mount every future escape read-write. Nor, for the same reason, does it answer the 2.12.0 approval of a git directory outside the workspace that a .git file names (#598). Env-only, so a committed config cannot set it. Intended for CI / test harnesses only.
 SANDY_DEBUG_CLEANUP|bool|||0.11.4|internal|Print session-stub cleanup diagnostics on exit.
@@ -7391,7 +7400,7 @@ _sandy_emit_schema() {
     printf ','
     printf '{'; _json_kv name '"--build-only"';   printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Build images and exit (for CI)."'; printf '}'
     printf ','
-    printf '{'; _json_kv name '"--no-update-check"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"One-shot SANDY_OFFLINE=1 (#219): skip the agent, skill-pack and sandy release lookups for this launch. Builds that are REQUIRED (missing image, changed inputs) still run. Honored by the bare launch path, -p, --build-only and --start; wins over SANDY_OFFLINE=0 in any config file."'; printf '}'
+    printf '{'; _json_kv name '"--no-update-check"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"One-shot SANDY_OFFLINE=1 (#219): skip the agent, skill-pack, decide-with-me skill and sandy release lookups for this launch. Builds that are REQUIRED (missing image, changed inputs) still run. Honored by the bare launch path, -p, --build-only and --start; wins over SANDY_OFFLINE=0 in any config file."'; printf '}'
     printf ','
     printf '{'; _json_kv name '"--new"';          printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Start a fresh session (default: resume last). Applies to claude, (#427) codex, which resumes with codex resume --last when this sandbox holds an interactive codex session for the workspace, and (#611) antigravity, which passes agy --continue only when this sandbox holds an agy conversation."'; printf '}'
     printf ','
@@ -14071,8 +14080,8 @@ Flags:
   --version          Show version
   --rebuild          Force rebuild of the sandbox Docker image
   --build-only       Build images and exit (for CI)
-  --no-update-check  Skip agent/skill-pack/sandy update checks for this
-                     launch (one-shot SANDY_OFFLINE=1). Required builds
+  --no-update-check  Skip agent/skill-pack/decide-with-me/sandy update checks
+                     for this launch (one-shot SANDY_OFFLINE=1). Required builds
                      (missing image, changed inputs) still run.
   --new              Start a fresh session (default: resume last; claude,
                      codex, mirror and antigravity)
@@ -15037,6 +15046,135 @@ RUN cat > /usr/local/bin/sandy-await-input <<'AWAIT_INPUT_HELPER' \
 exit 0
 AWAIT_INPUT_HELPER
 
+# Blocks an AskUserQuestion call that batches two or more questions (#705); the
+# policy settings register it as a PreToolUse command hook. Exit 2 tells the
+# agent to walk the user through them one at a time with the decide-with-me
+# skill. It never blocks on its own error.
+RUN cat > /usr/local/bin/sandy-ask-guard <<'ASK_GUARD_HELPER' \
+    && chmod 0755 /usr/local/bin/sandy-ask-guard
+#!/usr/bin/python3 -I
+# sandy-ask-guard: PreToolUse hook on AskUserQuestion (#705). Blocks a call that
+# asks two or more questions at once (exit 2, reason on stderr for Claude).
+# Never blocks on its own error, and never prints on stdout.
+import json
+import sys
+
+try:
+    data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    if isinstance(data, dict) and data.get("tool_name") == "AskUserQuestion":
+        ti = data.get("tool_input")
+        qs = ti.get("questions") if isinstance(ti, dict) else None
+        if isinstance(qs, list) and len(qs) >= 2:
+            sys.stderr.write(
+                "Blocked: this AskUserQuestion call carries %d questions. "
+                "Do not batch decisions. Run the decide-with-me skill (Skill tool, "
+                'skill "decide-with-me") and walk the user through them one at a time.'
+                % len(qs)
+            )
+            sys.stderr.flush()
+            code = 2
+        else:
+            code = 0
+    else:
+        code = 0
+except BaseException:
+    code = 0
+sys.exit(code)
+ASK_GUARD_HELPER
+
+# Copies the decide-with-me skill the image carries into the agent home at
+# launch (#705); user-setup.sh calls it. Replaces only a copy sandy installed,
+# never writes through a link, makes no network call, always exits 0.
+RUN cat > /usr/local/bin/sandy-decide-install <<'DECIDE_INSTALL_HELPER' \
+    && chmod 0755 /usr/local/bin/sandy-decide-install
+#!/bin/bash
+# sandy-decide-install SRC HOME MODE -> always exits 0; warnings on stderr.
+#   MODE 1: install or refresh sandy's copy; MODE 0: remove sandy's copy; else: nothing.
+_sandy_decide_install() {
+    local src="$1" home="$2" mode="$3"
+    local C="$home/.claude"
+    local S="$C/skills"
+    local D="$S/decide-with-me"
+    local M="$C/.sandy-decide-with-me"
+    local p rec="" have="" want="" got="" tmp=""
+    case "$mode" in 0|1) ;; *) return 0 ;; esac
+    for p in "$C" "$S" "$D" "$D/SKILL.md" "$M"; do
+        if [ -L "$p" ]; then
+            echo "[sandy] WARN: $p is a link; the decide-with-me skill is not installed through it." >&2
+            return 0
+        fi
+    done
+    if [ ! -d "$C" ]; then return 0; fi
+    if [ -f "$M" ]; then IFS= read -r rec < "$M" || true; fi
+    if ! [[ "$rec" =~ ^[0-9a-f]{64}$ ]]; then rec=""; fi
+    if [ -f "$D/SKILL.md" ]; then
+        have="$(sha256sum "$D/SKILL.md" | cut -d' ' -f1)" || have=""
+    fi
+    if [ "$mode" = 0 ]; then
+        if [ -n "$have" ] && [ "$have" = "$rec" ]; then
+            rm -f "$D/SKILL.md" "$M" || true
+            rmdir "$D" 2>/dev/null || true
+        fi
+        return 0
+    fi
+    if [ ! -f "$src/SKILL.md" ] || [ -L "$src/SKILL.md" ] || [ ! -f "$src/sha256" ]; then return 0; fi
+    IFS= read -r want < "$src/sha256" || true
+    if ! [[ "$want" =~ ^[0-9a-f]{64}$ ]]; then return 0; fi
+    got="$(sha256sum "$src/SKILL.md" | cut -d' ' -f1)" || got=""
+    if [ "$got" != "$want" ]; then
+        echo "[sandy] WARN: the image's decide-with-me copy does not match its sha256; not installed." >&2
+        return 0
+    fi
+    if [ -e "$D" ]; then
+        if [ ! -d "$D" ]; then
+            echo "[sandy] WARN: $D is not a directory; the decide-with-me skill is not installed." >&2
+            return 0
+        fi
+        if [ "$have" = "$want" ]; then
+            if [ "$rec" != "$want" ]; then
+                _sandy_decide_record "$C" "$M" "$want" || true
+            fi
+            return 0
+        fi
+        if [ -z "$have" ] || [ "$have" != "$rec" ]; then
+            echo "[sandy] WARN: ~/.claude/skills/decide-with-me was not installed by sandy, or was changed since; left as it is. Remove it to get sandy's copy." >&2
+            return 0
+        fi
+    else
+        if [ -e "$S" ] && [ ! -d "$S" ]; then
+            echo "[sandy] WARN: $S is not a directory; the decide-with-me skill is not installed." >&2
+            return 0
+        fi
+        if ! { mkdir -p "$S" && mkdir "$D"; } 2>/dev/null; then
+            echo "[sandy] WARN: could not install the decide-with-me skill into ~/.claude/skills." >&2
+            return 0
+        fi
+    fi
+    tmp="$(mktemp "$D/.SKILL.md.XXXXXX" 2>/dev/null)" || tmp=""
+    if [ -z "$tmp" ] || ! { cp "$src/SKILL.md" "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$D/SKILL.md"; } 2>/dev/null; then
+        [ -z "$tmp" ] || rm -f "$tmp"
+        echo "[sandy] WARN: could not install the decide-with-me skill into ~/.claude/skills." >&2
+        return 0
+    fi
+    if ! _sandy_decide_record "$C" "$M" "$want"; then
+        echo "[sandy] WARN: could not install the decide-with-me skill into ~/.claude/skills." >&2
+    fi
+    return 0
+ }
+# Write the sha sandy installed to the record file, through a temp file.
+_sandy_decide_record() {
+    local tmp
+    tmp="$(mktemp "$1/.sandy-decide-with-me.XXXXXX" 2>/dev/null)" || return 1
+    if printf '%s\n' "$3" > "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$2"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+ }
+_sandy_decide_install "$@" || true
+exit 0
+DECIDE_INSTALL_HELPER
+
 # User
 RUN useradd -m -s /bin/bash -u 1001 sandy
 
@@ -15080,7 +15218,7 @@ COPY tmux.conf /etc/tmux.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY user-setup.sh /usr/local/bin/user-setup.sh
 # #528: absolute modes, whatever umask the build context files were written under
-RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf${_SANDY_DECIDE_DF:-}
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 DOCKERFILE
@@ -15495,7 +15633,7 @@ COPY tmux.conf /etc/tmux.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY user-setup.sh /usr/local/bin/user-setup.sh
 # #528: absolute modes, whatever umask the build context files were written under
-RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/user-setup.sh && chmod 0644 /etc/tmux.conf${_SANDY_DECIDE_DF:-}
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 DOCKERFILE
@@ -16085,6 +16223,13 @@ fi
 if [ -d /opt/skills/gstack/.browsers ]; then
     export PLAYWRIGHT_BROWSERS_PATH=/opt/skills/gstack/.browsers
 fi
+
+# BEGIN decide-with-me install
+# decide-with-me (#705): a helper in the base image installs the image's copy
+# (this script is close to the size one argument can carry).
+_SANDY_DECIDE_SRC=/usr/local/share/sandy/decide-with-me
+if _sandy_has_claude && [ -x /usr/local/bin/sandy-decide-install ]; then /usr/local/bin/sandy-decide-install "$_SANDY_DECIDE_SRC" "$HOME" "${SANDY_CLAUDE_DECIDE:-}" || true; fi
+# END decide-with-me install
 
 # Resilient file writer. Works around an intermittent Docker Desktop macOS
 # bug where `mkdir -p` returns 0 but a subsequent `cat > file` in the same
@@ -18702,10 +18847,194 @@ ensure_build_files() {
     fi
 }
 
+# --- decide-with-me skill (#705) -----------------------------------------
+# Cache layout, private to sandy: $SANDY_HOME/decide-with-me/
+#   <sha256>.md  content-addressed copies (the one in use, and one previous)
+#   current      "<sha256> <tag>": the copy in use and the first release tag
+#                seen with that content
+#   checked      "<tag>": the last release tag looked up and fetched
+# Every write is mktemp in that directory, then mv -f.
+
+# Release tags that are safe in a URL path, a single-quoted printf in the
+# Dockerfile and a label.
+_sandy_decide_tag_ok() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; }
+
+# _sandy_decide_valid FILE -> 0 accepted | 1 refused; sets _SANDY_DECIDE_WHY.
+# Accepted: a regular file (not a link), 1 to _SANDY_DECIDE_MAX bytes, whose
+# line 1 is exactly "---", with a later line exactly "---" and, between them, a
+# line exactly "name: decide-with-me".
+_sandy_decide_valid() {
+    local f="$1" n
+    _SANDY_DECIDE_WHY=""
+    if [ -L "$f" ] || [ ! -f "$f" ]; then
+        _SANDY_DECIDE_WHY="it is not a regular file"; return 1
+    fi
+    n="$(wc -c < "$f" 2>/dev/null | tr -d ' ')" || n=""
+    [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    if [ "$n" -eq 0 ]; then
+        _SANDY_DECIDE_WHY="it is empty"; return 1
+    fi
+    if [ "$n" -gt "$_SANDY_DECIDE_MAX" ]; then
+        _SANDY_DECIDE_WHY="it is larger than $_SANDY_DECIDE_MAX bytes"; return 1
+    fi
+    if ! awk 'NR == 1 { if ($0 != "---") exit 1; inside = 1; next }
+              inside && $0 == "---" { closed = 1; exit }
+              inside && $0 == "name: decide-with-me" { found = 1 }
+              END { exit !(found && closed) }' "$f" 2>/dev/null; then
+        _SANDY_DECIDE_WHY="its frontmatter does not say name: decide-with-me"; return 1
+    fi
+    return 0
+}
+
+# _sandy_decide_select -> always 0, no network. Sets _SANDY_DECIDE_SHA,
+# _SANDY_DECIDE_TAG and _SANDY_DECIDE_DF (the Dockerfile block, which starts
+# with a newline and has none at its end, so that it is appended to the line
+# before WORKDIR; empty when no copy is accepted). A refused cache warns,
+# unless _SANDY_DECIDE_QUIET=1.
+_sandy_decide_select() {
+    _SANDY_DECIDE_SHA=""; _SANDY_DECIDE_TAG=""; _SANDY_DECIDE_DF=""
+    local d="$SANDY_HOME/decide-with-me" sha="" tag="" extra="" got="" t
+    if [ -L "$d" ]; then
+        _sandy_decide_refuse "$d" "it is a link"; return 0
+    fi
+    [ -e "$d" ] || return 0
+    if [ ! -d "$d" ]; then
+        _sandy_decide_refuse "$d" "it is not a directory"; return 0
+    fi
+    [ -e "$d/current" ] || [ -L "$d/current" ] || return 0
+    if [ -L "$d/current" ] || [ ! -f "$d/current" ]; then
+        _sandy_decide_refuse "$d/current" "it is not a regular file"; return 0
+    fi
+    IFS=' ' read -r sha tag extra < "$d/current" 2>/dev/null || true
+    if ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || ! _sandy_decide_tag_ok "$tag" || [ -n "$extra" ]; then
+        _sandy_decide_refuse "$d/current" "it does not say <sha256> <tag>"; return 0
+    fi
+    if ! _sandy_decide_valid "$d/$sha.md"; then
+        _sandy_decide_refuse "$d/$sha.md" "$_SANDY_DECIDE_WHY"; return 0
+    fi
+    got="$(_sandy_file_sha256 "$d/$sha.md")"
+    if [ "$got" != "$sha" ]; then
+        _sandy_decide_refuse "$d/$sha.md" "its content does not hash to its name"; return 0
+    fi
+    _SANDY_DECIDE_SHA="$sha"; _SANDY_DECIDE_TAG="$tag"
+    read -r -d '' t <<'DECIDE_DF' || true
+# decide-with-me skill (#705): rappdw/thinkkit <TAG>, checked and kept by sandy
+# on the host; installed into ~/.claude/skills at launch by user-setup.sh. Last
+# layer, so its content hash (also in the label) moves the build hash only when
+# the file changes.
+COPY decide-with-me/<SHA>.md /usr/local/share/sandy/decide-with-me/SKILL.md
+RUN printf '%s\n' '<TAG>' > /usr/local/share/sandy/decide-with-me/release \
+ && printf '%s\n' '<SHA>' > /usr/local/share/sandy/decide-with-me/sha256 \
+ && chmod 0755 /usr/local/share/sandy /usr/local/share/sandy/decide-with-me \
+ && chmod 0644 /usr/local/share/sandy/decide-with-me/SKILL.md /usr/local/share/sandy/decide-with-me/release /usr/local/share/sandy/decide-with-me/sha256
+LABEL sandy.decide_skill=<SHA>
+DECIDE_DF
+    t="${t//<TAG>/$tag}"
+    t="${t//<SHA>/$sha}"
+    _SANDY_DECIDE_DF=$'\n'"${t%$'\n'}"
+    return 0
+}
+_sandy_decide_refuse() {
+    [ "${_SANDY_DECIDE_QUIET:-0}" = 1 ] && return 0
+    warn "decide-with-me: refused the cached copy $1: $2; the Claude image is built without the skill."
+}
+
+# _sandy_decide_put FILE CONTENT: write CONTENT and a newline to FILE through a
+# temp file in the same directory. Returns 1 on any failure.
+_sandy_decide_put() {
+    local f="$1" tmp
+    tmp="$(mktemp "${f%/*}/.put.XXXXXX" 2>/dev/null)" || return 1
+    if printf '%s\n' "$2" > "$tmp" 2>/dev/null && chmod 0644 "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# _sandy_decide_refresh -> always 0, never fails the launch. At most two curl
+# calls, 5 s each: the releases/latest redirect (the website, not the REST API,
+# so it spends no API rate limit), then the one file when the tag is new. The
+# caller gates it on Claude, SANDY_CLAUDE_DECIDE and SANDY_OFFLINE.
+_sandy_decide_refresh() {
+    local d="$SANDY_HOME/decide-with-me" keep prev_sha prev_tag url tag cause rc tmp sha checked="" f base
+    _SANDY_DECIDE_QUIET=1; _sandy_decide_select; _SANDY_DECIDE_QUIET=0
+    prev_sha="$_SANDY_DECIDE_SHA"; prev_tag="$_SANDY_DECIDE_TAG"
+    if [ -n "$prev_sha" ]; then keep="keeping the copy from $prev_tag"; else keep="the Claude image is built without the skill"; fi
+    if [ -L "$d" ]; then
+        warn "decide-with-me: could not learn the latest $_SANDY_DECIDE_REPO release ($d is a link); $keep."; return 0
+    fi
+    if ! { mkdir -p "$d" && chmod 0755 "$d"; } 2>/dev/null; then
+        warn "decide-with-me: could not create $d; $keep."; return 0
+    fi
+    if ! url="$(curl -fsS -o /dev/null --max-time 5 -w '%{redirect_url}' "https://github.com/$_SANDY_DECIDE_REPO/releases/latest" 2>/dev/null)" || [ -z "$url" ]; then
+        warn "decide-with-me: could not learn the latest $_SANDY_DECIDE_REPO release (no reply from github.com within 5 s); $keep."; return 0
+    fi
+    case "$url" in
+        "https://github.com/$_SANDY_DECIDE_REPO/releases/tag/"*) tag="${url#"https://github.com/$_SANDY_DECIDE_REPO/releases/tag/"}" ;;
+        *) warn "decide-with-me: could not learn the latest $_SANDY_DECIDE_REPO release (github.com named no release); $keep."; return 0 ;;
+    esac
+    if ! _sandy_decide_tag_ok "$tag"; then
+        warn "decide-with-me: the latest $_SANDY_DECIDE_REPO release tag is not one sandy accepts ($(_sandy_term_text "${tag:0:64}")); $keep."; return 0
+    fi
+    if [ -f "$d/checked" ] && [ ! -L "$d/checked" ]; then
+        IFS= read -r checked < "$d/checked" 2>/dev/null || true
+    fi
+    if [ "$checked" = "$tag" ] && [ -n "$prev_sha" ]; then return 0; fi
+    if ! tmp="$(mktemp "$d/.fetch.XXXXXX" 2>/dev/null)"; then
+        warn "decide-with-me: could not write under $d; $keep."; return 0
+    fi
+    rc=0
+    curl -fsSL --max-time 5 --max-filesize "$_SANDY_DECIDE_MAX" -o "$tmp" "https://raw.githubusercontent.com/$_SANDY_DECIDE_REPO/$tag/$_SANDY_DECIDE_FILE" 2>/dev/null || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        rm -f "$tmp"
+        warn "decide-with-me: could not fetch $_SANDY_DECIDE_FILE from $_SANDY_DECIDE_REPO $tag (curl exit $rc); $keep."; return 0
+    fi
+    if ! _sandy_decide_valid "$tmp"; then
+        rm -f "$tmp"
+        warn "decide-with-me: refused $_SANDY_DECIDE_FILE from $_SANDY_DECIDE_REPO $tag: $_SANDY_DECIDE_WHY; $keep."; return 0
+    fi
+    sha="$(_sandy_file_sha256 "$tmp")"
+    if ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+        rm -f "$tmp"
+        warn "decide-with-me: refused $_SANDY_DECIDE_FILE from $_SANDY_DECIDE_REPO $tag: it could not be hashed; $keep."; return 0
+    fi
+    if [ "$sha" = "$prev_sha" ]; then
+        rm -f "$tmp"
+        _sandy_decide_put "$d/checked" "$tag" || true
+        return 0
+    fi
+    if ! { chmod 0644 "$tmp" && mv -f "$tmp" "$d/$sha.md"; } 2>/dev/null; then
+        rm -f "$tmp"
+        warn "decide-with-me: could not write under $d; $keep."; return 0
+    fi
+    if ! _sandy_decide_put "$d/current" "$sha $tag"; then
+        warn "decide-with-me: could not write under $d; $keep."; return 0
+    fi
+    _sandy_decide_put "$d/checked" "$tag" || true
+    # Keep this copy and the one before it: a launch that already generated its
+    # Dockerfile may still COPY the previous one.
+    for f in "$d"/*.md; do
+        [ -e "$f" ] || continue
+        base="${f##*/}"
+        [ "$base" = "$sha.md" ] && continue
+        [ -n "$prev_sha" ] && [ "$base" = "$prev_sha.md" ] && continue
+        rm -f "$f"
+    done
+    if [ -n "$prev_sha" ]; then
+        info "decide-with-me skill: $_SANDY_DECIDE_REPO $prev_tag → $tag; the Claude image rebuilds with it."
+    else
+        info "decide-with-me skill: fetched from $_SANDY_DECIDE_REPO $tag."
+    fi
+    return 0
+}
+# --- end decide-with-me skill -----------------------------------------------
+
 # Generate the agent-specific Dockerfile after SANDY_AGENT is known.
 ensure_agent_dockerfile() {
     local f
+    _SANDY_DECIDE_DF=""
     if [ "$_SANDY_IS_MULTI" = true ]; then
+        _sandy_decide_select
         generate_dockerfile_full; f="Dockerfile.full"
     else
         case "$SANDY_AGENT" in
@@ -18715,7 +19044,7 @@ ensure_agent_dockerfile() {
             grok)     generate_dockerfile_grok;     f="Dockerfile.grok"     ;;
             mirror)   generate_dockerfile_mirror;   f="Dockerfile.mirror"   ;;
             antigravity) generate_dockerfile_antigravity; f="Dockerfile.antigravity" ;;
-            *)        generate_dockerfile;          f="Dockerfile"          ;;
+            *)        _sandy_decide_select; generate_dockerfile; f="Dockerfile"          ;;
         esac
     fi
     if [ ! -f "$SANDY_HOME/$f" ] || ! diff -q "$SANDY_HOME/$f.new" "$SANDY_HOME/$f" &>/dev/null; then
@@ -20309,7 +20638,7 @@ if [ "${SANDY_OFFLINE:-0}" != 0 ] && [ "${SANDY_OFFLINE:-0}" != 1 ]; then
 fi
 SANDY_OFFLINE="${SANDY_OFFLINE:-0}"
 if [ "$SANDY_OFFLINE" = 1 ] && [ "${SANDY_APPROVE_ONLY:-0}" != "1" ]; then
-    info "Offline mode (SANDY_OFFLINE=1 / --no-update-check): skipping update checks — agent, skill-pack and sandy releases are not looked up this launch. Images that must be built still are."
+    info "Offline mode (SANDY_OFFLINE=1 / --no-update-check): skipping update checks — agent, skill-pack, decide-with-me skill and sandy releases are not looked up this launch. Images that must be built still are."
 fi
 
 # --- Check for sandy updates (non-blocking, cached 24h) ---
@@ -21380,6 +21709,13 @@ fi
 # END agent egress hosts
 export SANDY_AGENT
 
+# The decide-with-me skill (#705): one bounded lookup of the latest release on
+# the host, like the agents' update checks. Offline, SANDY_CLAUDE_DECIDE=0 and
+# a session with no Claude skip it.
+if [ -z "${_SANDY_APPROVE_PASS:-}" ] && _sandy_agent_has claude \
+   && [ "${SANDY_CLAUDE_DECIDE:-1}" != 0 ] && [ "${SANDY_OFFLINE:-0}" != 1 ]; then
+    _sandy_decide_refresh
+fi
 [ -n "${_SANDY_APPROVE_PASS:-}" ] || ensure_agent_dockerfile
 if [ "$_SANDY_IS_MULTI" = true ]; then
     DOCKERFILE_PATH="$SANDY_HOME/Dockerfile.full"
@@ -30057,9 +30393,47 @@ RUN_FLAGS+=(-e "SANDY_LAUNCH_ID=$_sandy_launch_id")
 #
 # The content depends on this launch's config, so the file is written fresh
 # under this launch's own directory (#400), never rewritten in place.
+# SANDY_CLAUDE_DECIDE (default on, #705): the decide-with-me skill and the two
+# AskUserQuestion routing hooks. The hooks are registered only when the image
+# carries the skill (its sandy.decide_skill label), so the hooks and the
+# installed skill always come from the same image, never from the host cache.
+# A batch of two or more questions is blocked by sandy-ask-guard; a single
+# question that is the operator's decision is judged by a small model. A model
+# judges, so this is routing for convenience, never a boundary.
+# BEGIN decide-with-me routing gate
+_sandy_decide_hooks=false
+_sandy_decide_entry=""
+if _sandy_agent_has claude; then
+    if [ "${SANDY_CLAUDE_DECIDE:-1}" = 0 ]; then
+        RUN_FLAGS+=(-e SANDY_CLAUDE_DECIDE=0)
+        info "SANDY_CLAUDE_DECIDE=0: the decide-with-me skill is not installed and AskUserQuestion is not routed this launch."
+    else
+        RUN_FLAGS+=(-e SANDY_CLAUDE_DECIDE=1)
+        _sandy_decide_label="$(trap - ERR; docker image inspect -f '{{index .Config.Labels "sandy.decide_skill"}}' "$IMAGE_NAME" 2>/dev/null)" || _sandy_decide_label=""
+        if [[ "$_sandy_decide_label" =~ ^[0-9a-f]{64}$ ]]; then
+            _sandy_decide_hooks=true
+            _sandy_decide_prompt='"Judge one AskUserQuestion call: $ARGUMENTS\nIf tool_input.questions holds more than one question, or its one question is a plain clarification (a missing fact, which file or item was meant, a preference with no lasting effect, a yes or no to go ahead with what was agreed), answer {\"ok\": true}.\nIf its one question is a decision for the user (a trade-off between approaches, a choice hard to reverse, the scope of the work, security or compatibility policy), answer {\"ok\": false, \"reason\": \"This is a decision for the user: run the decide-with-me skill (Skill tool) instead of AskUserQuestion, and walk them through it there.\"}"'
+            printf -v _sandy_decide_entry '{"matcher": "AskUserQuestion", "hooks": [{"type": "command", "command": "test -x /usr/local/bin/sandy-ask-guard || exit 0; exec /usr/local/bin/sandy-ask-guard", "timeout": 5}, {"type": "prompt", "prompt": %s, "continueOnBlock": true, "timeout": 30}]}' "$_sandy_decide_prompt"
+        else
+            if [ -n "${_SANDY_DECIDE_SHA:-}" ]; then
+                _sandy_decide_cause="sandy holds a copy the image predates (a deferred rebuild, #218); sandy --rebuild"
+            elif [ "${SANDY_OFFLINE:-0}" = 1 ]; then
+                _sandy_decide_cause="SANDY_OFFLINE=1 skips its lookup and no copy has been fetched yet"
+            else
+                _sandy_decide_cause="no copy has been fetched (see the warning above)"
+            fi
+            warn "image $IMAGE_NAME has no decide-with-me skill, so this launch does not install it or route AskUserQuestion to it: $_sandy_decide_cause."
+            unset _sandy_decide_cause
+        fi
+        unset _sandy_decide_label
+    fi
+fi
+# END decide-with-me routing gate
+
 # BEGIN claude policy settings
 _sandy_policy_skip=false
 _sandy_policy_act=false
+_sandy_policy_decide="${_sandy_decide_hooks:-false}"
 if _sandy_agent_has claude; then
     [ "${SANDY_SKIP_PERMISSIONS:-true}" = "true" ] && _sandy_policy_skip=true
     if [ "${SANDY_CLAUDE_ACTIVITY:-1}" != "0" ]; then
@@ -30067,35 +30441,54 @@ if _sandy_agent_has claude; then
     else
         info "SANDY_CLAUDE_ACTIVITY=0: Claude session activity is not recorded to ~/.claude/activity/ this launch."
     fi
+else
+    _sandy_policy_decide=false
 fi
-if [ "$_sandy_policy_skip" = true ] || [ "$_sandy_policy_act" = true ]; then
+if [ "$_sandy_policy_skip" = true ] || [ "$_sandy_policy_act" = true ] || [ "$_sandy_policy_decide" = true ]; then
     _sandy_policy_dir="$(_sandy_launch_dir)/claude-policy"
     mkdir -p "$_sandy_policy_dir"
     chmod 0755 "$_sandy_policy_dir"
     {
+        # Members are joined by ",\n"; each is written without a trailing comma.
+        _sandy_policy_msep=""
         printf '{\n'
-        [ "$_sandy_policy_skip" = true ] && printf '  "skipAutoPermissionPrompt": true%s\n' "$([ "$_sandy_policy_act" = true ] && printf ',')"
-        if [ "$_sandy_policy_act" = true ]; then
-            printf '  "hooks": {\n'
+        if [ "$_sandy_policy_skip" = true ]; then
+            printf '  "skipAutoPermissionPrompt": true'
+            _sandy_policy_msep=$',\n'
+        fi
+        if [ "$_sandy_policy_act" = true ] || [ "$_sandy_policy_decide" = true ]; then
+            printf '%s  "hooks": {\n' "$_sandy_policy_msep"
+            _sandy_policy_msep=$',\n'
             _sandy_policy_sep=""
-            for _sandy_policy_ev in SessionStart UserPromptSubmit PreToolUse PostToolUse Notification Stop StopFailure SubagentStart SubagentStop SessionEnd; do
-                printf '%s    "%s": [{"matcher": "*", "hooks": [{"type": "command", "command": "/usr/local/bin/sandy-claude-activity 2>/dev/null; exit 0", "timeout": 5}]}]' "$_sandy_policy_sep" "$_sandy_policy_ev"
-                _sandy_policy_sep=$',\n'
-            done
-            printf '\n  },\n'
+            if [ "$_sandy_policy_act" = true ]; then
+                for _sandy_policy_ev in SessionStart UserPromptSubmit PreToolUse PostToolUse Notification Stop StopFailure SubagentStart SubagentStop SessionEnd; do
+                    printf '%s    "%s": [{"matcher": "*", "hooks": [{"type": "command", "command": "/usr/local/bin/sandy-claude-activity 2>/dev/null; exit 0", "timeout": 5}]}' "$_sandy_policy_sep" "$_sandy_policy_ev"
+                    # The routing entry follows the activity entry (#705).
+                    if [ "$_sandy_policy_ev" = PreToolUse ] && [ "$_sandy_policy_decide" = true ]; then
+                        printf ', %s' "${_sandy_decide_entry:-}"
+                    fi
+                    printf ']'
+                    _sandy_policy_sep=$',\n'
+                done
+            else
+                printf '    "PreToolUse": [%s]' "${_sandy_decide_entry:-}"
+            fi
+            printf '\n  }'
+        fi
+        if [ "$_sandy_policy_act" = true ]; then
             # The one command an agent runs to declare a wait (#703), exactly
             # the two forms and nothing wider, so it never asks for approval.
-            printf '  "permissions": {"allow": ["Bash(sandy-await-input)", "Bash(command -v sandy-await-input >/dev/null && sandy-await-input)"]}\n'
+            printf '%s  "permissions": {"allow": ["Bash(sandy-await-input)", "Bash(command -v sandy-await-input >/dev/null && sandy-await-input)"]}' "$_sandy_policy_msep"
         fi
-        printf '}\n'
+        printf '\n}\n'
     } > "$_sandy_policy_dir/managed-settings.json"
     chmod 0644 "$_sandy_policy_dir/managed-settings.json"
     # Mount the DIRECTORY, not the file: /etc/claude-code does not exist in the
     # image, and a directory mountpoint is the least surprising thing to ask
     # docker to create under a --read-only rootfs.
     RUN_FLAGS+=(-v "$_sandy_policy_dir":/etc/claude-code:ro)
-    [ "${SANDY_VERBOSE:-0}" != "0" ] && info "Policy settings /etc/claude-code/managed-settings.json (auto-mode prompt suppressed: $_sandy_policy_skip; activity hooks: $_sandy_policy_act)"
-    unset _sandy_policy_sep _sandy_policy_ev
+    [ "${SANDY_VERBOSE:-0}" != "0" ] && info "Policy settings /etc/claude-code/managed-settings.json (auto-mode prompt suppressed: $_sandy_policy_skip; activity hooks: $_sandy_policy_act; AskUserQuestion routing: $_sandy_policy_decide)"
+    unset _sandy_policy_sep _sandy_policy_ev _sandy_policy_msep
 fi
 # END claude policy settings
 

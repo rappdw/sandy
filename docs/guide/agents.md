@@ -236,6 +236,47 @@ string, so a program the agent planted earlier on `PATH` under that name (for ex
 `~/.local/bin`) would run under it without a prompt; planting one is a write outside the
 workspace, which is itself prompted when prompts are on.
 
+## The `decide-with-me` skill (2.15.0)
+
+Claude sessions get the `decide-with-me` skill by default. It walks you through a
+decision one question at a time, with the details, the real options and a
+recommendation, and locks each answer only when you say "go".
+
+**Where it comes from.** Sandy looks up the latest release of
+[`rappdw/thinkkit`](https://github.com/rappdw/thinkkit) on the host at launch (one
+request to github.com's `releases/latest` redirect, not the REST API), fetches
+`skills/decide-with-me/SKILL.md` only when the release tag is new, checks it, and builds
+it into the Claude image. A release whose file is unchanged rebuilds nothing; a changed
+file rebuilds the Claude image, like a Claude Code release does. Nothing is fetched inside
+the container. At launch the skill is copied to `~/.claude/skills/decide-with-me`. A copy
+of your own there is left alone, with a warning, and sandy never writes through a link.
+A fetch that fails is a warning that names the cause; the launch goes on with the copy
+sandy already holds, or without the skill. `SANDY_OFFLINE=1` / `--no-update-check` skip the lookup.
+The skill text comes from thinkkit's latest release, so a new release reaches your sandboxes at
+their next rebuild; `SANDY_CLAUDE_DECIDE=0` is the off switch.
+
+**The routing.** When the image carries the skill, two hooks on `AskUserQuestion` are
+registered in the policy settings:
+
+- a command hook blocks a call that carries two or more questions, and tells Claude to run
+  the skill and take them one at a time;
+- a prompt hook has a small model judge a call with a single question. A decision for you
+  (a trade-off between approaches, a choice that is hard to reverse, the scope of the work,
+  security or compatibility policy) is blocked with a reason that sends Claude to the skill;
+  a plain clarification (which file was meant, a port, a preference with no lasting effect)
+  goes through and opens its dialog. The judgement costs one small-model call, about 1 second,
+  on each single question.
+
+The thinkkit plugin, if you have it, coexists: Claude then lists `decide-with-me` and
+`thinkkit:decide-with-me`, and the redirect starts the first. With permission prompts on
+(`SANDY_SKIP_PERMISSIONS=false`) the skill asks for your approval once per session, like any
+other tool. A blocked call shows as a hook error in the transcript, and the session's activity reads
+`waiting` for a moment (see [Daemon mode](daemon.md)).
+
+A model judges, and Claude can word a decision as a clarification, so this is routing for
+your convenience, never a boundary. Set `SANDY_CLAUDE_DECIDE=0` to turn off the lookup, the install
+(sandy's own copy is removed from `~/.claude/skills`) and both hooks.
+
 ## Named Claude sessions (`.sandy/sessions/`)
 
 Some workspaces run long-lived Claude Code agents rather than one conversation: a release captain and a reviewer, say, each with its own thread and memory. Declare each one as a file under `.sandy/sessions/`, and every launch brings them up as **named background sessions** (Claude Code's `claude --bg`), with **Claude Code's agent view** (`claude agents`) in the claude pane. Press Right to open a session, Left on an empty prompt to go back.
