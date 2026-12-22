@@ -125,6 +125,34 @@ is rebuilt (for example after a sandy upgrade that changes it).
 A successful rebuild clears the hold. To retry at once (say, after
 fixing the network), run `sandy --rebuild`.
 
+## "Waiting for sandy (pid …) to finish building …"
+
+**Symptom.** A launch prints `Waiting for sandy (pid 12345) to finish building
+sandy-claude-code...`, then every minute `Still waiting for sandy (pid 12345) to
+finish building sandy-claude-code (60s)...`, and carries on once the other
+build is done: `Sandbox image up to date (sandy pid 12345 built it while this
+launch waited).`
+
+**Cause.** Another sandy, a launch, a `--start`, a `--build-only` or an
+`--update-sessions` run, is building the same image. Sandy builds an image
+once: the second launch waits for the first and uses what it built, instead of
+running the same build again. Different images do not wait for each other. A
+`sandy --rebuild` that waited on a build that started before it did builds the
+image again afterwards, so it never uses an image older than the request.
+
+**Fix.** Normally nothing: wait. If the pid named is not a sandy that is
+building (a stopped `Ctrl-Z` sandy, a hung one), end it. A lock whose sandy has
+gone, or whose pid now belongs to another process, is taken over with a
+warning (`Taking over the build lock for …`), as is one with no holder after 5
+seconds. After 30 minutes the launch gives up with `Gave up waiting for sandy
+(pid …) to finish building …` and exit `1`, and it prints the lock to remove:
+
+```sh
+rm -rf ~/.sandy/build-locks/.sandy-claude-code.lock
+```
+
+Remove it only when no sandy is building that image.
+
 ## "Refusing to use … as the workspace"
 
 **Symptom.** A launch stops at once with

@@ -45258,6 +45258,367 @@ rm -rf "$_S295_DIR"
 unset _S295_DIR _S295_TMPL _S295_PROG _S295_TRUST _s295_run _s295_ino _s295_a _s295_b _s295_c _f _k
 echo ""
 
+section "§296: two sandy processes that find the same image stale build it once: the second waits for the first, naming its pid, then uses the image it built; different images do not wait; a lock whose holder is gone or is another process is taken over with a warning; the wait is bounded and its timeout exits 1 naming the holder without building; the lock is released on success, failure, set -e and TERM/HUP; --rebuild accepts only a build that started after it did (#727)"
+# ============================================================
+# The REAL launcher's --build-only behind a stub docker whose build of
+# $S296_SLOW blocks until $S296_D/release exists, whose build of $S296_FAIL
+# exits 17, whose first call blocks until gate.open when S296_GATE is set, and
+# whose image sandy-claude-code (sandy-base with S296_NOBASE) is absent under
+# S296_NOIMG. Every launch is a real sandy process: the lock, the wait, the
+# takeover, the re-read and the traps are sandy's own. Nothing here proves
+# anything about a real Docker daemon.
+_S296_D="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$_S296_D/bin" "$_S296_D/sh" "$_S296_D/ws"
+cat > "$_S296_D/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${S296_GATE:-}" ] && [ ! -f "$S296_D/gate.passed" ]; then
+    : > "$S296_D/gate.blocked"
+    _i=0; while [ ! -f "$S296_D/gate.open" ] && [ "$_i" -lt 600 ]; do sleep 0.1; _i=$((_i + 1)); done
+    : > "$S296_D/gate.passed"
+fi
+case "$1" in
+    build)
+        _p=""; _t=""
+        for _a in "$@"; do [ "$_p" = -t ] && _t="$_a"; _p="$_a"; done
+        printf 'start %s %s\n' "$_t" "$PPID" >> "$S296_D/builds.log"
+        if [ -n "${S296_SLOW:-}" ] && [ "$_t" = "$S296_SLOW" ]; then
+            printf '%s\n' "$$" > "$S296_D/stub.pid"
+            _i=0; while [ ! -f "$S296_D/release" ] && [ "$_i" -lt 600 ]; do sleep 0.1; _i=$((_i + 1)); done
+        fi
+        if [ -n "${S296_FAIL:-}" ] && [ "$_t" = "$S296_FAIL" ]; then
+            printf 'fail %s\n' "$_t" >> "$S296_D/builds.log"; exit 17
+        fi
+        printf 'end %s\n' "$_t" >> "$S296_D/builds.log"
+        exit 0 ;;
+    image)
+        [ "$2" = inspect ] || exit 0
+        _f=""; _n=""; shift 2
+        while [ $# -gt 0 ]; do case "$1" in -f) shift; _f="$1" ;; *) _n="$1" ;; esac; shift; done
+        [ "$_n" = sandy-claude-code ] && [ "${S296_NOIMG:-0}" = 1 ] && exit 1
+        [ "$_n" = sandy-base ] && [ "${S296_NOBASE:-0}" = 1 ] && exit 1
+        [ -n "$_f" ] && echo "sha256:id-$_n"
+        exit 0 ;;
+    run)
+        _last=""; for _a in "$@"; do _last="$_a"; done
+        case "$*" in
+            *"--entrypoint cat "*) echo 1.0.0; exit 0 ;;
+        esac
+        exit 0 ;;
+    network)
+        case "$*" in
+            *Subnet*) echo 172.30.0.0/16 ;;
+            *Gateway*) echo 172.30.0.1 ;;
+            *bridge.name*) echo br-s296 ;;
+        esac
+        exit 0 ;;
+esac
+exit 0
+EOF
+cat > "$_S296_D/bin/curl" <<'EOF'
+#!/bin/sh
+case "$*" in
+    *deb.debian.org*|*registry.npmjs.org/) exit 0 ;;
+esac
+exit 1
+EOF
+printf '#!/bin/sh\nexit 1\n' > "$_S296_D/bin/gh"
+printf '#!/bin/sh\nexit 0\n' > "$_S296_D/bin/sudo"
+printf '#!/bin/sh\nexit 44\n' > "$_S296_D/bin/security"
+printf '#!/bin/sh\nif [ "$1" = -s ]; then echo Linux; exit 0; fi\nexec %s "$@"\n' "$(command -v uname)" > "$_S296_D/bin/uname"
+chmod +x "$_S296_D/bin/docker" "$_S296_D/bin/curl" "$_S296_D/bin/gh" "$_S296_D/bin/sudo" "$_S296_D/bin/security" "$_S296_D/bin/uname"
+_S296_SH="$_S296_D/sh"
+_S296_BL="$_S296_SH/build-locks"
+_S296_LK="$_S296_BL/.sandy-claude-code.lock"
+_S296_P=""
+_S296_RC=0
+_S296_SLEEPS=()
+# _s296_bg NAME [VAR=value ...] [-- sandy-args ...]: one launch in the
+# background (default --build-only as claude, offline, a 25 s lock wait). The
+# subshell execs, so $! (into _S296_P) is sandy's own pid.
+_s296_bg() {
+    local name="$1" envs args; shift
+    envs=(SANDY_AGENT=claude); args=(--build-only)
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+    if [ $# -gt 0 ]; then shift; args=("$@"); fi
+    rm -f "$_S296_D/$name.out"
+    (
+        for _v in $(compgen -e); do
+            case "$_v" in
+                SANDY_*|ANTHROPIC_*|CLAUDE_*|OPENAI_*|GEMINI_*|GOOGLE_*|XAI_*|REFLECTION_*|CODEX_*|OPENCODE_*|GROK_*|MIRROR_*|CMUX_*|TELEGRAM_*|DISCORD_*) unset "$_v" ;;
+            esac
+        done
+        unset GH_TOKEN GITHUB_TOKEN GH_HOST XDG_CONFIG_HOME SSH_AUTH_SOCK
+        cd "$_S296_D/ws" && exec env PATH="$_S296_D/bin:$PATH" HOME="$_S296_D" SANDY_HOME="$_S296_SH" S296_D="$_S296_D" \
+            SANDY_OFFLINE=1 SANDY_EGRESS=off _SANDY_BUILD_LOCK_WAIT_S=25 "${envs[@]}" \
+            bash "$SANDY_SCRIPT" "${args[@]}" </dev/null >"$_S296_D/$name.out" 2>&1
+    ) &
+    _S296_P=$!
+}
+_s296_join() {   # $1 = pid -> _S296_RC
+    _S296_RC=0
+    { wait "$1" || _S296_RC=$?; } 2>/dev/null
+}
+_s296_fg() {   # as _s296_bg, joined at once -> _S296_RC
+    _s296_bg "$@"
+    _s296_join "$_S296_P"
+}
+# Poll a command for up to 30 s of wall clock; never a bare sleep.
+_s296_poll() {
+    local end=$((SECONDS + 30))
+    while [ "$SECONDS" -lt "$end" ]; do
+        if "$@" 2>/dev/null; then return 0; fi
+        sleep 0.1
+    done
+    return 1
+}
+_s296_past() { [ "$(date +%s)" -ge "$1" ]; }
+_s296_started() { grep -q "^start $1 $2\$" "$_S296_D/builds.log"; }   # image pid
+_s296_said() { grep -qF -- "$2" "$_S296_D/$1.out"; }                  # name text
+_s296_nb() { grep -c "^start $1 " "$_S296_D/builds.log" || true; }    # builds of an image
+_s296_locks() { ls -A "$_S296_BL" 2>/dev/null | grep -E '^\..*\.lock$' | tr '\n' ' ' || true; }
+# Between cases: nothing running, no marker, a fresh log, no failure record.
+_s296_reset() {
+    rm -f "$_S296_D/release" "$_S296_D/gate.open" "$_S296_D/gate.blocked" "$_S296_D/gate.passed" "$_S296_D/stub.pid" "$_S296_SH"/.build_failed*
+    : > "$_S296_D/builds.log"
+}
+# Free a launch parked in the slow build (its stub, then the marker), for a
+# case that killed or abandoned it.
+_s296_unstick() {
+    local sp=""
+    read -r sp < "$_S296_D/stub.pid" 2>/dev/null || true
+    [ -z "$sp" ] || kill -KILL "$sp" 2>/dev/null || true
+    : > "$_S296_D/release"
+}
+_s296_owner1() { local p="" r; { IFS= read -r p; } 2>/dev/null < "$1/owner" || true; printf '%s' "$p"; }
+eval "$(sed -n '/^_sandy_pid_start() {/,/^}$/p' "$SANDY_SCRIPT")"
+
+# --- (pre) control: prime claude and codex -----------------------------------
+: > "$_S296_D/builds.log"
+_s296_fg prime1
+_S296_R1=$_S296_RC
+_s296_fg prime2 SANDY_AGENT=codex
+_S296_R2=$_S296_RC
+_S296_MODE="$(ls -ld "$_S296_BL" 2>/dev/null | cut -c1-10)"
+check "§296(pre) control: both primes succeed, build-locks/ exists with mode drwx------ and holds no lock (rc $_S296_R1/$_S296_R2, mode ${_S296_MODE:-none}, locks '$(_s296_locks)', built: $(ls -A "$_S296_BL" 2>/dev/null | tr '\n' ' '))" \
+    bash -c 'test "$1/$2" = 0/0 && test "$3" = drwx------ && test -z "$4" && test -f "$5/.sandy-claude-code.built" && test -f "$5/.sandy-base.built"' _ "$_S296_R1" "$_S296_R2" "$_S296_MODE" "$(_s296_locks)" "$_S296_BL"
+
+# --- (1) once ------------------------------------------------------------------
+_s296_reset
+rm -f "$_S296_SH/.build_hash"
+_s296_bg a1 S296_SLOW=sandy-claude-code; _S296_PA=$_S296_P
+_S296_ST=0; _s296_poll _s296_started sandy-claude-code "$_S296_PA" || _S296_ST=1
+_S296_OW="$(_s296_owner1 "$_S296_LK")"
+_s296_bg b1; _S296_PB=$_S296_P
+_S296_WT=0; _s296_poll _s296_said b1 "Waiting for sandy (pid $_S296_PA) to finish building sandy-claude-code..." || _S296_WT=1
+: > "$_S296_D/release"
+_s296_join "$_S296_PA"; _S296_RA=$_S296_RC
+_s296_join "$_S296_PB"; _S296_RB=$_S296_RC
+_S296_N="$(_s296_nb sandy-claude-code)"
+_S296_H="$(cat "$_S296_SH/.build_hash" 2>/dev/null || true)"
+check "§296(1) two launches that find the agent image stale build it once: the second prints the wait line naming the first's pid, then uses the image (mutation: no lock -> two builds and no wait line; A pid $_S296_PA, owner file says '$_S296_OW', A started $((1 - _S296_ST)), wait line seen $((1 - _S296_WT)), rc $_S296_RA/$_S296_RB, builds $_S296_N, locks '$(_s296_locks)')" \
+    bash -c 'test "$1" = 0 && test "$2" = 0 && test "$3" = 0 && test "$4" = "$5" && test "$6" = 1 && test "${#7}" = 64 && test -z "$8" && grep -qF "Sandbox image up to date (sandy pid $5 built it while this launch waited)." "$9"' \
+    _ "$_S296_ST" "$_S296_RA" "$_S296_RB" "$_S296_OW" "$_S296_PA" "$_S296_N" "$_S296_H" "$(_s296_locks)" "$_S296_D/b1.out"
+_S296_WT1=$_S296_WT
+
+# --- (1b) the base image too ---------------------------------------------------
+_s296_reset
+rm -f "$_S296_SH/.base_build_hash"
+_s296_bg a1b S296_SLOW=sandy-base; _S296_PA=$_S296_P
+_S296_ST=0; _s296_poll _s296_started sandy-base "$_S296_PA" || _S296_ST=1
+_s296_bg b1b; _S296_PB=$_S296_P
+_S296_WT=0; _s296_poll _s296_said b1b "Waiting for sandy (pid $_S296_PA) to finish building sandy-base..." || _S296_WT=1
+: > "$_S296_D/release"
+_s296_join "$_S296_PA"; _S296_RA=$_S296_RC
+_s296_join "$_S296_PB"; _S296_RB=$_S296_RC
+_S296_N="$(_s296_nb sandy-base)"; _S296_NA="$(_s296_nb sandy-claude-code)"
+check "§296(1b) the base image is built once as well; the waiter names the holder and uses its image, and the agent image is built at most once (mutation: no lock; A pid $_S296_PA, wait line seen $((1 - _S296_WT)), rc $_S296_RA/$_S296_RB, base builds $_S296_N, agent builds $_S296_NA, locks '$(_s296_locks)')" \
+    bash -c 'test "$1" = 0 && test "$2" = 0 && test "$3" = 0 && test "$4" = 0 && test "$5" = 1 && test "$6" -le 1 && test -z "$7" && grep -qF "Base image up to date (sandy pid $8 built it while this launch waited)." "$9"' \
+    _ "$_S296_ST" "$_S296_WT" "$_S296_RA" "$_S296_RB" "$_S296_N" "$_S296_NA" "$(_s296_locks)" "$_S296_PA" "$_S296_D/b1b.out"
+
+# --- (2) different images do not wait -----------------------------------------
+_s296_reset
+rm -f "$_S296_SH/.build_hash" "$_S296_SH/.build_hash_codex"
+_s296_bg a2 S296_SLOW=sandy-claude-code; _S296_PA=$_S296_P
+_S296_ST=0; _s296_poll _s296_started sandy-claude-code "$_S296_PA" || _S296_ST=1
+_s296_fg b2 SANDY_AGENT=codex; _S296_RB=$_S296_RC
+_S296_ALIVE=0; kill -0 "$_S296_PA" 2>/dev/null && _S296_ALIVE=1
+_S296_ENDED="$(grep -c '^end sandy-claude-code' "$_S296_D/builds.log" || true)"
+_S296_NC="$(_s296_nb sandy-codex)"
+_S296_WAITED=0; grep -q 'Waiting for sandy' "$_S296_D/b2.out" && _S296_WAITED=1
+: > "$_S296_D/release"
+_s296_join "$_S296_PA"; _S296_RA=$_S296_RC
+check "§296(2) a codex launch builds its own image while a claude build holds its lock: it does not wait (mutation: one lock for every image -> it waits; A started $((1 - _S296_ST)), codex rc $_S296_RB while A alive $_S296_ALIVE with $_S296_ENDED claude builds ended, codex builds $_S296_NC, waited $_S296_WAITED, A rc $_S296_RA, locks '$(_s296_locks)')" \
+    bash -c 'test "$1" = 0 && test "$2" = 0 && test "$3" = 1 && test "$4" = 0 && test "$5" = 1 && test "$6" = 0 && test "$7" = 0 && test -z "$8"' \
+    _ "$_S296_ST" "$_S296_RB" "$_S296_ALIVE" "$_S296_ENDED" "$_S296_NC" "$_S296_WAITED" "$_S296_RA" "$(_s296_locks)"
+
+# --- (3) a stale lock is taken over --------------------------------------------
+# a pid that has gone
+_s296_reset
+rm -f "$_S296_SH/.build_hash"
+( : ) & _S296_DEAD=$!
+wait "$_S296_DEAD" || true
+_S296_GONE=1; kill -0 "$_S296_DEAD" 2>/dev/null || _S296_GONE=0
+mkdir -m 700 -p "$_S296_BL" "$_S296_LK"
+printf '%s\n%s\n' "$_S296_DEAD" "p1" > "$_S296_LK/owner"
+_s296_fg a3; _S296_RA=$_S296_RC
+check "§296(3a) a lock whose holder pid has gone is taken over with a warning naming it, and the image is built once (mutation: never stale -> waits to the bound; pid $_S296_DEAD alive $_S296_GONE, rc $_S296_RA, builds $(_s296_nb sandy-claude-code), locks '$(_s296_locks)')" \
+    bash -c 'test "$1" = 0 && test "$2" = 0 && test "$3" = 1 && test -z "$4" && grep -qF "Taking over the build lock for sandy-claude-code: its holder, sandy pid $5, is no longer running" "$6"' \
+    _ "$_S296_GONE" "$_S296_RA" "$(_s296_nb sandy-claude-code)" "$(_s296_locks)" "$_S296_DEAD" "$_S296_D/a3.out"
+# a pid another process has now (the /proc start, then the ps start macOS uses)
+for _S296_V in "b:p1:" "c:e1:_SANDY_PROC_FORCE_PS=1"; do
+    _S296_VN="${_S296_V%%:*}"; _S296_VR="${_S296_V#*:}"; _S296_VS="${_S296_VR%%:*}"; _S296_VE="${_S296_VR#*:}"
+    _s296_reset
+    rm -f "$_S296_SH/.build_hash"
+    sleep 30 & _S296_SL=$!
+    _S296_SLEEPS+=("$_S296_SL")
+    mkdir -m 700 -p "$_S296_LK"
+    printf '%s\n%s\n' "$_S296_SL" "$_S296_VS" > "$_S296_LK/owner"
+    if [ -n "$_S296_VE" ]; then _s296_fg a3$_S296_VN "$_S296_VE"; else _s296_fg a3$_S296_VN; fi
+    _S296_RA=$_S296_RC
+    kill -KILL "$_S296_SL" 2>/dev/null || true; wait "$_S296_SL" 2>/dev/null || true
+    check "§296(3$_S296_VN) a lock whose pid ($_S296_SL, alive) is another process now (recorded start $_S296_VS${_S296_VE:+, ps path}) is taken over with that warning and the image is built once (mutation: compare the pid alone -> it waits; rc $_S296_RA, builds $(_s296_nb sandy-claude-code), locks '$(_s296_locks)')" \
+        bash -c 'test "$1" = 0 && test "$2" = 1 && test -z "$3" && grep -qF "Taking over the build lock for sandy-claude-code: pid $4 now belongs to another process" "$5"' \
+        _ "$_S296_RA" "$(_s296_nb sandy-claude-code)" "$(_s296_locks)" "$_S296_SL" "$_S296_D/a3$_S296_VN.out"
+done
+# no holder recorded for 5 s
+_s296_reset
+rm -f "$_S296_SH/.build_hash"
+rm -rf "$_S296_LK"; mkdir -m 700 -p "$_S296_LK"
+_S296_T=$SECONDS
+_s296_fg a3d _SANDY_BUILD_LOCK_WAIT_S=20; _S296_RA=$_S296_RC
+_S296_EL=$((SECONDS - _S296_T))
+check "§296(3d) a lock with no recorded holder is taken over after 5 s with a warning, well inside the bound (mutation: wait it out -> rc 1 after 20 s; rc $_S296_RA, ${_S296_EL}s, builds $(_s296_nb sandy-claude-code), locks '$(_s296_locks)')" \
+    bash -c 'test "$1" = 0 && test "$2" -lt 20 && test "$3" = 1 && test -z "$4" && grep -qF "has recorded no holder for 5s" "$5"' \
+    _ "$_S296_RA" "$_S296_EL" "$(_s296_nb sandy-claude-code)" "$(_s296_locks)" "$_S296_D/a3d.out"
+
+# --- (4) the wait is bounded ----------------------------------------------------
+_s296_reset
+rm -f "$_S296_SH/.build_hash"
+sleep 60 & _S296_SL=$!
+_S296_SLEEPS+=("$_S296_SL")
+_S296_HS=""; _sandy_pid_start "$_S296_SL" _S296_HS
+rm -rf "$_S296_LK"; mkdir -m 700 -p "$_S296_LK"
+printf '%s\n%s\n' "$_S296_SL" "$_S296_HS" > "$_S296_LK/owner"
+rm -f "$_S296_D/dlog.fatal"
+_S296_T=$SECONDS
+_s296_fg a4 _SANDY_BUILD_LOCK_WAIT_S=2 SANDY_DAEMON_LOG="$_S296_D/dlog"; _S296_RA=$_S296_RC
+_S296_EL=$((SECONDS - _S296_T))
+_S296_KEEP="$(_s296_owner1 "$_S296_LK")"
+_S296_FAT=0; [ -e "$_S296_D/dlog.fatal" ] && _S296_FAT=1
+kill -KILL "$_S296_SL" 2>/dev/null || true; wait "$_S296_SL" 2>/dev/null || true
+rm -rf "$_S296_LK"
+check "§296(4) a lock held by a live process for longer than the bound ends the launch with rc 1 in a few seconds, naming the holder and the rm -rf line, without building, leaving the holder's lock alone and writing the .fatal marker (mutation: build on timeout -> rc 0 and a build; drop the marker; rc $_S296_RA, ${_S296_EL}s, builds $(_s296_nb sandy-claude-code), owner kept '$_S296_KEEP' of $_S296_SL, marker $_S296_FAT)" \
+    bash -c 'test "$1" = 1 && test "$2" -le 15 && test "$3" = 0 && test "$4" = "$5" && test "$6" = 1 && grep -qF "Gave up waiting for sandy (pid $5) to finish building sandy-claude-code after 2s; not building it alongside." "$7" && grep -qF "rm -rf '"'"'$8'"'"'" "$7"' \
+    _ "$_S296_RA" "$_S296_EL" "$(_s296_nb sandy-claude-code)" "$_S296_KEEP" "$_S296_SL" "$_S296_FAT" "$_S296_D/a4.out" "$_S296_LK"
+
+# --- (5) never left behind -------------------------------------------------------
+# a required build that fails (no image to fall back to)
+_s296_reset
+rm -f "$_S296_SH/.build_hash"
+_s296_fg a5a S296_NOIMG=1 S296_FAIL=sandy-claude-code; _S296_RA=$_S296_RC
+check "§296(5a) a required agent build that fails exits 1 and leaves no lock (mutation: no EXIT trap -> the lock stays; rc $_S296_RA, locks '$(_s296_locks)')" \
+    bash -c 'test "$1" = 1 && test -z "$2" && grep -qF "no previous image exists" "$3"' _ "$_S296_RA" "$(_s296_locks)" "$_S296_D/a5a.out"
+# a failed refresh with an image kept
+_s296_reset
+rm -f "$_S296_SH/.build_hash"
+_s296_fg a5b S296_FAIL=sandy-claude-code; _S296_RA=$_S296_RC
+check "§296(5b) a failed refresh that keeps the old image continues (rc 0), records the failure and leaves no lock (rc $_S296_RA, locks '$(_s296_locks)', record $(ls "$_S296_SH"/.build_failed* 2>/dev/null | wc -l | tr -d ' '))" \
+    bash -c 'test "$1" = 0 && test -z "$2" && test -f "$3/.build_failed" && grep -qF "Not retrying this build for 30 minutes" "$4"' _ "$_S296_RA" "$(_s296_locks)" "$_S296_SH" "$_S296_D/a5b.out"
+# an unguarded build that fails under set -e
+_s296_reset
+rm -f "$_S296_SH/.base_build_hash"
+_s296_fg a5c S296_FAIL=sandy-base; _S296_RA=$_S296_RC
+check "§296(5c) a base build that fails under set -e ends the launch non-zero and leaves no lock (mutation: no EXIT trap; rc $_S296_RA, locks '$(_s296_locks)')" \
+    bash -c 'test "$1" != 0 && test -z "$2"' _ "$_S296_RA" "$(_s296_locks)"
+rm -f "$_S296_SH/.base_build_hash"; _s296_reset
+_s296_fg a5c2; _S296_PRIME=$_S296_RC
+# TERM and HUP while the build runs
+for _S296_SG in "5d:TERM:143" "5e:HUP:129"; do
+    _S296_SN="${_S296_SG%%:*}"; _S296_SGR="${_S296_SG#*:}"; _S296_SGN="${_S296_SGR%%:*}"; _S296_SGC="${_S296_SGR#*:}"
+    _s296_reset
+    rm -f "$_S296_SH/.build_hash"
+    _s296_bg a$_S296_SN S296_SLOW=sandy-claude-code; _S296_PA=$_S296_P
+    _S296_ST=0; _s296_poll _s296_started sandy-claude-code "$_S296_PA" || _S296_ST=1
+    _S296_HELD="$(_s296_owner1 "$_S296_LK")"
+    kill "-$_S296_SGN" "$_S296_PA" 2>/dev/null || true
+    _s296_unstick
+    _s296_join "$_S296_PA"; _S296_RA=$_S296_RC
+    check "§296($_S296_SN) SIG$_S296_SGN to a launch holding the lock releases it (mutation: no EXIT trap -> the lock stays; build started $((1 - _S296_ST)), held by '$_S296_HELD' of $_S296_PA, rc $_S296_RA want $_S296_SGC, locks '$(_s296_locks)')" \
+        bash -c 'test "$1" = 0 && test "$2" = "$3" && test "$4" = "$5" && test -z "$6"' _ "$_S296_ST" "$_S296_RA" "$_S296_SGC" "$_S296_HELD" "$_S296_PA" "$(_s296_locks)"
+done
+
+# --- (6) a waiter after a failed holder ----------------------------------------
+_s296_reset
+rm -f "$_S296_SH/.build_hash"
+_s296_bg a6 S296_SLOW=sandy-claude-code S296_FAIL=sandy-claude-code; _S296_PA=$_S296_P
+_S296_ST=0; _s296_poll _s296_started sandy-claude-code "$_S296_PA" || _S296_ST=1
+_s296_bg b6; _S296_PB=$_S296_P
+_S296_WT=0; _s296_poll _s296_said b6 "Waiting for sandy (pid $_S296_PA) to finish building sandy-claude-code..." || _S296_WT=1
+: > "$_S296_D/release"
+_s296_join "$_S296_PA"; _S296_RA=$_S296_RC
+_s296_join "$_S296_PB"; _S296_RB=$_S296_RC
+check "§296(6) a launch that waited on a build which failed does not build the image itself: it takes the failed-rebuild backoff (mutation: build after any wait -> two builds; wait seen $((1 - _S296_WT)), rc $_S296_RA/$_S296_RB, builds $(_s296_nb sandy-claude-code), locks '$(_s296_locks)')" \
+    bash -c 'test "$1" = 0 && test "$2" = 0 && test "$3" = 0 && test "$4" = 1 && test -z "$5" && grep -qF "Not retrying this build for 30 minutes" "$6" && grep -qF "Skipping the agent image rebuild" "$7"' \
+    _ "$_S296_WT" "$_S296_RA" "$_S296_RB" "$(_s296_nb sandy-claude-code)" "$(_s296_locks)" "$_S296_D/a6.out" "$_S296_D/b6.out"
+
+# --- (7) an up-to-date launch touches nothing -----------------------------------
+_s296_reset
+_s296_fg p7
+: > "$_S296_D/builds.log"
+_S296_BEFORE="$(cat "$_S296_BL"/.*.built 2>/dev/null | tr '\n' '|')"
+_s296_fg a7; _S296_RA=$_S296_RC
+_S296_AFTER="$(cat "$_S296_BL"/.*.built 2>/dev/null | tr '\n' '|')"
+_S296_WAITED=0; grep -q 'Waiting for sandy' "$_S296_D/a7.out" && _S296_WAITED=1
+check "§296(7) a launch whose images are all current builds nothing, takes no lock, rewrites no build record and waits for no one (rc $_S296_RA, builds $(grep -c '^start' "$_S296_D/builds.log" || true), records unchanged $([ "$_S296_BEFORE" = "$_S296_AFTER" ] && echo yes || echo no), waited $_S296_WAITED)" \
+    bash -c 'test "$1" = 0 && test "$2" = 0 && test "$3" = "$4" && test -n "$3" && test "$5" = 0 && test -z "$6" && grep -qF "Sandbox image up to date." "$7"' \
+    _ "$_S296_RA" "$(grep -c '^start' "$_S296_D/builds.log" || true)" "$_S296_BEFORE" "$_S296_AFTER" "$_S296_WAITED" "$(_s296_locks)" "$_S296_D/a7.out"
+
+# --- (8) --rebuild waits on a build, and accepts only one that started after it did
+# (a) the build started before the --rebuild process did: built again, after it
+_s296_reset
+rm -f "$_S296_SH/.build_hash"
+_s296_bg a8 S296_SLOW=sandy-claude-code; _S296_PA=$_S296_P
+_S296_ST=0; _s296_poll _s296_started sandy-claude-code "$_S296_PA" || _S296_ST=1
+_S296_T8="$(date +%s)"
+_s296_poll _s296_past $((_S296_T8 + 2)) || true
+_s296_bg b8 -- --build-only --rebuild; _S296_PB=$_S296_P
+_S296_WT=0; _s296_poll _s296_said b8 "Waiting for sandy (pid $_S296_PA) to finish building sandy-claude-code..." || _S296_WT=1
+: > "$_S296_D/release"
+_s296_join "$_S296_PA"; _S296_RA=$_S296_RC
+_s296_join "$_S296_PB"; _S296_RB=$_S296_RC
+_S296_SEQ="$(grep -E ' sandy-claude-code' "$_S296_D/builds.log" | cut -d' ' -f1 | tr '\n' ' ')"
+check "§296(8a) a --rebuild launch that waited on a build which started before it did builds the image again, after that build and never alongside it (mutation: accept any build -> one build; wait seen $((1 - _S296_WT)), rc $_S296_RA/$_S296_RB, sequence '$_S296_SEQ', locks '$(_s296_locks)')" \
+    bash -c 'test "$1" = 0 && test "$2" = 0 && test "$3" = 0 && test "$4" = "start end start end " && test -z "$5" && ! grep -qF "built it while this launch waited" "$6"' \
+    _ "$_S296_WT" "$_S296_RA" "$_S296_RB" "$_S296_SEQ" "$(_s296_locks)" "$_S296_D/b8.out"
+# (b) the build started after the --rebuild process did: used, one build
+_s296_reset
+rm -f "$_S296_SH/.build_hash"
+_s296_bg b8b S296_GATE=1 -- --build-only --rebuild; _S296_PB=$_S296_P
+_S296_GT=0; _s296_poll test -f "$_S296_D/gate.blocked" || _S296_GT=1
+_S296_T8="$(date +%s)"
+_s296_poll _s296_past $((_S296_T8 + 2)) || true
+rm -f "$_S296_SH/.build_hash"
+_s296_bg a8b S296_SLOW=sandy-claude-code; _S296_PA=$_S296_P
+_S296_ST=0; _s296_poll _s296_started sandy-claude-code "$_S296_PA" || _S296_ST=1
+: > "$_S296_D/gate.open"
+_S296_WT=0; _s296_poll _s296_said b8b "Waiting for sandy (pid $_S296_PA) to finish building sandy-claude-code..." || _S296_WT=1
+: > "$_S296_D/release"
+_s296_join "$_S296_PA"; _S296_RA=$_S296_RC
+_s296_join "$_S296_PB"; _S296_RB=$_S296_RC
+check "§296(8b) a --rebuild launch that waited on a build which started after it did uses that build: one build (mutation: always build again after the wait -> two; gated $((1 - _S296_GT)), wait seen $((1 - _S296_WT)), A started $((1 - _S296_ST)), rc $_S296_RA/$_S296_RB, builds $(_s296_nb sandy-claude-code), locks '$(_s296_locks)')" \
+    bash -c 'test "$1" = 0 && test "$2" = 0 && test "$3" = 0 && test "$4" = 0 && test "$5" = 0 && test "$6" = 1 && test -z "$7" && grep -qF "Sandbox image up to date (sandy pid $8 built it while this launch waited)." "$9"' \
+    _ "$_S296_GT" "$_S296_WT" "$_S296_ST" "$_S296_RA" "$_S296_RB" "$(_s296_nb sandy-claude-code)" "$(_s296_locks)" "$_S296_PA" "$_S296_D/b8b.out"
+
+# --- (9) documents ---------------------------------------------------------------
+_S296_ROOT="$(cd "$(dirname "$SANDY_SCRIPT")" && pwd)"
+check "§296(9) SPECIFICATION.md describes single-flight builds and the build-locks/ directory, and the troubleshooting guide has the wait entry (a presence check only; the behaviour is checked above)" \
+    bash -c 'grep -qF "Single-flight builds (2.16.0, #727)" "$1/SPECIFICATION.md" && grep -qF "build-locks/" "$1/SPECIFICATION.md" && grep -qF "to finish building" "$1/docs/guide/troubleshooting.md"' _ "$_S296_ROOT"
+
+for _S296_SL in ${_S296_SLEEPS[@]+"${_S296_SLEEPS[@]}"}; do kill -KILL "$_S296_SL" 2>/dev/null || true; done
+rm -rf "$_S296_D"
+unset _S296_D _S296_SH _S296_BL _S296_LK _S296_P _S296_RC _S296_SLEEPS _S296_ROOT _s296_bg _s296_join _s296_fg _s296_poll _s296_past _s296_started _s296_said _s296_nb _s296_locks _s296_reset _s296_unstick _s296_owner1
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary
