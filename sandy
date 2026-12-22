@@ -1380,6 +1380,78 @@ _sandy_json_array_add_top() {
     ' "$_f"
 }
 
+# Read one top-level string value of a JSON object file without node or jq
+# (#720, step 19: the no-tool settings seed honours the host's tui choice).
+# Usage:
+#   _sandy_json_get_top FILE KEY
+# Same tokenizer and refusals as _sandy_json_set_top (one awk, no other
+# process); it writes nothing. KEY matches [A-Za-z_][A-Za-z0-9_]* (else rc 2).
+#   rc 0: KEY is a top-level key holding a JSON string; prints the raw token,
+#         quotes included, byte for byte (escapes not decoded), no newline.
+#   rc 1: KEY is not a top-level key (a nested key of the same name does not
+#         count); prints nothing.
+#   rc 3: KEY is top-level but its value is not a string; prints nothing.
+#   rc 2: refused, one line on stderr (empty file, not one object, unterminated
+#         string, unbalanced brackets, data after the object, a control
+#         character, a top-level key with an escape, KEY more than once).
+_sandy_json_get_top() {
+    local _f="$1" _k="$2"
+    case "$_k" in ""|[!A-Za-z_]*|*[!A-Za-z0-9_]*) echo "bad key: $_k" >&2; return 2 ;; esac
+    [ -s "$_f" ] || { echo "empty file" >&2; return 2; }
+    awk -v key="$_k" '
+        function fail(m) { print m | "cat 1>&2"; bad = 1; exit 2 }
+        function ws(ch) { return ch == " " || ch == "\t" || ch == "\r" || ch == "\n" }
+        BEGIN { RS = "\001" }
+        { s = s $0 }
+        END {
+            if (bad) exit 2
+            if (NR > 1) fail("the file contains a control character")
+            n = length(s); i = 1
+            while (i <= n && ws(substr(s, i, 1))) i++
+            if (substr(s, i, 1) != "{") fail("not a JSON object")
+            depth = 0; cl = 0; cnt = 0; v = 0
+            for (; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (c == "\"") {
+                    j = i + 1; str = ""; esc = 0
+                    while (j <= n) {
+                        d = substr(s, j, 1)
+                        if (d == "\\") { esc = 1; str = str d substr(s, j + 1, 1); j += 2; continue }
+                        if (d == "\"") break
+                        str = str d; j++
+                    }
+                    if (j > n) fail("unterminated string")
+                    if (depth == 1) {
+                        k = j + 1
+                        while (k <= n && ws(substr(s, k, 1))) k++
+                        if (substr(s, k, 1) == ":") {
+                            if (esc) fail("a top-level key contains an escape")
+                            if (str == key) {
+                                cnt++
+                                v = k + 1
+                                while (v <= n && ws(substr(s, v, 1))) v++
+                            }
+                        }
+                    }
+                    i = j; continue
+                }
+                if (c == "{" || c == "[") depth++
+                else if (c == "}" || c == "]") { depth--; if (depth == 0) { cl = i; break } }
+            }
+            if (!cl) fail("unbalanced brackets")
+            for (t = cl + 1; t <= n; t++) if (!ws(substr(s, t, 1))) fail("data after the object")
+            if (cnt > 1) fail("key " key " appears more than once")
+            if (cnt == 0) exit 1
+            if (substr(s, v, 1) != "\"") exit 3
+            e = v + 1
+            while (e <= n && substr(s, e, 1) != "\"") { if (substr(s, e, 1) == "\\") e++; e++ }
+            if (e > n) fail("unterminated string")
+            printf "%s", substr(s, v, e - v + 1)
+            exit 0
+        }
+    ' "$_f"
+}
+
 # Boolean form of the above, kept for the #505 settings seed. Usage:
 #   _sandy_json_force_top_true FILE KEY... > NEWFILE
 _sandy_json_force_top_true() {
@@ -16109,6 +16181,9 @@ esac
 # keeping the file mode. It reads regular files only (no link, FIFO or device:
 # a FIFO would block the launch here). An unparseable file is left alone, so
 # Claude Code reports it rather than sandy replacing it.
+# #720: it also deletes Claude Code's fullscreen fallback records, which a
+# new container (a new host to Claude Code) must not inherit (SPECIFICATION.md, pre-trust).
+# Re-measure on Claude Code bumps (steps/19-tui-fullscreen-default.rig.py).
 if _sandy_has_claude && [ -n "${SANDY_WORKSPACE:-}" ]; then
     _cj="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.claude.json"
     if [ -L "$_cj" ]; then
@@ -16146,6 +16221,10 @@ if (d.projects[w].hasTrustDialogAccepted !== true) {
     d.projects[w].hasTrustDialogAccepted = true;
     d.projects[w].hasCompletedProjectOnboarding = true;
     changed = true;
+}
+// #720: exactly these three keys, never a prefix match.
+for (const k of ["fullscreenBootPending", "fullscreenBootStrikes", "fullscreenAutoDisabled"]) {
+    if (Object.prototype.hasOwnProperty.call(d, k)) { delete d[k]; changed = true; }
 }
 if (!changed) process.exit(0);
 const t = f + ".sandy-tmp." + process.pid;
@@ -25110,7 +25189,9 @@ if _sandy_agent_has claude; then
             const prev = readJson(dst);
             if (prev.enabledPlugins) s.enabledPlugins = prev.enabledPlugins;
             const skip = (process.env.SANDY_SKIP_PERMISSIONS || 'true') !== 'false';
-            const defaults = {spinnerTipsEnabled:false, skipDangerousModePermissionPrompt:skip, skipAutoPermissionPrompt:skip, statusLine:{ type:'command', command:'/usr/local/bin/sandy-claude-statusline', padding:0 }};
+            // #720: the fullscreen renderer unless the host chose a tui value (any
+            // value, even null, is the operator's and is kept by the loop below).
+            const defaults = {spinnerTipsEnabled:false, tui:'fullscreen', skipDangerousModePermissionPrompt:skip, skipAutoPermissionPrompt:skip, statusLine:{ type:'command', command:'/usr/local/bin/sandy-claude-statusline', padding:0 }};
             for (const [k,v] of Object.entries(defaults)) { if (!(k in s)) s[k]=v; }
             // #505: while SANDY_SKIP_PERMISSIONS is on, the two prompt-skip keys
             // are MANAGED, not only-if-absent. A host false rode in through the
@@ -25260,6 +25341,7 @@ if _sandy_agent_has claude; then
             # three of these, so the distinction matters. Object-valued //= uses
             # below are unaffected: an object is always truthy.
             (if has("spinnerTipsEnabled") then . else .spinnerTipsEnabled = false end) |
+            (if has("tui") then . else .tui = "fullscreen" end) |
             # #505: MANAGED while skip is on (a host false left the bypass
             # dialog up under --start); only-if-absent while it is off.
             (if $skip == "true" then .skipDangerousModePermissionPrompt = true elif has("skipDangerousModePermissionPrompt") then . else .skipDangerousModePermissionPrompt = false end) |
@@ -25329,16 +25411,41 @@ if _sandy_agent_has claude; then
             # security default that silently varies by what is installed is not a
             # default at all.
             # #126: Claude Code's native sandbox is seeded off here too. This
-            # branch never reads the host settings.json, so nothing can carry a
+            # branch merges nothing from the host settings.json (bar tui, below), so nothing can carry a
             # host true in -- but a seed that differs by installed tools is how
             # the #129 hole looked, so all three branches say the same thing.
             _conn_off="true"
             [ "${SANDY_CLAUDE_CONNECTORS:-0}" = "1" ] && _conn_off="false"
-            if [ "$skip_perm" = "true" ]; then
-                printf '{"spinnerTipsEnabled":false,"skipDangerousModePermissionPrompt":true,"skipAutoPermissionPrompt":true,"disableClaudeAiConnectors":%s,"sandbox":{"enabled":false},"statusLine":{"type":"command","command":"/usr/local/bin/sandy-claude-statusline","padding":0},"permissions":{"defaultMode":"bypassPermissions"}}\n' "$_conn_off" | _sandy_write_atomic "$SEED_SETTINGS"
-            else
-                printf '{"spinnerTipsEnabled":false,"skipDangerousModePermissionPrompt":false,"skipAutoPermissionPrompt":false,"disableClaudeAiConnectors":%s,"sandbox":{"enabled":false},"statusLine":{"type":"command","command":"/usr/local/bin/sandy-claude-statusline","padding":0}}\n' "$_conn_off" | _sandy_write_atomic "$SEED_SETTINGS"
+            # #720: tui is the fullscreen renderer unless the host chose a value.
+            # This branch has no merge, so the one host key it needs is read with
+            # _sandy_json_get_top. Only a plain string is copied (no escaping to
+            # get wrong). Any other host value is the operator's choice sandy
+            # cannot carry, so tui is left out with a warning, never guessed.
+            _tui_frag=',"tui":"fullscreen"'
+            if [ -n "$SEED_HOST_SRC" ] && [ -s "$SEED_HOST_SRC" ]; then
+                _tui_rc=0
+                _tui_v="$(_sandy_json_get_top "$SEED_HOST_SRC" tui 2>&1)" || _tui_rc=$?
+                case "$_tui_rc" in
+                    0)  _tui_in="${_tui_v#\"}"; _tui_in="${_tui_in%\"}"
+                        case "$_tui_in" in
+                            *[!A-Za-z0-9_.:@/+-]*)
+                                _tui_frag=""
+                                warn "host settings.json sets tui to a value sandy cannot copy without node or jq; the sandbox settings.json leaves tui out, so Claude Code uses its own choice. Install node or jq to carry it." ;;
+                            *)  _tui_frag=",\"tui\":$_tui_v" ;;
+                        esac ;;
+                    1)  : ;;
+                    3)  _tui_frag=""
+                        warn "host settings.json sets tui to a value sandy cannot copy without node or jq; the sandbox settings.json leaves tui out, so Claude Code uses its own choice. Install node or jq to carry it." ;;
+                    *)  _tui_frag=""
+                        warn "cannot read tui from the host settings.json without node or jq (${_tui_v:-unknown reason}); the sandbox settings.json leaves tui out." ;;
+                esac
             fi
+            if [ "$skip_perm" = "true" ]; then
+                printf '{"spinnerTipsEnabled":false%s,"skipDangerousModePermissionPrompt":true,"skipAutoPermissionPrompt":true,"disableClaudeAiConnectors":%s,"sandbox":{"enabled":false},"statusLine":{"type":"command","command":"/usr/local/bin/sandy-claude-statusline","padding":0},"permissions":{"defaultMode":"bypassPermissions"}}\n' "$_tui_frag" "$_conn_off" | _sandy_write_atomic "$SEED_SETTINGS"
+            else
+                printf '{"spinnerTipsEnabled":false%s,"skipDangerousModePermissionPrompt":false,"skipAutoPermissionPrompt":false,"disableClaudeAiConnectors":%s,"sandbox":{"enabled":false},"statusLine":{"type":"command","command":"/usr/local/bin/sandy-claude-statusline","padding":0}}\n' "$_tui_frag" "$_conn_off" | _sandy_write_atomic "$SEED_SETTINGS"
+            fi
+            unset _tui_frag _tui_v _tui_rc _tui_in
         fi
     fi
     if [ "$SANDBOX_IS_NEW" = "true" ]; then

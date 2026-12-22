@@ -72,6 +72,9 @@ esac
 # keeping the file mode. It reads regular files only (no link, FIFO or device:
 # a FIFO would block the launch here). An unparseable file is left alone, so
 # Claude Code reports it rather than sandy replacing it.
+# #720: it also deletes Claude Code's fullscreen fallback records, which a
+# new container (a new host to Claude Code) must not inherit (SPECIFICATION.md, pre-trust).
+# Re-measure on Claude Code bumps (steps/19-tui-fullscreen-default.rig.py).
 if _sandy_has_claude && [ -n "${SANDY_WORKSPACE:-}" ]; then
     _cj="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.claude.json"
     if [ -L "$_cj" ]; then
@@ -109,6 +112,10 @@ if (d.projects[w].hasTrustDialogAccepted !== true) {
     d.projects[w].hasTrustDialogAccepted = true;
     d.projects[w].hasCompletedProjectOnboarding = true;
     changed = true;
+}
+// #720: exactly these three keys, never a prefix match.
+for (const k of ["fullscreenBootPending", "fullscreenBootStrikes", "fullscreenAutoDisabled"]) {
+    if (Object.prototype.hasOwnProperty.call(d, k)) { delete d[k]; changed = true; }
 }
 if (!changed) process.exit(0);
 const t = f + ".sandy-tmp." + process.pid;

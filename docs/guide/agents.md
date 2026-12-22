@@ -39,6 +39,14 @@ Two things to know. The mount is a copy, so an in-session token refresh never re
 
 Run `ant auth login` on the host, not in the container — the browser callback cannot reach a port bound inside the sandbox.
 
+## Claude Code's fullscreen renderer (2.15.1)
+
+Claude Code has two renderers. The **fullscreen** one takes over the mouse, so dragging over text selects it inside Claude Code. The **classic** one leaves the mouse to tmux, so the same drag opens tmux's copy mode (a yellow highlight and a `[0/N]` counter) instead.
+
+Sandy seeds `"tui": "fullscreen"` into each sandbox's Claude `settings.json`, **only when your host `~/.claude/settings.json` has no `tui` key**. To keep the classic renderer, set `"tui": "default"` in the host `~/.claude/settings.json`. Any value you set there is copied as it is. That file is also what host Claude Code reads, so the choice applies to both. Without `node` or `jq` on the host, sandy copies a plain string value, and leaves `tui` out with a warning for any other value. Inside a session, `/tui` cannot switch the renderer for good: sandy rebuilds the file from the host's on the next launch.
+
+Claude Code also falls back to the classic renderer by itself after a fullscreen start that dies before it is healthy (a kill under `SANDY_MEM`, a crash), and `"tui": "fullscreen"` does not override that. It records the failure in the sandbox's `.claude.json`, and the record would follow the sandbox into every later container. So each time a container starts, sandy removes Claude Code's three fallback records (`fullscreenBootPending`, `fullscreenBootStrikes`, `fullscreenAutoDisabled`) before any agent runs. A crash loop inside one container is still caught. Measured on Claude Code 2.1.352; if a Claude Code release renames those keys, the clearing stops working without a message.
+
 ## Running Gemini CLI (`SANDY_AGENT=gemini`)
 
 > **Deprecated in 2.10.0; removal in sandy 3.0.0.** Antigravity CLI (`agy`)
