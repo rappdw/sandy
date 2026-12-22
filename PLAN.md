@@ -34,6 +34,8 @@ true when the step is done. How to build it is the planner's job, written to
 | — | **Stop:** the operator released 2.14.0 and bumped `build` to `2.14.1-dev`. Steps 17 and 18 are additive and ship in **2.15.0**, after the operator bumps `build` to `2.15.0-dev` (D19) | | | |
 | 17 | A session waiting on the operator reads `waiting`: a pending question, a plan approval, a declared wait | #703 | — | done |
 | 18 | Claude sessions get the `decide-with-me` skill by default, with `AskUserQuestion` routing hooks | #705 | 17 | done |
+| — | **Stop:** the operator released 2.15.0 and bumped `build` to `2.15.1-dev`. Step 19 ships in **2.15.1** (D22) | | | |
+| 19 | Claude sessions start in the fullscreen renderer unless the operator chose otherwise | #720 | — | todo |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
 existing numbers never move. Only the operator adds a row.
@@ -59,6 +61,7 @@ issues listed here; every other step says `Part of #N`.
 | 16 | #689 | |
 | 17 | #703 | #503 |
 | 18 | #705 | |
+| 19 | #720 | |
 
 ## Decisions
 
@@ -89,6 +92,8 @@ and the records under `decisions/`, are operator decisions too.
 | D18 | Step 18 (#705): `rappdw/thinkkit` is the only source of the `decide-with-me` skill. sandy fetches that one file from thinkkit's latest release at image build, validates it, keeps it current with a check like the agents' (a rebuild only when the file's content changes), and installs it in each Claude sandbox as `decide-with-me`. Nothing is fetched at launch. Two `PreToolUse` hooks on `AskUserQuestion` go in the managed settings, only when the skill is present: a command hook that blocks two or more questions, and a model-judged hook for a single question that is the operator's decision. One config key turns the skill and the hooks off. If the model-judged hook does not work from the managed settings, or judges badly, the step stops and asks; the named fallback is "bounce once". Same record as D17. | DECIDED 2026-12-17 |
 | D19 | Steps 17 and 18 add `detail` values, a config key and an image layer, so they ship in a minor, **2.15.0**: their `since` is 2.15.0 and `schema_version` stays `4`. The operator bumps `build` to `2.15.0-dev` before step 17 (D5). | DECIDED 2026-12-17 |
 | D20 | The off switch for step 18 is `SANDY_CLAUDE_DECIDE`, a bool, default `1`, passive-safe (turning a convenience off loosens nothing). | DECIDED 2026-12-17 |
+| D21 | Step 19 (#720): sandy adds `"tui": "fullscreen"` to the defaults it writes into the seeded Claude `settings.json` **only when the key is absent**, in every writer branch. The operator's value from the host `~/.claude/settings.json` (`"default"` included) always wins, and that is the opt-out: no new sandy config key. sandy does not set `CLAUDE_CODE_NO_FLICKER`, because it would override the operator's `"default"`. If the research shows the setting does not override one of Claude Code's automatic fallbacks, the step stops and asks. | ASSUMED |
+| D22 | Step 19 is a fix (a session must not lose fullscreen to Claude Code's automatic fallback) with no new key, field or flag, so it ships as **2.15.1**. | ASSUMED |
 
 ## Loop settings
 
@@ -859,3 +864,38 @@ both off.
 only when the activity hooks are on, so with `SANDY_CLAUDE_ACTIVITY=0` and
 permission prompts on, the marker prompts. The planner decides whether this step's
 skill changes that (for example, the rule following the skill instead).
+
+## Step 19: Claude sessions start in the fullscreen renderer unless the operator chose otherwise (#720)
+
+**Goal.** A Claude session in a sandbox starts in Claude Code's fullscreen renderer,
+so mouse selection is Claude's own and not tmux copy mode, unless the operator's
+host `~/.claude/settings.json` sets `tui` (D21). Today Claude Code can drop a
+sandbox to the classic renderer on its own, after a failed start, and `/tui` cannot
+switch it back inside a sandy session.
+
+**Research.** Measure in the pty rig, and record the Claude Code version.
+- With `"tui": "fullscreen"` in the user `settings.json` and sandy's launch flags
+  (custom system prompt, tool allowlist, the managed settings), Claude comes up
+  fullscreen. Check it both with a recorded **sticky auto-disable** ("turned off on
+  this machine after repeated failed starts") and with a recorded **fullscreen
+  boot canary** failure ("a previous fullscreen launch on this machine died before
+  it was healthy") in the config dir. Find where each is recorded. If the setting
+  does not override one of them, stop and ask (D21).
+- Inside sandy's tmux, a mouse drag on text in fullscreen is Claude's selection,
+  not tmux copy mode. Note any tmux option it depends on.
+- With `"tui": "default"` in the user settings, Claude starts in the classic
+  renderer (the opt-out works).
+
+**Acceptance.**
+- **Seeded:** with no `tui` key in the host settings, the seeded Claude
+  `settings.json` has `"tui": "fullscreen"`, in every branch that writes it (node,
+  jq, and the no-tool seeds with permission skipping on and off).
+- **Operator wins:** a host `"tui": "default"`, or any other host value, comes
+  through unchanged, in every branch.
+- **Nothing wider:** sandy sets no `CLAUDE_CODE_NO_FLICKER` and adds no config key.
+  A session with no Claude agent is unaffected.
+- **Documents:** SPECIFICATION.md lists `tui` with the seeded defaults (§4, C.2),
+  and `docs/guide/agents.md` says why, and how to opt out from the host settings.
+- **Tests:** a host section for the seeded value and the host value in each
+  branch. A scratch copy that drops the default from any one branch makes its
+  check fail.
