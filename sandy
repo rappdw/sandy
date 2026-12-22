@@ -7826,14 +7826,21 @@ _sandy_lock_is_stale() {
 # On rc 3 _SANDY_LOCK_REAP_PATH names the displaced dir. Callers print; this
 # helper is silent.
 _sandy_lock_reap_stale() {
-    local _l="$1" _m _n=0
+    local _l="$1" _m _n=0 _pred="${2:-_sandy_lock_is_stale}"
     _SANDY_LOCK_REAP_PATH=""
     # Containment: only ever operate on a #14 lock-dir shaped path.
     case "$_l" in
         */.*.lock) : ;;
         *) return 1 ;;
     esac
-    _sandy_lock_is_stale "$_l" || return 1
+    # An optional second argument names the staleness predicate (the image
+    # build lock, #727, records a start beside its pid). Only the two known
+    # predicates are accepted.
+    case "$_pred" in
+        _sandy_lock_is_stale|_sandy_image_lock_is_stale) : ;;
+        *) return 1 ;;
+    esac
+    "$_pred" "$_l" || return 1
     # A leftover $M (same pid, earlier crashed run) would make `mv $L $M`
     # move $L INTO it -- pick a name that does not exist.
     _m="$_l.reap.$$"
@@ -7842,7 +7849,7 @@ _sandy_lock_reap_stale() {
         _m="$_l.reap.$$.$_n"
     done
     mv "$_l" "$_m" 2>/dev/null || return 4
-    if _sandy_lock_is_stale "$_m"; then
+    if "$_pred" "$_m"; then
         case "$_m" in
             "$_l".reap.*) rm -rf "$_m" ;;
         esac
@@ -23620,19 +23627,220 @@ _sandy_parent_image_id() {
     docker image inspect -f '{{.Id}}' "$_from" 2>/dev/null || printf 'absent'
 }
 
+# --- Single-flight image builds (2.16.0, #727) -----------------------------
+# Two sandy processes that find the same image stale must build it once. Each
+# build phase takes a per-image mkdir lock, $SANDY_HOME/build-locks/.<key>.lock,
+# only when it is about to build (an up-to-date launch never touches one). A
+# second process waits (bounded, wall clock), then re-reads the hash file and
+# the builder record (.<key>.built: pid, lock taken, finished, start) and uses
+# the image the first built. The lock holds owner: line 1 the pid, line 2 its
+# start (_sandy_self_start), written with noclobber. A holder that is gone, or
+# whose pid is now another process, is taken over through
+# _sandy_lock_reap_stale; an owner-less lock after 5 s likewise. It is released
+# by an EXIT trap (bash runs it for TERM, HUP and INT too), only in the process
+# that took it (a subshell has the parent pid in $$ and may run its traps).
+# The wait is _SANDY_BUILD_LOCK_WAIT_S seconds (tests only, never a config key).
+case "${_SANDY_BUILD_LOCK_WAIT_S:-}" in ''|*[!0-9]*) _SANDY_BUILD_LOCK_WAIT_S=1800 ;; esac
+_SANDY_IMGLOCK_HELD=""
+_SANDY_IMGLOCK_ME=""
+_SANDY_IMGLOCK_ACQ=0
+_SANDY_IMGLOCK_WAITED=false
+_SANDY_IMGLOCK_HOLDER=""
+_SANDY_IMGLOCK_BUILDER=""
+_sandy_image_lock_key() {   # $1 = image  $2 = variable
+    local _k="${1//[!A-Za-z0-9._-]/_}"
+    printf -v "$2" '%s' "$_k"
+}
+# Stale when the recorded pid is gone or is another process now; a lock with
+# no recorded pid only while the caller has seen it owner-less for 5 s.
+_sandy_image_lock_is_stale() {   # $1 = lock dir
+    local _p _s
+    _sandy_hold_read_owner "$1/owner" _p _s
+    case "$_p" in
+        ''|*[!0-9]*) [ "${_SANDY_IMGLOCK_OWNERLESS_OK:-}" = 1 ]; return ;;
+    esac
+    ! _sandy_pid_alive "$_p" "$_s"
+}
+_sandy_image_lock() {   # $1 = image; returns holding the lock, or exits 1
+    local _il_key _il_dir _il_me _il_end _il_t0 _il_hb=60 _il_p _il_s _il_said="" _il_own="" _il_rc _il_again
+    _SANDY_IMGLOCK_WAITED=false; _SANDY_IMGLOCK_HOLDER=""
+    _sandy_image_lock_key "$1" _il_key
+    if ! _sandy_hold_mkdir "$SANDY_HOME/build-locks"; then
+        error "Cannot use $SANDY_HOME/build-locks (it must be a directory sandy can write)."
+        _sandy_daemon_fatal
+        exit 1
+    fi
+    _il_dir="$SANDY_HOME/build-locks/.$_il_key.lock"
+    _sandy_self_start _il_me
+    _il_t0=$SECONDS
+    _il_end=$((SECONDS + _SANDY_BUILD_LOCK_WAIT_S))
+    while :; do
+        _il_again=false
+        if mkdir "$_il_dir" 2>/dev/null; then
+            if ( set -C; printf '%s\n%s\n' "$$" "$_il_me" > "$_il_dir/owner" ) 2>/dev/null; then
+                _SANDY_IMGLOCK_HELD="$_il_dir"; _SANDY_IMGLOCK_ME="$_il_me"
+                _SANDY_IMGLOCK_ACQ="${EPOCHSECONDS:-0}"
+                trap '_sandy_image_unlock' EXIT
+                return 0
+            fi
+            # Another process owner landed in the directory this one made (a
+            # reaper race): it is not ours, and not ours to delete.
+        fi
+        _sandy_hold_read_owner "$_il_dir/owner" _il_p _il_s
+        if [ ! -d "$_il_dir" ]; then
+            _il_own=""
+            _il_again=true
+        else
+            case "$_il_p" in
+                ''|*[!0-9]*)
+                    _SANDY_IMGLOCK_WAITED=true
+                    [ -n "$_il_own" ] || _il_own=$SECONDS
+                    if [ $((SECONDS - _il_own)) -ge 5 ]; then
+                        _SANDY_IMGLOCK_OWNERLESS_OK=1
+                        _il_rc=0; _sandy_lock_reap_stale "$_il_dir" _sandy_image_lock_is_stale || _il_rc=$?
+                        unset _SANDY_IMGLOCK_OWNERLESS_OK
+                        case "$_il_rc" in
+                            0) warn "Taking over the build lock for $1: it has recorded no holder for 5s ($_il_dir)."; _il_again=true; _il_own="" ;;
+                            3) warn "The build lock for $1 was re-taken while sandy checked it; the copy it moved is at ${_SANDY_LOCK_REAP_PATH:-?}." ;;
+                        esac
+                    fi ;;
+                *)
+                    _il_own=""
+                    if _sandy_pid_alive "$_il_p" "$_il_s"; then
+                        _SANDY_IMGLOCK_WAITED=true; _SANDY_IMGLOCK_HOLDER="$_il_p"
+                        if [ "$_il_said" != "$_il_p" ]; then
+                            _il_said="$_il_p"
+                            info "Waiting for sandy (pid $_il_p) to finish building $1..."
+                        elif [ $((SECONDS - _il_t0)) -ge "$_il_hb" ]; then
+                            info "Still waiting for sandy (pid $_il_p) to finish building $1 ($((SECONDS - _il_t0))s)..."
+                            _il_hb=$((_il_hb + 60))
+                        fi
+                    else
+                        _il_rc=0; _sandy_lock_reap_stale "$_il_dir" _sandy_image_lock_is_stale || _il_rc=$?
+                        case "$_il_rc" in
+                            0)
+                                if kill -0 "$_il_p" 2>/dev/null; then
+                                    warn "Taking over the build lock for $1: pid $_il_p now belongs to another process ($_il_dir)."
+                                else
+                                    warn "Taking over the build lock for $1: its holder, sandy pid $_il_p, is no longer running ($_il_dir)."
+                                fi
+                                _il_again=true ;;
+                            3) warn "The build lock for $1 was re-taken while sandy checked it; the copy it moved is at ${_SANDY_LOCK_REAP_PATH:-?}." ;;
+                        esac
+                    fi ;;
+            esac
+        fi
+        if [ "$SECONDS" -ge "$_il_end" ]; then
+            if [ -n "$_SANDY_IMGLOCK_HOLDER" ]; then _il_p="pid $_SANDY_IMGLOCK_HOLDER"; else _il_p="no holder recorded"; fi
+            error "Gave up waiting for sandy ($_il_p) to finish building $1 after ${_SANDY_BUILD_LOCK_WAIT_S}s; not building it alongside."
+            error "  If no sandy is building it, remove the lock and retry: rm -rf '$_il_dir'"
+            _sandy_daemon_fatal
+            exit 1
+        fi
+        [ "$_il_again" = true ] || sleep 0.5
+    done
+}
+# Releases what this process holds; always 0. Only the process that took the
+# lock (a subshell shares $$ and may run the parent traps), and only while the
+# owner file still names it (a lock taken over from a stopped process is not
+# its to remove).
+_sandy_image_unlock() {
+    local _iu_p _iu_s
+    [ "$BASHPID" = "$$" ] || return 0
+    [ -n "${_SANDY_IMGLOCK_HELD:-}" ] || return 0
+    _sandy_hold_read_owner "$_SANDY_IMGLOCK_HELD/owner" _iu_p _iu_s
+    if [ "$_iu_p" = "$$" ] && [ "$_iu_s" = "$_SANDY_IMGLOCK_ME" ]; then
+        case "$_SANDY_IMGLOCK_HELD" in
+            "$SANDY_HOME"/build-locks/.*.lock) rm -rf "$_SANDY_IMGLOCK_HELD" ;;
+        esac
+    fi
+    _SANDY_IMGLOCK_HELD=""
+    trap - EXIT
+    return 0
+}
+_sandy_build_gen_file() {   # $1 = image  $2 = variable
+    local _gk
+    _sandy_image_lock_key "$1" _gk
+    printf -v "$2" '%s/build-locks/.%s.built' "$SANDY_HOME" "$_gk"
+}
+# The last successful build of an image by a sandy holding its lock, one line:
+# <pid> <lock taken, epoch> <finished, epoch> <start of that pid>. Builtins
+# only, so the up-to-date path pays nothing for reading it.
+_sandy_build_gen_read() {   # $1 = image  $2 = variable ("" when none)
+    local _gf _gl=""
+    _sandy_build_gen_file "$1" _gf
+    { IFS= read -r _gl; } 2>/dev/null < "$_gf" || true
+    printf -v "$2" '%s' "$_gl"
+}
+# After a successful build, under the lock: mktemp + mv, never through a link.
+_sandy_build_gen_write() {   # $1 = image
+    local _gf _tmp=""
+    _sandy_build_gen_file "$1" _gf
+    [ -L "$_gf" ] && rm -f "$_gf"
+    if [ ! -e "$_gf" ] || [ -f "$_gf" ]; then
+        if _tmp="$(mktemp "$SANDY_HOME/build-locks/.built.XXXXXX" 2>/dev/null)" \
+            && printf '%s %s %s %s\n' "$$" "${_SANDY_IMGLOCK_ACQ:-0}" "${EPOCHSECONDS:-0}" "${_SANDY_IMGLOCK_ME:-}" > "$_tmp" \
+            && mv -f "$_tmp" "$_gf"; then
+            return 0
+        fi
+    fi
+    [ -z "$_tmp" ] || rm -f "$_tmp"
+    warn "Could not record the $1 build in $_gf; a launch waiting for it may build it again."
+    return 0
+}
+# True when another sandy built image $1 since GEN0 (this phase's read of the
+# record), left hash file $3 holding $4, and the image exists. Under --rebuild
+# the build must also have started (its lock was taken) after this process
+# did: a build that began earlier may predate what --rebuild is meant to
+# replace, so it is built again, after that one, never alongside it. Both
+# times are this sandy's own clock (EPOCHSECONDS), so no ps reading is
+# involved; when either is unknown it builds. Sets _SANDY_IMGLOCK_BUILDER.
+_sandy_image_built_meanwhile() {   # $1 = image  $2 = GEN0  $3 = hash file  $4 = hash
+    local _bg _bp _bacq _bfin _brest _bh=""
+    _SANDY_IMGLOCK_BUILDER=""
+    _sandy_build_gen_read "$1" _bg
+    [ -n "$_bg" ] && [ "$_bg" != "$2" ] || return 1
+    read -r _bp _bacq _bfin _brest <<< "$_bg" || true
+    case "$_bp" in ''|*[!0-9]*) return 1 ;; esac
+    [ -f "$3" ] || return 1
+    { IFS= read -r _bh; } 2>/dev/null < "$3" || true
+    [ "$_bh" = "$4" ] || return 1
+    if [ "${SANDY_REBUILD:-false}" = true ]; then
+        case "$_bacq" in ''|*[!0-9]*) return 1 ;; esac
+        case "${_SANDY_PROC_T0:-}" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$_bacq" -gt "$_SANDY_PROC_T0" ] || return 1
+    fi
+    docker image inspect "$1" >/dev/null 2>&1 || return 1
+    _SANDY_IMGLOCK_BUILDER="$_bp"
+}
+# The line that replaces a phase's up-to-date message when it reuses a build.
+_sandy_image_reused_msg() {   # $1 = label
+    if [ "$_SANDY_IMGLOCK_WAITED" = true ]; then
+        info "$1 up to date (sandy pid $_SANDY_IMGLOCK_BUILDER built it while this launch waited)."
+    else
+        info "$1 up to date (sandy pid $_SANDY_IMGLOCK_BUILDER built it meanwhile)."
+    fi
+}
+
 # Phase 1: Base image (language runtimes — rebuilds rarely)
 BASE_HASH="$(cat "$SANDY_HOME/Dockerfile.base" | sha256)"; BASE_HASH="${BASE_HASH%% *}"
 BASE_HASH_FILE="$SANDY_HOME/.base_build_hash"
 BASE_REBUILT=false
+_sandy_build_gen_read "$BASE_IMAGE_NAME" _base_gen0
 if [ ! -f "$BASE_HASH_FILE" ] || [ "$(cat "$BASE_HASH_FILE")" != "$BASE_HASH" ] || ! docker image inspect "$BASE_IMAGE_NAME" &>/dev/null; then
-    if _sandy_build_allowed "$BASE_IMAGE_NAME" "base image"; then
+    _sandy_image_lock "$BASE_IMAGE_NAME"
+    if _sandy_image_built_meanwhile "$BASE_IMAGE_NAME" "$_base_gen0" "$BASE_HASH_FILE" "$BASE_HASH"; then
+        _sandy_image_reused_msg "Base image"
+    elif _sandy_build_allowed "$BASE_IMAGE_NAME" "base image"; then
         info "Building base image (language runtimes) — this may take several minutes on first run..."
         _old_base_id="$(docker image inspect -f '{{.Id}}' "$BASE_IMAGE_NAME" 2>/dev/null || true)"
         docker build ${_BASE_BUILD_Q[@]+"${_BASE_BUILD_Q[@]}"} --no-cache --pull --label sandy.managed=1 -t "$BASE_IMAGE_NAME" -f "$SANDY_HOME/Dockerfile.base" "$SANDY_HOME"
         echo "$BASE_HASH" > "$BASE_HASH_FILE"
+        _sandy_build_gen_write "$BASE_IMAGE_NAME"
         BASE_REBUILT=true
         _sandy_prune_old_image "$_old_base_id" "$BASE_IMAGE_NAME"
     fi
+    _sandy_image_unlock
 else
     info "Base image up to date."
 fi
@@ -23654,8 +23862,12 @@ if [ "$_SANDY_PROXY_ON" = true ]; then
     PROXY_HASH="$(sha256 < "$SANDY_HOME/Dockerfile.proxy" | cut -d' ' -f1)"
     PROXY_HASH_FILE="$SANDY_HOME/.build_hash_proxy"
     _proxy_built=false
+    _sandy_build_gen_read "$PROXY_IMAGE_NAME" _proxy_gen0
     if [ ! -f "$PROXY_HASH_FILE" ] || [ "$(cat "$PROXY_HASH_FILE")" != "$PROXY_HASH" ] || ! docker image inspect "$PROXY_IMAGE_NAME" &>/dev/null; then
-        if _sandy_build_allowed "$PROXY_IMAGE_NAME" "egress proxy image"; then
+        _sandy_image_lock "$PROXY_IMAGE_NAME"
+        if _sandy_image_built_meanwhile "$PROXY_IMAGE_NAME" "$_proxy_gen0" "$PROXY_HASH_FILE" "$PROXY_HASH"; then
+            _sandy_image_reused_msg "Egress proxy image"
+        elif _sandy_build_allowed "$PROXY_IMAGE_NAME" "egress proxy image"; then
         # Build context: for the local-checkout path (generate_dockerfile_proxy
         # emitted a `COPY proxy …` Dockerfile), stage just proxy/ into a clean
         # dir so the daemon receives a small, source-only context — never
@@ -23686,9 +23898,11 @@ if [ "$_SANDY_PROXY_ON" = true ]; then
             --label "sandy.proxy_epoch=${_SANDY_PROXY_EPOCH:-}" \
             -t "$PROXY_IMAGE_NAME" -f "$SANDY_HOME/Dockerfile.proxy" "$_proxy_ctx"
         echo "$PROXY_HASH" > "$PROXY_HASH_FILE"
+        _sandy_build_gen_write "$PROXY_IMAGE_NAME"
         _proxy_built=true
         _sandy_prune_old_image "$_old_proxy_id" "$PROXY_IMAGE_NAME"
         fi
+        _sandy_image_unlock
     else
         info "Egress proxy image up to date."
     fi
@@ -23709,6 +23923,7 @@ fi
 # cannot answer, so the key never moves from one launch to the next by itself.
 BUILD_HASH="$( { cat "$DOCKERFILE_PATH" "$SANDY_HOME/entrypoint.sh" "$SANDY_HOME/user-setup.sh" "$SANDY_HOME/tmux.conf"; printf 'parent:%s\n' "$(_sandy_parent_image_id "$DOCKERFILE_PATH")"; } | sha256)"; BUILD_HASH="${BUILD_HASH%% *}"
 HASH_FILE="$SANDY_HOME/$BUILD_HASH_FILE_NAME"
+_sandy_build_gen_read "$IMAGE_NAME" _agent_gen0
 NEEDS_BUILD=false
 if [ ! -f "$HASH_FILE" ] || [ "$(cat "$HASH_FILE")" != "$BUILD_HASH" ] || [ "$BASE_REBUILT" = true ] || ! docker image inspect "$IMAGE_NAME" &>/dev/null; then
     NEEDS_BUILD=true
@@ -23952,7 +24167,13 @@ if [ "$_sandy_run_update_checks" = true ]; then
 fi
 
 if [ "$NEEDS_BUILD" = true ]; then
-    if [ "$BASE_REBUILT" = false ] && docker image inspect "$IMAGE_NAME" >/dev/null 2>&1 && _sandy_build_fail_recent; then
+    _sandy_image_lock "$IMAGE_NAME"
+    if _sandy_image_built_meanwhile "$IMAGE_NAME" "$_agent_gen0" "$HASH_FILE" "$BUILD_HASH"; then
+        _sandy_image_reused_msg "Sandbox image"
+        # Not a rebuild of this launch: the skills and project phases must not
+        # force a --no-cache rebuild of their own on its account.
+        NEEDS_BUILD=false
+    elif [ "$BASE_REBUILT" = false ] && docker image inspect "$IMAGE_NAME" >/dev/null 2>&1 && _sandy_build_fail_recent; then
         _SANDY_BUILD_BACKOFF_NOTE="The $IMAGE_NAME rebuild failed $((_SANDY_BUILD_FAIL_AGO / 60)) min ago (docker build exit $_SANDY_BUILD_FAIL_RC); it is retried in $(( (_SANDY_BUILD_FAIL_LEFT + 59) / 60 )) min, or now with sandy --rebuild."
         warn "Skipping the agent image rebuild: $_SANDY_BUILD_BACKOFF_NOTE"
         warn "  Continuing on the existing image."
@@ -23970,6 +24191,7 @@ if [ "$NEEDS_BUILD" = true ]; then
         docker build -q --no-cache --label sandy.managed=1 -t "$IMAGE_NAME" -f "$DOCKERFILE_PATH" "$SANDY_HOME" || _agent_build_rc=$?
         if [ "$_agent_build_rc" -eq 0 ]; then
             echo "$BUILD_HASH" > "$HASH_FILE"
+            _sandy_build_gen_write "$IMAGE_NAME"
             _sandy_build_fail_remove "$(_sandy_build_fail_file)"
             _sandy_prune_old_image "$_old_agent_id" "$IMAGE_NAME"
         elif [ -n "$_old_agent_id" ]; then
@@ -23991,6 +24213,7 @@ if [ "$NEEDS_BUILD" = true ]; then
             exit 1
         fi
     fi
+    _sandy_image_unlock
 else
     info "Sandbox image up to date."
 fi
@@ -24352,6 +24575,7 @@ if [ -n "${SANDY_SKILL_PACKS:-}" ]; then
         SKILLS_BASE_HASH="$( { cat "$SANDY_HOME/Dockerfile.skills-base"; printf 'parent:%s\n' "$(_sandy_parent_image_id "$SANDY_HOME/Dockerfile.skills-base")"; } | sha256 | cut -d' ' -f1)"
         SKILLS_BASE_HASH_FILE="$SANDY_HOME/.skills_base_build_hash"
 
+        _sandy_build_gen_read "$SKILLS_BASE_IMAGE" _skb_gen0
         SKILLS_BASE_NEEDS_BUILD=false
         if [ ! -f "$SKILLS_BASE_HASH_FILE" ] \
                 || [ "$(cat "$SKILLS_BASE_HASH_FILE")" != "$SKILLS_BASE_HASH" ] \
@@ -24361,12 +24585,18 @@ if [ -n "${SANDY_SKILL_PACKS:-}" ]; then
         fi
 
         if [ "$SKILLS_BASE_NEEDS_BUILD" = true ]; then
-            if _sandy_build_allowed "$SKILLS_BASE_IMAGE" "skill-pack base image"; then
+            _sandy_image_lock "$SKILLS_BASE_IMAGE"
+            if _sandy_image_built_meanwhile "$SKILLS_BASE_IMAGE" "$_skb_gen0" "$SKILLS_BASE_HASH_FILE" "$SKILLS_BASE_HASH"; then
+                _sandy_image_reused_msg "Skill pack base image"
+                SKILLS_BASE_NEEDS_BUILD=false
+            elif _sandy_build_allowed "$SKILLS_BASE_IMAGE" "skill-pack base image"; then
             info "Building skill pack base image (Playwright + Chromium)..."
             docker build --label sandy.managed=1 -t "$SKILLS_BASE_IMAGE" \
                 -f "$SANDY_HOME/Dockerfile.skills-base" "$SANDY_HOME"
             echo "$SKILLS_BASE_HASH" > "$SKILLS_BASE_HASH_FILE"
+            _sandy_build_gen_write "$SKILLS_BASE_IMAGE"
             fi
+            _sandy_image_unlock
         else
             info "Skill pack base image up to date."
         fi
@@ -24383,6 +24613,7 @@ if [ -n "${SANDY_SKILL_PACKS:-}" ]; then
     SKILLS_BUILD_HASH="$( { cat "$SANDY_HOME/Dockerfile.skills"; printf 'parent:%s\n' "$(_sandy_parent_image_id "$SANDY_HOME/Dockerfile.skills")"; } | sha256 | cut -d' ' -f1)"
     SKILLS_HASH_FILE="$SANDY_HOME/.skills_build_hash"
 
+    _sandy_build_gen_read "$SKILLS_IMAGE_NAME" _sk_gen0
     SKILLS_NEEDS_BUILD=false
     if [ ! -f "$SKILLS_HASH_FILE" ] \
             || [ "$(cat "$SKILLS_HASH_FILE")" != "$SKILLS_BUILD_HASH" ] \
@@ -24393,13 +24624,18 @@ if [ -n "${SANDY_SKILL_PACKS:-}" ]; then
     fi
 
     if [ "$SKILLS_NEEDS_BUILD" = true ]; then
-        if _sandy_build_allowed "$SKILLS_IMAGE_NAME" "skill-pack image"; then
+        _sandy_image_lock "$SKILLS_IMAGE_NAME"
+        if _sandy_image_built_meanwhile "$SKILLS_IMAGE_NAME" "$_sk_gen0" "$SKILLS_HASH_FILE" "$SKILLS_BUILD_HASH"; then
+            _sandy_image_reused_msg "Skill pack image"
+        elif _sandy_build_allowed "$SKILLS_IMAGE_NAME" "skill-pack image"; then
         info "Building skill pack image (${SANDY_SKILL_PACKS})..."
         docker build --no-cache --label sandy.managed=1 -t "$SKILLS_IMAGE_NAME" \
             -f "$SANDY_HOME/Dockerfile.skills" "$SANDY_HOME"
         echo "$SKILLS_BUILD_HASH" > "$SKILLS_HASH_FILE"
+        _sandy_build_gen_write "$SKILLS_IMAGE_NAME"
         SKILLS_REBUILT=true
         fi
+        _sandy_image_unlock
     else
         info "Skill pack image up to date."
     fi
