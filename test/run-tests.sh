@@ -45081,6 +45081,183 @@ unset _S293_D _S293_URL _S293_B1 _S293_B3 _S293_B5 _S293_SHA1 _S293_SHA3 _S293_S
 unset -f _s293_body _s293_sha _s293_env _s293_run _s293_builds _s293_hits _s293_blk _s293_bad _s293_cache_case
 echo ""
 
+section "§294: the Claude sandbox settings.json carries tui fullscreen unless the host chose a value, in the node, jq and no-tool branches; sandy sets no renderer env and no key (#720)"
+# ============================================================
+# Claude Code's classic renderer leaves a mouse drag to tmux (copy mode), the
+# fullscreen renderer takes the mouse itself. Every sandbox settings.json gets
+# "tui": "fullscreen" only when absent, so the operator's host value wins.
+# Run for real: sandy's whole seeding block is extracted and run once per
+# branch under a PATH farm that has, or lacks, node and jq (the only fake), and
+# the settings.json it leaves is read back. Claude Code's own reaction is
+# measured by steps/19-tui-fullscreen-default.rig.py, not here.
+_fx_a6
+_fx_schema
+_S294_DIR="$(cd "$(mktemp -d)" && pwd -P)"
+_S294_BLOCK="$(awk '/^if _sandy_agent_has claude; then$/{b=$0; getline; if ($0 ~ /SEED_SETTINGS=/) {f=1; print b}} f{print} f&&/^fi  # end Claude settings seeding/{exit}' "$SANDY_SCRIPT")"
+_S294_HELPERS="$(sed -n '/^# --- Host-to-container handoff (#400)/,/^# Merge JSON keys into a file/p' "$SANDY_SCRIPT" | sed '$d')"
+check "§294(0) extracted the seeding block and the helpers, and the helpers hold _sandy_json_get_top (mutation: a rename empties them and every check below goes vacuous)" \
+    bash -c 'printf "%s" "$1" | grep -q "node -e" && printf "%s" "$1" | grep -q "command -v jq" && printf "%s" "$1" | grep -q "end Claude settings seeding" && printf "%s" "$2" | grep -q "^_sandy_json_get_top()" && printf "%s" "$1" | grep -q "_sandy_json_get_top"' _ "$_S294_BLOCK" "$_S294_HELPERS"
+# _s294_seed <node|jq|none> <host body or ""> <skip true|false> <tag> [agent_has rc] -> settings.json on stdout; warnings in $_S294_DIR/warn.<tag>
+_s294_seed() {
+    local _c _b _x
+    _c="$(mktemp -d "$_S294_DIR/c.XXXXXX")"; _b="$_c/bin"
+    mkdir -p "$_b" "$_c/home/.claude" "$_c/sb/claude"
+    for _x in mv rm cp cat mktemp readlink awk sed tr cmp; do ln -s "$(command -v "$_x")" "$_b/$_x"; done
+    [ "$1" = none ] || ln -s "$(command -v "$1")" "$_b/$1"
+    [ "$1" = node ] && ln -s "$(command -v jq)" "$_b/jq"
+    [ -z "$2" ] || printf '%s\n' "$2" > "$_c/home/.claude/settings.json"
+    env -i PATH="$_b" HOME="$_c/home" SANDBOX_DIR="$_c/sb" SANDY_SKIP_PERMISSIONS="$3" HAS_RC="${5:-0}" "$BASH" -c '
+        _sandy_agent_has() { return "$HAS_RC"; }
+        info() { :; }; warn() { printf "[sandy] WARN: %s\n" "$*" >&2; }
+        SANDBOX_IS_NEW=false
+        eval "$2"
+        _sandy_launch_id=test
+        eval "$1"
+        _sandy_stage_commit "$SANDBOX_DIR/claude/settings.json"
+        _sandy_launch_apply_staged "$SANDBOX_DIR"
+        cat "$SANDBOX_DIR/claude/settings.json"
+    ' _ "$_S294_BLOCK" "$_S294_HELPERS" 2>"$_S294_DIR/warn.$4" || true
+}
+_s294_q() { printf '%s' "$1" | jq -c "$2" 2>/dev/null || echo "PARSE-ERROR"; }
+if ! command -v jq >/dev/null 2>&1; then
+    skip "§294 needs jq to read the seeded settings.json"
+else
+    for _t in node jq; do
+        if ! command -v "$_t" >/dev/null 2>&1; then skip "§294($_t branch) needs $_t"; continue; fi
+        _S294_NEW="$(_s294_seed "$_t" "" true "new-$_t")"
+        _S294_LIGHT="$(_s294_seed "$_t" '{"theme":"light"}' true "light-$_t")"
+        check "§294(1:$_t) no host file: tui is fullscreen (mutation: drop it from the seed)" \
+            test "$(_s294_q "$_S294_NEW" '.tui')" = '"fullscreen"'
+        check "§294(1b:$_t) a host file without tui: tui is fullscreen and the host key survives" \
+            test "$(_s294_q "$_S294_LIGHT" '[.tui, .theme]')" = '["fullscreen","light"]'
+        for _v in '"default"' '"fullscreen"' '"other-value"' 'null' 'false' '{"x":1}'; do
+            _S294_OP="$(_s294_seed "$_t" "{\"tui\":$_v,\"theme\":\"light\"}" true "op-$_t")"
+            check "§294(2:$_t) a host tui of $_v comes through exactly (mutation: overwrite it, or use //=)" \
+                test "$(_s294_q "$_S294_OP" '.tui')" = "$_v"
+        done
+    done
+    for _skip in true false; do
+        _S294_N="$(_s294_seed none "" "$_skip" "none-new-$_skip")"
+        check "§294(1:none-$_skip) the no-tool seed (SANDY_SKIP_PERMISSIONS=$_skip, no host file): valid JSON with tui fullscreen (mutation: drop the fragment from this printf)" \
+            test "$(_s294_q "$_S294_N" '[.tui, .spinnerTipsEnabled]')" = '["fullscreen",false]'
+        _S294_N="$(_s294_seed none '{"theme":"light"}' "$_skip" "none-light-$_skip")"
+        check "§294(1c:none-$_skip) a host file with no tui: fullscreen" \
+            test "$(_s294_q "$_S294_N" '.tui')" = '"fullscreen"'
+        _S294_N="$(_s294_seed none '{"tui":"default","theme":"light"}' "$_skip" "none-def-$_skip")"
+        check "§294(2:none-$_skip) a host tui of default is copied (mutation: ignore the host)" \
+            test "$(_s294_q "$_S294_N" '.tui')" = '"default"'
+        _S294_N="$(_s294_seed none '{"a":{"tui":"default"}}' "$_skip" "none-nest-$_skip")"
+        check "§294(2b:none-$_skip) a nested tui is not the operator's choice: fullscreen" \
+            test "$(_s294_q "$_S294_N" '.tui')" = '"fullscreen"'
+        for _v in '5' '"a b"' '{"x":1}'; do
+            _S294_N="$(_s294_seed none "{\"tui\":$_v}" "$_skip" "none-odd-$_skip")"
+            check "§294(2c:none-$_skip) a host tui of $_v cannot be copied: valid JSON without tui, and a warning naming tui" \
+                bash -c 'test "$(printf "%s" "$1" | jq -c "has(\"tui\")")" = false && grep -q "WARN: .*tui" "$2"' _ "$_S294_N" "$_S294_DIR/warn.none-odd-$_skip"
+        done
+        _S294_N="$(_s294_seed none '{"tui":"default","tui":"x"}' "$_skip" "none-dup-$_skip")"
+        check "§294(2d:none-$_skip) a duplicated tui is refused: no tui, and a warning naming the reading failure" \
+            bash -c 'test "$(printf "%s" "$1" | jq -c "has(\"tui\")")" = false && grep -q "WARN: cannot read tui from the host settings.json" "$2"' _ "$_S294_N" "$_S294_DIR/warn.none-dup-$_skip"
+    done
+    # (3) nothing wider: no Claude agent, no settings.json
+    _S294_NC="$(_s294_seed jq '{"theme":"light"}' true none-claude 1)"
+    check "§294(3) a session without Claude seeds no settings.json" \
+        test -z "$_S294_NC"
+    # (4) no renderer env var, no key
+    _a6_launch s294 SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6
+    _S294_ARGS="$(_a6_agent_args s294)"
+    check "§294(4a) the agent docker run exists, and no argument names CLAUDE_CODE_NO_FLICKER" \
+        bash -c '[ -f "$1" ] && ! grep -q CLAUDE_CODE_NO_FLICKER "$1"' _ "$_S294_ARGS"
+    check "§294(4b) neither sandy nor the regenerated user-setup template sets CLAUDE_CODE_NO_FLICKER outside comments, and the schema has no TUI, FULLSCREEN or FLICKER key" \
+        bash -c '! grep -v "^[[:space:]]*#" "$1" | grep -q "CLAUDE_CODE_NO_FLICKER" && ! grep -v "^[[:space:]]*#" "$2" | grep -q "CLAUDE_CODE_NO_FLICKER" && ! grep -Eq "\"(SANDY_)?[A-Z_]*(TUI|FULLSCREEN|FLICKER)[A-Z_]*\"" "$3"' _ "$SANDY_SCRIPT" "$(cd "$(dirname "$0")/.." && pwd)/templates/user-setup.sh.tmpl" "$_SCHEMA_CACHE"
+fi
+# (5) _sandy_json_get_top
+eval "$(sed -n '/^_sandy_json_get_top() {/,/^}/p' "$SANDY_SCRIPT")"
+_s294_get() {   # $1 = file body -> "rc|stdout|stderr"
+    local _f="$_S294_DIR/get.json" _o _e _r=0
+    printf '%s' "$1" > "$_f"
+    _o="$(_sandy_json_get_top "$_f" "${2:-tui}" 2>"$_S294_DIR/get.err")" || _r=$?
+    _e="$(cat "$_S294_DIR/get.err")"
+    cmp -s "$_f" <(printf '%s' "$1") || _e="$_e FILE-MODIFIED"
+    printf '%s|%s|%s' "$_r" "$_o" "$_e"
+}
+check "§294(5a) a string value: rc 0 and the raw token, quotes included" \
+    test "$(_s294_get '{"a":1, "tui" : "default" ,"b":2}')" = '0|"default"|'
+check "§294(5b) the token is raw: an escape is not decoded" \
+    test "$(_s294_get '{"tui":"a\"b"}')" = '0|"a\"b"|'
+check "§294(5c) absent: rc 1, nothing" \
+    test "$(_s294_get '{"theme":"x"}')" = '1||'
+check "§294(5d) only nested: rc 1 (mutation: count nested keys)" \
+    test "$(_s294_get '{"a":{"tui":"default"},"b":["tui"]}')" = '1||'
+for _v in '5' 'true' 'null' '{"x":1}' '["a"]'; do
+    check "§294(5e) a non-string value $_v: rc 3, nothing" \
+        test "$(_s294_get "{\"tui\":$_v}")" = '3||'
+done
+check "§294(5f) a duplicated key: rc 2 with the reason" \
+    bash -c '[[ "$1" == 2\|\|*"more than once"* ]]' _ "$(_s294_get '{"tui":"a","tui":"b"}')"
+check "§294(5g) malformed input: rc 2 with a reason, and the file is untouched" \
+    bash -c '[[ "$1" == 2\|\|*[a-z]* && "$1" != *FILE-MODIFIED* ]]' _ "$(_s294_get '{"tui":"a"')"
+check "§294(5h) data after the object: rc 2" \
+    bash -c '[[ "$1" == 2\|\|*"data after"* ]]' _ "$(_s294_get '{"tui":"a"} x')"
+check "§294(5i) a top-level key with an escape: rc 2" \
+    bash -c '[[ "$1" == 2\|\|*"escape"* ]]' _ "$(_s294_get '{"t\u0075i":"a"}')"
+check "§294(5j) a bad key name: rc 2" \
+    bash -c '[[ "$1" == 2\|\|*"bad key"* ]]' _ "$(_s294_get '{"tui":"a"}' 'a-b')"
+_a6_done
+rm -rf "$_S294_DIR"
+unset _S294_DIR _S294_BLOCK _S294_HELPERS _S294_NEW _S294_LIGHT _S294_OP _S294_N _S294_NC _S294_ARGS _t _v _skip
+unset -f _s294_seed _s294_q _s294_get _sandy_json_get_top
+echo ""
+
+section "§295: the container drops Claude Code's three fullscreen fallback records from .claude.json before any agent starts (#720)"
+# ============================================================
+# Claude Code records a fullscreen start that died before it was healthy and
+# then starts the classic renderer, and "tui": "fullscreen" does not override
+# that (measured on 2.1.352, steps/19-tui-fullscreen-default.rig.py). The
+# strike and the sticky record carry no host, so they would follow a sandbox
+# into every later container. The #505 program in user-setup.sh removes exactly
+# three keys. Run for real on real files; only the program text comes from the
+# regenerated template.
+_S295_DIR="$(cd "$(mktemp -d)" && pwd -P)"
+_S295_TMPL="$(cd "$(dirname "$0")/.." && pwd)/templates/user-setup.sh.tmpl"
+_S295_PROG="$(awk '/<<.SANDY_PRETRUST./{f=1; next} /^SANDY_PRETRUST$/{f=0} f' "$_S295_TMPL")"
+check "§295(0) extracted the container program, and it names the records (mutation: a renamed heredoc empties it and every check below goes vacuous)" \
+    bash -c 'printf "%s" "$1" | grep -q hasTrustDialogAccepted && printf "%s" "$1" | grep -q fullscreenAutoDisabled' _ "$_S295_PROG"
+if ! command -v node >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    skip "§295 needs node and jq to run the container program"
+else
+    _s295_run() { printf '%s\n' "$_S295_PROG" | node - "$1" /home/sandy/dev/proj; }
+    _S295_TRUST='"projects":{"/home/sandy/dev/proj":{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}},"hasCompletedOnboarding":true,"hasSeenAutoDefaultNudge":true,"hasSeenAutoDefaultNotice":true'
+    _f="$_S295_DIR/all.json"
+    printf '{%s,"theme":"light","operatorKey":"keep","fullscreenUpsellSeenCount":3,"fullscreenBootPending":{"123":{"host":"h"}},"fullscreenBootStrikes":{"count":1,"version":"2.1.352"},"fullscreenAutoDisabled":{"version":"2.1.352","strikes":2}}\n' "$_S295_TRUST" > "$_f"
+    _s295_run "$_f"
+    for _k in fullscreenBootPending fullscreenBootStrikes fullscreenAutoDisabled; do
+        check "§295(1) $_k is removed (mutation: drop it from the list)" \
+            test "$(jq -c --arg k "$_k" 'has($k)' "$_f")" = false
+    done
+    check "§295(2) nothing else changes: theme, operatorKey, the upsell counter (no prefix delete) and the trust entry" \
+        test "$(jq -c '[.theme, .operatorKey, .fullscreenUpsellSeenCount, .projects["/home/sandy/dev/proj"].hasTrustDialogAccepted]' "$_f")" = '["light","keep",3,true]'
+    _f="$_S295_DIR/one.json"
+    printf '{%s,"theme":"light","fullscreenAutoDisabled":{"version":"2.1.352","strikes":2}}\n' "$_S295_TRUST" > "$_f"
+    _s295_run "$_f"
+    check "§295(3) a complete file holding only one record is still rewritten without it (mutation: omit changed = true)" \
+        test "$(jq -c '[has("fullscreenAutoDisabled"), .theme]' "$_f")" = '[false,"light"]'
+    _f="$_S295_DIR/none.json"
+    printf '{%s,"theme":"light","fullscreenUpsellSeenCount":1}\n' "$_S295_TRUST" > "$_f"
+    _s295_ino="$(ls -i "$_f" | awk '{print $1}')"
+    _s295_run "$_f"
+    check "§295(4) no record present: the file is not rewritten (same inode)" \
+        test "$(ls -i "$_f" | awk '{print $1}')" = "$_s295_ino"
+fi
+# (5) placement: inside the program that §223(6) proves runs after the staged move and before the first pane
+_s295_a="$(grep -n -m1 "<<'SANDY_PRETRUST'" "$_S295_TMPL" | cut -d: -f1)"
+_s295_b="$(grep -n -m1 'fullscreenAutoDisabled"\]' "$_S295_TMPL" | cut -d: -f1)"
+_s295_c="$(grep -n -m1 '^SANDY_PRETRUST$' "$_S295_TMPL" | cut -d: -f1)"
+check "§295(5) the deletion list ($_s295_b) lies inside the pre-trust program ($_s295_a to $_s295_c)" \
+    bash -c '[ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] && [ "$1" -lt "$2" ] && [ "$2" -lt "$3" ]' _ "$_s295_a" "$_s295_b" "$_s295_c"
+rm -rf "$_S295_DIR"
+unset _S295_DIR _S295_TMPL _S295_PROG _S295_TRUST _s295_run _s295_ino _s295_a _s295_b _s295_c _f _k
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary
