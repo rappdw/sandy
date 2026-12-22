@@ -6867,6 +6867,170 @@ _S91_ENTRY_MISSING="$(grep -Fxvf "$_S91_HELP_ANCHORED_FILE" "$_S91_NAMES_FILE" 2
 check "§91(11) every cli_flags name has its own left-column --help entry (not just a cross-reference mention)" \
     bash -c '[ -z "$1" ]' -- "$_S91_ENTRY_MISSING"
 
+# --- #728: cli_flags[].sub_options, checked against each command's real parser ---
+# Three parser families (see steps/21): fast-path blocks (a top-level
+# `if [[ "${1:-}" == "--X"` ... first line that is exactly `fi`, plus the
+# case labels of any function the block hands "$@" to); main-loop commands
+# (--attach/--stop/--update-sessions: the launcher flags their dispatcher
+# block reads, WORK_DIR being --workspace); --start (the flags on its
+# _sandy_reexec_args lines). Every other entry takes none: [].
+_S91_DISPATCH="--attach --stop --update-sessions"
+_S91_REEXEC="--start"
+_S91_NONE="--rebuild --build-only --no-update-check --new --resume --remote --upgrade --agent --sizes --workspace"
+_S91_SUB_PY="$(mktemp)"
+_S91_SUB_OUT="$(mktemp)"
+cat > "$_S91_SUB_PY" <<'PY'
+import json, re, sys
+src = open(sys.argv[1]).read().split("\n")
+schema = json.load(open(sys.argv[2]))
+dispatch = sys.argv[3].split()
+reexec = sys.argv[4].split()
+none = sys.argv[5].split()
+out = []
+def emit(n, msg): out.append("%s: %s" % (n, msg))
+
+LABEL = re.compile(r'^\s+(--[a-z][a-z-]*)(=\*)?\)(\s|$)')
+flags = {f["name"]: f.get("sub_options") for f in schema["cli_flags"]}
+
+def block(start_re, end_re):
+    for i, l in enumerate(src):
+        if re.search(start_re, l):
+            for j in range(i + 1, len(src)):
+                if re.search(end_re, src[j]):
+                    return i, j
+    return None
+
+def func_labels(name):
+    r = block(r'^%s\(\) \{' % re.escape(name), r'^\}$')
+    if not r: return set()
+    return {m.group(1) for l in src[r[0]:r[1]+1] for m in [LABEL.match(l)] if m}
+
+# fast-path blocks
+fast = {}
+for i, l in enumerate(src):
+    if re.match(r'^if \[\[ "\$\{1:-\}" ==', l):
+        names = re.findall(r'"(--[a-z][a-z-]*)"', l.split("then")[0])
+        end = next((j for j in range(i + 1, len(src)) if src[j] == "fi"), None)
+        if end is None: continue
+        body = src[i:end + 1]
+        got = set()
+        for b in body:
+            m = LABEL.match(b)
+            if m: got.add(m.group(1))
+            for t in re.findall(r'= "(--[a-z][a-z-]*)"', b): got.add(t)
+            for fn in re.findall(r'(?:^|[\s;&|(])(_[A-Za-z0-9_]+) "\$@"', b):
+                got |= func_labels(fn)
+        for nm in names:
+            fast[nm] = got - {nm}
+fast.pop("--print-protected-paths", None)
+
+# main loop: label -> SANDY_ vars assigned
+ml = block(r'^REMAINING_ARGS=\(\)$', r'^done$')
+var2flag = {"WORK_DIR": "--workspace"}
+if ml:
+    cur = None
+    for l in src[ml[0]:ml[1]]:
+        m = LABEL.match(l)
+        if m: cur = m.group(1)
+        elif re.match(r'^\s+-v+\)', l): cur = None
+        if cur:
+            for v in re.findall(r'\b(SANDY_[A-Z_]+)=', l):
+                var2flag.setdefault(v, cur)
+        if ";;" in l: cur = None
+disp = {}
+dstart = {"--attach": "SANDY_ATTACH", "--stop": "SANDY_STOP", "--update-sessions": "SANDY_UPDATE_SESSIONS"}
+nblocks = 0
+for nm, var in dstart.items():
+    r = block(r'^if \[ "\$%s" = "true" \]; then$' % var, r'^fi$')
+    if r:
+        nblocks += 1
+        vs = set(re.findall(r'\$\{?(SANDY_[A-Z_]+|WORK_DIR)\b', "\n".join(src[r[0]:r[1]+1])))
+        disp[nm] = {var2flag[v] for v in vs if v in var2flag} - {nm}
+rx = set()
+nrx = 0
+for l in src:
+    if re.search(r'_sandy_reexec_args(\+)?=\(', l):
+        nrx += 1
+        rx |= set(re.findall(r'(--[a-z][a-z-]*)', l.split("(", 1)[1]))
+rx.discard("--start")
+
+# 12pre
+if not ml or nblocks != 3 or nrx < 5 or len(fast) < 20:
+    emit("12pre", "extractor lost an anchor: main loop=%s dispatcher blocks=%d reexec lines=%d fast-path commands=%d" % (bool(ml), nblocks, nrx, len(fast)))
+
+# 12
+for nm, v in flags.items():
+    if not isinstance(v, list):
+        emit(12, "%s has no sub_options array" % nm); continue
+    if any(not isinstance(x, str) or not re.match(r'^--[a-z][a-z-]*$', x) for x in v):
+        emit(12, "%s sub_options has a non --long-name entry: %r" % (nm, v))
+    elif v != sorted(set(v)):
+        emit(12, "%s sub_options is not sorted/unique: %r" % (nm, v))
+    elif nm in v:
+        emit(12, "%s lists itself" % nm)
+
+def cmp(n, nm, want):
+    v = flags.get(nm)
+    if not isinstance(v, list): return
+    have = set(v)
+    if have != want:
+        emit(n, "%s: missing from sub_options %s, extra in sub_options %s" % (nm, sorted(want - have), sorted(have - want)))
+
+for nm, want in fast.items():
+    if nm in flags: cmp(13, nm, want)
+for nm in reexec: cmp(14, nm, rx)
+for nm in dispatch:
+    if nm in disp: cmp(15, nm, disp[nm])
+    else: emit(15, "%s: no dispatcher block found" % nm)
+
+# 16
+cls = [set(fast) & set(flags), set(reexec), set(dispatch), set(none)]
+for nm in flags:
+    k = sum(nm in c for c in cls)
+    if k != 1: emit(16, "%s is in %d classes (want exactly 1)" % (nm, k))
+for nm in none:
+    if nm in flags and flags[nm] != []: emit(16, "%s takes no sub-options but has %r" % (nm, flags[nm]))
+for nm in set(reexec) | set(dispatch) | set(none):
+    if nm not in flags: emit(16, "class lists name %s, which is not a cli_flags entry" % nm)
+
+# 17
+us = flags.get("--update-sessions")
+if us != ["--dry-run", "--idle-for", "--rebuild", "--workspace", "--yes"]:
+    emit(17, "--update-sessions sub_options is %r" % (us,))
+allsub = {x for v in flags.values() if isinstance(v, list) for x in v}
+for t in sys.argv[6].split():
+    if t not in allsub: emit(17, "%s is in no sub_options array" % t)
+
+# 18
+if schema.get("schema_version") != 4:
+    emit(18, "schema_version is %r" % (schema.get("schema_version"),))
+
+for l in out: print(l)
+PY
+python3 "$_S91_SUB_PY" "$_S91_SANDY" "$_S91_SCHEMA_JSON" "$_S91_DISPATCH" "$_S91_REEXEC" "$_S91_NONE" "$_S91_SUBOPT" > "$_S91_SUB_OUT" 2>&1 || echo "13: extractor crashed" >> "$_S91_SUB_OUT"
+_s91_sub() { { grep -E "^$1:" "$_S91_SUB_OUT" || true; } | tr '\n' ';'; }
+
+check "§91(12pre) the sub-option extractor found the main loop, the --attach/--stop/--update-sessions dispatcher blocks, the --start re-exec argv, and >=20 fast-path commands" \
+    bash -c '[ -z "$1" ]' -- "$(_s91_sub 12pre)"
+check "§91(12) every cli_flags entry has sub_options: an array of unique, byte-sorted --long-names, without its own name" \
+    bash -c '[ -z "$1" ]' -- "$(_s91_sub 12)"
+check "§91(13) each fast-path command's sub_options equals the flags its own parser accepts (case labels, = tests, and the function it hands \"\$@\" to)" \
+    bash -c '[ -z "$1" ]' -- "$(_s91_sub 13)"
+check "§91(14) --start's sub_options equals the flags its supervisor re-exec carries" \
+    bash -c '[ -z "$1" ]' -- "$(_s91_sub 14)"
+check "§91(15) --attach/--stop/--update-sessions sub_options equal the launcher flags each dispatcher reads (WORK_DIR = --workspace)" \
+    bash -c '[ -z "$1" ]' -- "$(_s91_sub 15)"
+check "§91(16) every cli_flags entry is in exactly one class (fast-path, re-exec, dispatcher, none), and every none entry has []" \
+    bash -c '[ -z "$1" ]' -- "$(_s91_sub 16)"
+check "§91(17) --update-sessions sub_options is [--dry-run,--idle-for,--rebuild,--workspace,--yes] and every SUBOPT token is in some sub_options array" \
+    bash -c '[ -z "$1" ]' -- "$(_s91_sub 17)"
+check "§91(18) schema_version stays 4" \
+    bash -c '[ -z "$1" ]' -- "$(_s91_sub 18)"
+_S91_SI_DOC="$(cd "$(dirname "$0")/.." && pwd)/SPEC_INTROSPECTION.md"
+check "§91(19) SPEC_INTROSPECTION.md documents cli_flags[].sub_options and has a 2.16.0 (#728) schema-versioning bullet" \
+    bash -c 'grep -q "cli_flags\[\]\.sub_options" "$1" && grep -qE "2\.16\.0 \(#728\)" "$1"' -- "$_S91_SI_DOC"
+
+rm -f "$_S91_SUB_PY" "$_S91_SUB_OUT"
 rm -f "$_S91_EXTRACTED_FILE" "$_S91_SCHEMA_JSON" "$_S91_NAMES_FILE" "$_S91_DESC_FILE" \
       "$_S91_NAMES_PY" "$_S91_DESC_PY" "$_S91_EXCLUDE_FILE" "$_S91_FORWARDED_FILE" \
       "$_S91_FWD_CHECK_FILE" "$_S91_NAMES_MINUS_FWD_FILE" "$_S91_WS_CHECK_PY" \

@@ -31,7 +31,7 @@ test/regen-doctor.sh        # doctor.sh, from the _sandy_doctor_host() heredoc
 
 To add or retier a config key: update `SANDY_PRIVILEGED_KEYS` / `SANDY_PASSIVE_KEYS` / `SANDY_ENV_ONLY_KEYS`, add a `key|type|default|pattern|since|stability|description` row to the `_sandy_key_metadata` heredoc, then run `regen-config-docs.sh`.
 
-**`cli_flags` in `--print-schema` is hand-curated.** A new flag needs a `cli_flags` entry or a place on one of §91's exception lists, plus its own `--help` entry.
+**`cli_flags` in `--print-schema` is hand-curated.** A new flag needs a `cli_flags` entry or a place on one of §91's exception lists, plus its own `--help` entry. A new sub-option of a command goes in that command's `sub_options` array; §91 checks every array against the command's parser.
 
 **Consumer boundary: sandy code and docs never name a consumer's protocol.** A mechanism that one consumer asks for must have a name, cardinality, and defaults that would make sense to a second, unrelated consumer. Otherwise it belongs in that consumer's feature payload. Provenance ("requested in #132") is fine. Justifying a mechanism's shape by one consumer's needs is not. §174 greps for two known leaks; the real test is the second-consumer question.
 
