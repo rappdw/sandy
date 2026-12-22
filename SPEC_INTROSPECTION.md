@@ -178,25 +178,35 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
     {
       "name": "--rebuild",
       "type": "flag",
-      "description": "Force rebuild of sandy images."
+      "description": "Force rebuild of sandy images.",
+      "sub_options": []
     },
     {
       "name": "--remote",
       "type": "flag",
       "description": "Run as a remote-controlled Claude session.",
-      "agents": ["claude"]
+      "agents": ["claude"],
+      "sub_options": []
     },
     {
       "name": "--agent",
       "type": "string",
       "arg_name": "LIST",
-      "description": "Agent(s) for this run (overrides SANDY_AGENT)."
+      "description": "Agent(s) for this run (overrides SANDY_AGENT).",
+      "sub_options": []
+    },
+    {
+      "name": "--gc",
+      "type": "flag",
+      "description": "One-shot global reclaim: ... Sub-options: --dry-run, --yes.",
+      "sub_options": ["--dry-run", "--yes"]
     },
     {
       "name": "--version",
       "short": "-v",
       "type": "flag",
-      "description": "Show version. The short form -v means this only as the sole argument; with any other argument -v is verbose."
+      "description": "Show version. The short form -v means this only as the sole argument; with any other argument -v is verbose.",
+      "sub_options": []
     }
   ],
   "agents": [
@@ -302,6 +312,25 @@ Abridged from the real output of `sandy --print-schema` (2.12.0): every field sh
 > means the agent is announced in README's `## Deprecated` table; `gemini` is
 > (2.10.0, removal in 3.0.0). `mirror` and (2.13.0) `antigravity` are `experimental`. An older sandy
 > omits the field; treat its absence as unknown, not as `stable`.
+
+> **`cli_flags[].sub_options`** (2.16.0, additive): every `cli_flags` entry
+> carries `sub_options`, an array of the long flag names that command accepts,
+> sorted by byte value, without duplicates and without the entry's own name;
+> `[]` when it takes none. "Accepts" means: for a command with its own parser,
+> the flags that parser recognizes; for `--attach`, `--stop` and
+> `--update-sessions` (which share the launcher's parse loop), the launcher
+> flags the command reads; for `--start`, the launcher flags it carries into the
+> session it starts. Short options, `--`, positional arguments and arguments
+> forwarded to the agent are not listed. `[]` on a launch modifier or
+> argument-less action (`--rebuild`, `--build-only`, `--no-update-check`,
+> `--new`, `--resume`, `--remote`, `--upgrade`, `--agent`, `--sizes`,
+> `--workspace`) means it is not a command; the relation is published on the
+> command's side (`--start` lists `--rebuild`). Detect a sub-option by
+> membership (`jq '.cli_flags[] | select(.name=="--update-sessions") |
+> .sub_options | index("--json")'`), never by version. An entry without
+> `sub_options` comes from a sandy before 2.16.0: unknown, not "none"; fall back
+> to the description's "Sub-options:" prose. `test/run-tests.sh` §91 checks each
+> array against its command's parser, in both directions.
 
 > **Field-name note:** `protected_paths.dirs_always_mount` is a historical
 > *name* kept for schema stability (`schema_version` 1). Semantics since 0.13:
@@ -1289,6 +1318,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 
 ## Schema versioning
 
+- **`2.16.0` (#728):** additive, so `schema_version` stays `4`. Every `cli_flags` entry gains `sub_options` (last key; see the `cli_flags[].sub_options` note above). The "Sub-options:" prose in descriptions is unchanged.
 - **`2.15.0` (#705):** additive, so `schema_version` stays `4`. `config.passive_keys` gains `SANDY_CLAUDE_DECIDE` (bool, default `1`), with its `keys[]` metadata row, and the `--no-update-check` and `SANDY_OFFLINE` descriptions name the decide-with-me lookup. No other field changes.
 - **`2.14.0` (#685):** additive, so `schema_version` stays `4`. Every `running_containers[]` entry in both `--print-state` modes gains `activity` (right after `updated_at`; `null` or `{summary, since, sessions}`, see the `activity` paragraph above), and `--print-schema` gains a top-level `activity` object (`since`, `states`, `agents`, `details`), between `manifest` and `compatibility`. A consumer that treats `states`/`agents`/`details` as closed sets must accept new values only after a later release adds them. No field is removed or reshaped.
 - **`2.14.0` (#689):** additive, so `schema_version` stays `4`. Every `running_containers[]` entry in both `--print-state` modes gains `container_workspace_path` (right after `activity`; a string or `null`, see the `container_workspace_path` paragraph above), and `--print-schema` gains a top-level `container_workspace_path` object (`since`, `max_bytes`) after `compatibility`. No field is removed or reshaped.
@@ -1515,7 +1545,7 @@ Additions to `test/run-tests.sh`:
 6. **`--validate-config` catches known-bad configs** (privileged key in passive source, unknown key, a passive key set to a gated value; values are not type-checked)
 7. **`--print-state` works with empty `$SANDY_HOME`** (returns empty arrays, not errors)
 8. **`--print-state` on a real sandbox reports correct metadata**
-9. **§91 (1.7.0, #156) parser↔cli_flags lockstep** — extracts every flag sandy's real parsers accept (fast-path if-dispatches + case labels) and diffs it against `cli_flags`, both directions, against a small hand-verified allowlist of sub-options/private/forwarded exceptions
+9. **§91 (1.7.0, #156) parser↔cli_flags lockstep** — extracts every flag sandy's real parsers accept (fast-path if-dispatches + case labels) and diffs it against `cli_flags`, both directions, against a small hand-verified allowlist of sub-options/private/forwarded exceptions; since 2.16.0 (#728) it also checks each entry's `sub_options` against its command's parser (fast-path block, the dispatcher block's reads for `--attach`/`--stop`/`--update-sessions`, `--start`'s re-exec argv)
 10. **§92 (1.7.0, #160/#159) stream contract pin** — for `--print-schema`, `--print-state` (both modes), `--validate-config` (valid/unknown/privileged-from-passive fixture, missing-file, no-`KEY=VALUE`-line (f2: empty, comments only, blank lines only, only non-key lines; 2.11.1, #583), unreadable-file and directory (f3, exit 1 with the reason in `errors[]`; 2.11.1), and no-argument cases), and `--print-version` (case (h), base + `SANDY_VERBOSE=1`), asserts stdout is exactly one JSON document (or exactly 0 bytes in the no-argument case) and stderr is exactly 0 bytes (or non-empty and contains `ERROR` in the no-argument case) — two-sided, so a future `info`/`warn` call landing on stdout is caught even though it would leave stderr untouched
 11. **§93 (1.7.0, #159) machine-readable version** — pins `--print-version`'s `.version` against `SANDY_VERSION` in source; the `--version` ⇄ `--print-version.full_version` identity byte-for-byte; cross-surface agreement between `--print-schema`'s `sandy.version`/`sandy.commit` and `--print-version`'s `version`/`commit` (both computed via the shared `_sandy_commit_hash()` helper); the `full_version = version[-commit]` composition and the `commit` hex-hash shape; two NEGATIVE fixtures — a stubbed-`git`, outside-any-repo copy (`commit==""`, `full_version==version`) and the same copy with `install.sh`'s exact `SANDY_COMMIT` bake-in sed applied (`commit=="abc1234"`); and `.schema_version` against `SANDY_SCHEMA_VERSION` in source
 12. **§241 (2.9.0, B7b) opt-in size walk** — with a `du` stub that logs every call: full mode without `--sizes` makes zero `du` calls and reports every `size_bytes` `null` with `sizes_computed: false`; `--sizes` (before or after `full`) makes one call per sandbox and reports the stub's KiB × 1024 with `sizes_computed: true`, the last top-level key; light makes zero calls; `light --sizes` (either order), `--sizes=1` and a misspelled `--size` exit 1 with 0 bytes of stdout and a `[sandy] ERROR` line; the first non-`--sizes` argument is the mode; `sizes_computed` is `true` with `--sizes` even with no sandboxes or no `du` on `PATH`; `--sizes` as a launcher argument is refused. §98 covers the walk itself (`-k`, garbage and failing `du`) and now passes `--sizes`.

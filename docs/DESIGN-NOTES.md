@@ -1318,7 +1318,7 @@ As of 1.7.0 all four carry a **stream contract**: exactly one JSON document on s
 
 **Known consumers and the rc notice (2.8.0, decision 2).** SPEC_INTROSPECTION lists the tools known to read sandy's output, and **any `schema_version` change, at a major included, ships in an rc first, with an issue opened in each listed consumer's repo when the rc is tagged.** This is what makes the written exception's "every known consumer is named" condition checkable.
 
-**`cli_flags` is hand-curated, not derived.** Any flag added to any parser must either gain a `cli_flags` entry or go on one of the three exception lists (sub-option, private/debug, forwarded-to-agent) in `run-tests.sh §91`, which statically diffs the two and fails on drift in either direction — and also ratchets each flag's own `--help` entry. (`--workspace` was accepted by every daemon-family parser since 1.1.0 but missing from `cli_flags` until 1.7.0.)
+**`cli_flags` is hand-curated, not derived.** Since 2.16.0 (#728) each entry's `sub_options` array is checked per command the same way (§91 12-18). Any flag added to any parser must either gain a `cli_flags` entry or go on one of the three exception lists (sub-option, private/debug, forwarded-to-agent) in `run-tests.sh §91`, which statically diffs the two and fails on drift in either direction — and also ratchets each flag's own `--help` entry. (`--workspace` was accepted by every daemon-family parser since 1.1.0 but missing from `cli_flags` until 1.7.0.)
 
 ### Self-Attestation Marker
 
