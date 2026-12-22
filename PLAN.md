@@ -36,6 +36,13 @@ true when the step is done. How to build it is the planner's job, written to
 | 18 | Claude sessions get the `decide-with-me` skill by default, with `AskUserQuestion` routing hooks | #705 | 17 | done |
 | — | **Stop:** the operator released 2.15.0 and bumped `build` to `2.15.1-dev`. Step 19 ships in **2.15.1** (D22) | | | |
 | 19 | Claude sessions start in the fullscreen renderer unless the operator chose otherwise | #720 | — | done |
+| — | **Stop:** the operator released 2.15.1 and bumps `build` to `2.16.0-dev`. Steps 20 to 25 (#702, restart and restore) are additive and ship in **2.16.0** (D23) | | | |
+| 20 | Single-flight image builds: a launch waits for another build of the same image instead of building it twice | #727 | — | todo |
+| 21 | `--print-schema` `cli_flags` lists each command's sub-options | #728 | — | todo |
+| 22 | `--update-sessions --json` reports each image's build result, and exits 1 when a required build failed | #729 | 20, 21 | todo |
+| 23 | `sandy --restart --workspace P`: restart one daemon session with its recorded agent | #730 | 20, 21 | todo |
+| 24 | `--stop-all` records the sessions it stopped | #731 | 21 | todo |
+| 25 | `sandy --restore-sessions`: start the recorded sessions again and take over unsupervised containers | #732 | 22, 23, 24 | todo |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
 existing numbers never move. Only the operator adds a row.
@@ -62,6 +69,12 @@ issues listed here; every other step says `Part of #N`.
 | 17 | #703 | #503 |
 | 18 | #705 | |
 | 19 | #720 | |
+| 20 | #727 | #702 |
+| 21 | #728 | #702 |
+| 22 | #729 | #702 |
+| 23 | #730 | #702 |
+| 24 | #731 | #702 |
+| 25 | #732, #702 | |
 
 ## Decisions
 
@@ -94,6 +107,13 @@ and the records under `decisions/`, are operator decisions too.
 | D20 | The off switch for step 18 is `SANDY_CLAUDE_DECIDE`, a bool, default `1`, passive-safe (turning a convenience off loosens nothing). | DECIDED 2026-12-17 |
 | D21 | Step 19 (#720): sandy adds `"tui": "fullscreen"` to the defaults it writes into the seeded Claude `settings.json` **only when the key is absent**, in every writer branch. The operator's value from the host `~/.claude/settings.json` (`"default"` included) always wins, and that is the opt-out: no new sandy config key. sandy does not set `CLAUDE_CODE_NO_FLICKER`, because it would override the operator's `"default"`. If the research shows the setting does not override one of Claude Code's automatic fallbacks, the step stops and asks. | DECIDED 2026-12-22 (operator, decide-with-me); REVISED by the operator 2026-12-22: the rig showed the setting loses to the fallback records, so the container also deletes `fullscreenBootPending`, `fullscreenBootStrikes` and `fullscreenAutoDisabled` from `.claude.json` at every start (option A, step 19) |
 | D22 | Step 19 is a fix (a session must not lose fullscreen to Claude Code's automatic fallback) with no new key, field or flag, so it ships as **2.15.1**. | DECIDED 2026-12-22 (operator, decide-with-me) |
+| D23 | Steps 20 to 25 carry out all seven items of #702 and ship in **2.16.0**, in the order item 5 (step 20), items 6 and 7 (steps 22, 23), then items 1 to 3 (steps 24, 25); step 21 comes first because every new flag is listed by it. Item 4 (`--stop-all --when-idle`) is out of sandy's scope (D27). Before step 20 merges, the operator bumps `build` to `2.16.0-dev`. | DECIDED 2026-12-22 (operator, with tidepool, rappdw/tidepool#53) |
+| D24 | Each `--print-schema` `cli_flags` entry gains `sub_options`: an array of the flag names that command accepts (`[]` when none). Additive, so `schema_version` stays `4`. §91 checks every array against the command's real parser. Every flag steps 20 to 25 add is listed there; consumers detect support through `cli_flags`, never by version. | DECIDED 2026-12-22 (operator, decide-with-me) |
+| D25 | `sandy --restore-sessions [--dry-run] [--yes] [--json]` restores the sessions `--stop-all` recorded **and** takes over every daemon container with no live supervisor through `--restart`'s path, whether or not the record lists it. | DECIDED 2026-12-22 (operator, decide-with-me) |
+| D26 | Commands that act on many sessions or images report them with `--json` as `{"schema_version":4,"results":[...]}`, one object per session (or per image for `--update-sessions`), each with a `result` from a closed list and a `reason`; exit `0` when every one ended as it should, `1` otherwise. The text report goes to stderr and is not a contract. | DECIDED 2026-12-22 (operator, decide-with-me) |
+| D27 | Sandy never gates a stop or a restart on whether a session looks busy: an agent's unsaved work in the container's tmpfs (`/tmp`, `$HOME` outside the bind mounts) is lost at any stop, and activity hooks cannot see it. No `--force`, no `busy` result, no `--stop-all --when-idle`. Asking the agent before a stop is the orchestrator's job (designed with tidepool over AMMP). The docs say what a stop loses. A report of it is #726, not scheduled. | DECIDED 2026-12-22 (operator) |
+| D28 | `sandy --restart --workspace P [--json]` builds first, checks the stored approvals and the workspace before stopping anything (never answering a gate), then stops and starts the session with its **recorded** agent selection. Exit `0` restarted, `4` no session (as `--stop` and `--attach`), `6` refused before stopping (the session is left running), otherwise `--stop`'s or `--start`'s own code. One final stderr line: `restart: restarted`, `restart: no session for <P>`, `restart: refused before stopping (<cause>)`, `restart: stop failed (exit N)`, `restart: start failed (exit N): <cause>`. `--update-sessions`' restarts use the recorded agent too. | DECIDED 2026-12-22 (operator, with tidepool; exit `4` and the `6` line revised by the operator the same day) |
+| D29 | `--update-sessions` exits `1` when a required image build failed, with or without `--json` (CLAUDE.md: a maintenance command exits `1` when its goal is unmet); today that failure leaves it at `0`. An optional rebuild that kept the old image (`held_back`) stays `0`. | DECIDED 2026-12-22 (operator) |
 
 ## Loop settings
 
@@ -899,3 +919,156 @@ switch it back inside a sandy session.
 - **Tests:** a host section for the seeded value and the host value in each
   branch. A scratch copy that drops the default from any one branch makes its
   check fail.
+
+---
+
+## Step 20: Single-flight image builds: a launch waits for another build of the same image instead of building it twice (#727)
+
+**Goal.** Two sandy processes that find the same image stale build it once (#702
+item 5). Today two `--start`s, or a `--start` racing `--update-sessions`, both
+build; `--update-sessions` avoids it only among its own children (§233).
+
+**Build.** A per-image lock under `$SANDY_HOME`, taken by any path that would
+build an image (launch, `--build-only`, `--rebuild`, `--update-sessions`' children).
+A `mkdir` lock like the workspace lock (`flock(1)` is not on macOS), recording the
+holder's pid and start time.
+
+**Acceptance.**
+- **Once:** two concurrent builds of the same stale image run one build; the
+  second prints that it is waiting and for which process, then re-reads the build
+  hash and uses the image the first built.
+- **Different images do not wait** on each other.
+- **Stale holder:** a lock whose holder is gone (pid dead, or reused with another
+  start time) is taken over, with a warning naming it.
+- **Bounded:** the wait has a wall-clock bound; on timeout sandy exits non-zero
+  and names the holder, and never builds alongside it.
+- **Never left behind:** the lock is released on success, failure and the traps
+  sandy already handles.
+- **Documents:** SPECIFICATION.md §5/§17 and the private-path list.
+- **Tests:** a host section with two real `sandy` processes against a `docker`
+  stub that records builds; a scratch copy without the lock makes the check
+  fail.
+
+---
+
+## Step 21: `--print-schema` `cli_flags` lists each command's sub-options (#728)
+
+**Goal.** A consumer detects a command's sub-options from the schema, not from
+prose or the version (D24).
+
+**Acceptance.**
+- **Every entry** of `cli_flags` has `sub_options`, an array of flag names, `[]`
+  when the command takes none, and today's sub-options are all listed (e.g.
+  `--update-sessions`: `--dry-run`, `--idle-for`, `--rebuild`, `--workspace`,
+  `--yes`).
+- **Kept true:** §91 extracts each command's parser and fails when a flag it
+  accepts is missing from the command's array, or the array names one it does
+  not accept.
+- **Additive:** `schema_version` stays `4`; SPEC_INTROSPECTION.md documents the
+  field and records it in the changelog list (`since 2.16.0`).
+- **Tests:** a scratch copy that drops a flag from one array, or adds one to a
+  parser only, makes §91 fail.
+
+---
+
+## Step 22: `--update-sessions --json` reports each image's build result, and exits 1 when a required build failed (#729)
+
+**Goal.** A host-wide images-only pass with a published result (#702 item 6):
+`sandy --update-sessions --dry-run --json` builds every image the daemon sessions
+use and starts nothing.
+
+**Acceptance.**
+- **Per image:** `--json` prints the D26 envelope with one object per image:
+  `{"image","sessions":[...],"result","reason"}`, `result` one of `built`,
+  `current`, `held_back` (an optional rebuild failed and the old image is kept,
+  #218), `failed`. The build work runs once per image, through step 20's lock.
+- **Exit:** `0` when every image is built, current or held back; `1` when a
+  required build failed (D29, also without `--json`).
+- **Stdout** is the JSON document alone under `--json`; progress goes to stderr.
+- **Listed:** `--json` is in `--update-sessions`' `sub_options` (D24) and in
+  `--help`.
+- **Recorded agent:** `--update-sessions`' restarts start each session with its
+  recorded agent selection (D28; #702 item 3), and a check shows a session
+  started with `--agent X` against a config naming Y comes back as X.
+- **Documents:** SPECIFICATION.md maintenance flags, SPEC_INTROSPECTION.md (the
+  document), `docs/guide/daemon.md`.
+- **Tests:** the result for each value of `result`, the exit codes, and the
+  once-per-image count, against the `docker` stub.
+
+---
+
+## Step 23: `sandy --restart --workspace P`: restart one daemon session with its recorded agent (#730)
+
+**Goal.** One command that stops and starts a daemon session correctly (#702
+item 7), with the contract in D28.
+
+**Acceptance.**
+- **Order:** builds first (step 20's path), then checks the stored approvals
+  (`--approvals`, #296) and the workspace (#636). An unresolved gate or a refused
+  workspace leaves the session running and exits `6`. Only then `--stop`, then
+  `--start` with the recorded agent selection and conversation resume.
+- **No busy check** (D27): `--restart` restarts whatever the session is doing.
+  `docs/guide/daemon.md` says that a stop loses everything outside the bind
+  mounts and that a caller must check with the agent first.
+- **Exit codes and the final stderr line** exactly as D28, each one checked.
+- **`--json`** prints the D26 envelope with one object, `result` one of
+  `restarted`, `no_session`, `refused`, `failed`.
+- **Listed:** `--restart` in `cli_flags` with `sub_options` `--json`,
+  `--workspace` (D24), `--help`, SPECIFICATION.md, `docs/guide/daemon.md`.
+- **Tests:** each exit code against the `docker` stub (`_fx_a6`); a scratch copy
+  that drops the recorded agent, or stops before checking the approvals, makes
+  its check fail.
+
+---
+
+## Step 24: `--stop-all` records the sessions it stopped (#731)
+
+**Goal.** After `sandy --stop-all --yes` the host knows what to bring back (#702
+item 1).
+
+**Acceptance.**
+- **Record:** `$SANDY_HOME/stopped-sessions` lists each session `--stop-all`
+  stopped: its workspace and its recorded agent selection. Written with
+  `mktemp` + `mv`, overwritten on each run, a private path (not a contract). A
+  session whose stop failed is not in it. `--dry-run` writes nothing.
+- **`--json`:** the D26 envelope, one object per session, `result` `stopped` or
+  `failed`; exit `0` when every session stopped, `1` otherwise.
+- **No idle detection** (D27).
+- **Listed:** `--json` in `--stop-all`'s `sub_options`, `--help`, SPECIFICATION.md,
+  `docs/guide/daemon.md`.
+- **Tests:** recording, the overwrite, a failed stop left out, `--dry-run`.
+
+---
+
+## Step 25: `sandy --restore-sessions`: start the recorded sessions again and take over unsupervised containers (#732)
+
+**Goal.** One command, runnable over SSH without a prompt, that brings a host's
+daemon sessions back after a planned or unplanned reboot (#702 items 2 and 3,
+D25).
+
+**Acceptance.**
+- **Build first:** step 22's once-per-image pass. A session whose required image
+  failed is `skipped` with the reason; an optional rebuild that failed starts on
+  the old image and says so. A failed build never stops the whole restore.
+- **From the record:** each session in `stopped-sessions` that is not running is
+  started, one at a time, with its recorded agent, after its approvals are
+  checked and never answered (an unresolved gate: `skipped`, "approval pending:
+  dockerfile"). A session leaves the record once started. A missing or now
+  refused workspace is `skipped` and named. A recorded session already running
+  under a live supervisor is `already_running`.
+- **Take-over:** every daemon container with no live supervisor (the
+  `_sandy_unsupervised_daemon_protect` test) goes through step 23's restart path,
+  listed or not, with no busy check (D27): `taken_over`.
+- **Conventions:** it prints the plan; `--dry-run` stops there; a TTY asks; off a
+  TTY it needs `--yes`. It never sets `SANDY_AUTO_APPROVE_PRIVILEGED`.
+- **`--json`:** the D26 envelope, `result` one of `restored`, `taken_over`,
+  `already_running`, `skipped`, `failed`; exit `0` when every session ended
+  running, `1` otherwise.
+- **Listed:** `--restore-sessions` in `cli_flags` with `sub_options` `--dry-run`,
+  `--json`, `--yes` (D24), `--help`, SPECIFICATION.md, `docs/guide/daemon.md`
+  (including the reboot recipe), `docs/TESTING_PLAN.md` (a manual reboot check on
+  a Docker host, which also settles whether `/tmp` is cleared at boot and what
+  that does to the credential mounts, #702).
+- **Tests:** restore order and exit codes, a missing workspace, a pending
+  approval, and the take-over of a container with a dead `sandy.daemon_pid`,
+  against the `docker` stub.
