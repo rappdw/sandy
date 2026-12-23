@@ -14608,11 +14608,11 @@ sys.exit(0 if got == want else 1)
 #
 # §137(2)/(3)/(4)/(6) pin VALUES, which a silently ADDED or RENAMED key passes
 # straight through. These pin the KEY SETS, exactly, so it cannot.
-check "§137(8) the top-level key set is EXACTLY {schema, note, selected, not_selected} — a consumer pins this; adding or renaming a key here is a contract change that owes them a heads-up" \
+check "§137(8) the top-level key set is EXACTLY {schema, note, selected, not_selected, removed} — a consumer pins this; adding or renaming a key here is a contract change that owes them a heads-up" \
     bash -c 'python3 -c "
 import json,sys
 d = json.load(open(sys.argv[1]))
-sys.exit(0 if sorted(d) == [\"not_selected\",\"note\",\"schema\",\"selected\"] else 1)
+sys.exit(0 if sorted(d) == [\"not_selected\",\"note\",\"removed\",\"schema\",\"selected\"] else 1)
 " "$1"' _ "$_S137_JSON"
 check "§137(9) a SELECTED entry is exactly {slug, at} and a NOT_SELECTED entry exactly {slug, why, at} — the asymmetry is the contract: why exists only where there is one" \
     bash -c 'python3 -c "
@@ -47428,6 +47428,249 @@ unset _S300_D _S300_SH _S300_HOME _S300_WS _S300_REC _S300_RC _S300_ENV _S300_RE
 unset _S300_R1 _S300_R2 _S300_R3 _S300_R3T _S300_R4 _S300_R5 _S300_R6 _S300_R6B _S300_R6E _S300_R6F _S300_R7 _S300_R8A _S300_R8B _S300_R9 _S300_R9J _S300_R10 _S300_R13A _S300_R13C _S300_R13E _S300_R13G _S300_R15 _S300_R18 _S300_R19 _S300_R20 _S300_R21
 unset _S300_E1 _S300_SUM9 _S300_SUM10 _S300_SUM13 _S300_SUM13E
 unset -f _s300_c9d _s300_c13k _s300_spawn _s300_fn _s300_c10c _s300_c13h _s300_c13i _s300_kill _s300_reset _s300_ws _s300_rhdr _s300_rl _s300_raw _s300_data _s300_row _s300_deadpid _s300_livepid _s300_run _s300_j _s300_ev _s300_slug _s300_sum _s300_t1rec _s300_noevent _s300_only_header _s300_c1 _s300_c2 _s300_c3 _s300_c4 _s300_c5 _s300_c6 _s300_c6b _s300_c6f _s300_c8a _s300_c9 _s300_c9j _s300_c10 _s300_c10b _s300_c13a _s300_c13c _s300_c13e _s300_c15 _s300_c19 _s300_c21
+echo ""
+
+section "§301: --remove-sandbox records each removed sandbox in selected.json's removed member before deleting anything (every selector; a crash leaves the entry; kept when the slug is selected again; dropped after 30 days; reset and dry run write nothing; the plan counts the instance tree's files) (#740)"
+# ============================================================
+# selected.json is a published contract and a slug comes back when a workspace
+# is recreated at the same path, so a feature that keeps per-slug state must be
+# able to learn that the sandbox it knew is gone. The entry is written BEFORE
+# anything of the sandbox is deleted, so every stop point leaves it.
+#
+# Fakes: the host group's Docker blocker (the liveness guard fails open, as in
+# §99/§213) and, for the two crash checks, a PATH `rm` wrapper that kills its
+# parent (sandy) when asked to remove one named path, and otherwise runs the
+# real rm. Everything else is the real sandy on real files.
+# Launched sandy sees none of the developer session's own SANDY_* variables
+# (the harness's SANDY_TEST_* and SANDY_SCRIPT stay in this shell).
+_S301_ENVU=()
+for _v in $(compgen -e); do case "$_v" in SANDY_TEST_*|SANDY_SCRIPT) ;; SANDY_*) _S301_ENVU+=(-u "$_v") ;; esac; done
+unset _v
+_S301_D="$(cd "$(mktemp -d)" && pwd -P)"   # macOS: mktemp -d returns a symlink
+_S301_BLK="$(awk '/^# --- Feature manifest \(2.0.0\)/,/^# --- Applying a feature/' "$SANDY_SCRIPT")
+$(awk '/^_sandy_fm_apply\(\) \{/,/^\}/' "$SANDY_SCRIPT")"
+_S301_REALRM="$(command -v rm)"
+_s301_name() {   # $1 = workspace path -> <base>-<hash8>
+    local h b
+    h="$(printf '%s' "$1" | { shasum -a 256 2>/dev/null || sha256sum; } | awk '{print $1}' | cut -c1-8)"
+    b="$(basename "$1" | tr -cd 'a-zA-Z0-9._-')"; b="${b:-project}"
+    printf '%s-%s\n' "$b" "$h"
+}
+_s301_fm() {     # $1 = feature dir, $2 = slug, $3 = why ("" = selected): sandy's own record + render
+    bash -c 'set -uo pipefail; eval "$1"; _sandy_fm_record "$2" "$3" "$4"; _sandy_fm_render_selected "$2"' _ "$_S301_BLK" "$1" "$2" "${3:-}" >/dev/null 2>&1
+}
+_s301_sb() {     # $1 = home, $2 = workspace path, $3 = name: a sandbox directory
+    mkdir -p "$1/sandboxes/$3/cargo"
+    printf '{"workspace_path":"%s"}\n' "$2" > "$1/sandboxes/$3/WORKSPACE.json"
+    echo x > "$1/sandboxes/$3/cargo/f"
+}
+_s301_feats() {  # $1 = home, $2 = name: fa (3 files + a link, selected), fb (selected only), fc (empty tree), fz (another slug)
+    local f="$1/features" n="$2"
+    mkdir -p "$f/fa/instances/$n/sub" "$f/fc/instances/$n" "$f/fb" "$f/fz"
+    echo 1 > "$f/fa/instances/$n/one"; echo 2 > "$f/fa/instances/$n/two"; echo 3 > "$f/fa/instances/$n/sub/three"
+    ln -s "$1/outside-file" "$f/fa/instances/$n/link"
+    echo out > "$1/outside-file"
+    _s301_fm "$f/fa" "$n" ""; _s301_fm "$f/fb" "$n" ""; _s301_fm "$f/fz" "other-00000000" ""
+}
+_s301_run() {    # $1 = home; rest = sandy args. stdout+stderr to $_S301_OUT, rc to $_S301_RC. Real sandy, stdin /dev/null.
+    local h="$1"; shift
+    _S301_RC=0
+    _S301_OUT="$(env ${_S301_ENVU[@]+"${_S301_ENVU[@]}"} SANDY_HOME="$h" bash "$SANDY_SCRIPT" "$@" 2>&1 </dev/null)" || _S301_RC=$?
+}
+# removed entries of a document as "slug at" lines; a section list as "slug" lines
+_s301_rem() { python3 -I -c '
+import json,sys
+d = json.load(open(sys.argv[1]))
+for e in d["removed"]: print(e["slug"], e["at"])' "$1" 2>/dev/null; }
+_s301_lists() { python3 -I -c '
+import json,sys
+d = json.load(open(sys.argv[1]))
+for k in ("selected","not_selected"):
+    for e in d[k]: print(k, e["slug"])' "$1" 2>/dev/null; }
+
+# ---- (1)(2)(3)(5)(9)(16) --sandbox; (4) --workspace and --orphans ----------------------------------
+_S301_WS1="$_S301_D/gone-one"; _S301_N1="$(_s301_name "$_S301_WS1")"
+_S301_H1="$_S301_D/h1"; _s301_sb "$_S301_H1" "$_S301_WS1" "$_S301_N1"; _s301_feats "$_S301_H1" "$_S301_N1"
+_S301_T0="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+_s301_run "$_S301_H1" --remove-sandbox --sandbox "$_S301_N1" --yes
+_S301_T1="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+_S301_RC1="$_S301_RC"
+_S301_F1="$_S301_H1/features"
+_s301_one() {    # $1 = selected.json; $2 = slug; prints the lone removed "at" when there is exactly one entry for it
+    local out; out="$(_s301_rem "$1" | awk -v s="$2" '$1==s{n++; a=$2} END{if(n==1) print a}')"
+    if [ -n "$out" ]; then printf '%s' "$out"; fi
+}
+check "§301(pre) the removal ran and the sandbox is gone (rc=$_S301_RC1; mutation: a removal that fails makes every check below vacuous)" \
+    bash -c '[ "$1" = 0 ] && [ ! -e "$2" ]' _ "$_S301_RC1" "$_S301_H1/sandboxes/$_S301_N1"
+_S301_AT_A="$(_s301_one "$_S301_F1/fa/selected.json" "$_S301_N1")"
+_S301_AT_B="$(_s301_one "$_S301_F1/fb/selected.json" "$_S301_N1")"
+_S301_AT_C="$(_s301_one "$_S301_F1/fc/selected.json" "$_S301_N1")"
+_S301_LISTS="$(for f in fa fb fc; do _s301_lists "$_S301_F1/$f/selected.json"; done)"
+check "§301(1) --sandbox: removed holds the slug once in each (fa='$_S301_AT_A', fb='$_S301_AT_B', fc='$_S301_AT_C') and no selected/not_selected entry names it" \
+    bash -c '[ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] && ! printf "%s\n" "$4" | grep -qF "$5"' _ "$_S301_AT_A" "$_S301_AT_B" "$_S301_AT_C" "$_S301_LISTS" "$_S301_N1"
+check "§301(2) each at is YYYY-MM-DDTHH:MM:SSZ and lies between the UTC stamps taken before ($_S301_T0) and after ($_S301_T1) the command" \
+    bash -c 'for a in "$1" "$2" "$3"; do
+        printf "%s" "$a" | grep -Eq "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" || exit 1
+        [ ! "$a" \< "$4" ] && [ ! "$a" \> "$5" ] || exit 1
+    done' _ "$_S301_AT_A" "$_S301_AT_B" "$_S301_AT_C" "$_S301_T0" "$_S301_T1"
+check "§301(3) a feature that never named the slug gets no entry and no .removed directory (its removed is [])" \
+    bash -c 'python3 -I -c "
+import json,sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if d[\"removed\"] == [] else 1)" "$1/fz/selected.json" && [ ! -e "$1/fz/.removed" ]' _ "$_S301_F1"
+check "§301(5) no workspace path appears in any selected.json" \
+    bash -c '! grep -rqF -e "$2" "$1"/*/selected.json' _ "$_S301_F1" "$_S301_WS1"
+check "§301(9) removed is always present: fz (no removals) has exactly the keys {schema, note, selected, not_selected, removed}, schema 1, removed []; each fa removed entry is exactly {slug, at}" \
+    bash -c 'python3 -I -c "
+import json,sys
+d = json.load(open(sys.argv[1] + \"/fz/selected.json\"))
+a = json.load(open(sys.argv[1] + \"/fa/selected.json\"))
+ok = sorted(d) == [\"not_selected\",\"note\",\"removed\",\"schema\",\"selected\"] and d[\"schema\"] == 1 and d[\"removed\"] == []
+ok = ok and len(a[\"removed\"]) == 1 and all(sorted(e) == [\"at\",\"slug\"] for e in a[\"removed\"])
+sys.exit(0 if ok else 1)" "$1"' _ "$_S301_F1"
+check "§301(16) the note explains removed: it names removed and 30 days, and still says UNKNOWABLE" \
+    bash -c 'python3 -I -c "
+import json,sys
+n = json.load(open(sys.argv[1]))[\"note\"]
+sys.exit(0 if \"removed\" in n and \"30 days\" in n and \"UNKNOWABLE\" in n else 1)" "$1/fa/selected.json"' _ "$_S301_F1"
+
+# (4) --workspace: the workspace exists
+_S301_WS2="$_S301_D/live-two"; mkdir -p "$_S301_WS2"; _S301_N2="$(_s301_name "$_S301_WS2")"
+_S301_H2="$_S301_D/h2"; _s301_sb "$_S301_H2" "$_S301_WS2" "$_S301_N2"; _s301_feats "$_S301_H2" "$_S301_N2"
+_s301_run "$_S301_H2" --remove-sandbox --workspace "$_S301_WS2" --yes
+_S301_RC2="$_S301_RC"
+# (4) --orphans: the workspace is gone
+_S301_WS3="$_S301_D/gone-three"; _S301_N3="$(_s301_name "$_S301_WS3")"
+_S301_H3="$_S301_D/h3"; _s301_sb "$_S301_H3" "$_S301_WS3" "$_S301_N3"; _s301_feats "$_S301_H3" "$_S301_N3"
+_s301_run "$_S301_H3" --remove-sandbox --orphans --yes
+_S301_RC3="$_S301_RC"
+check "§301(4) --workspace (rc=$_S301_RC2) and --orphans (rc=$_S301_RC3) record the same entry as --sandbox: the sandbox is gone and fa, fb and fc each hold exactly one removed entry for it" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ ! -e "$3" ] && [ ! -e "$4" ] && for f in fa fb fc; do
+        [ "$(python3 -I -c "
+import json,sys
+print(sum(1 for e in json.load(open(sys.argv[1]))[\"removed\"] if e[\"slug\"] == sys.argv[2]))" "$5/features/$f/selected.json" "$6")" = 1 ] || exit 1
+        [ "$(python3 -I -c "
+import json,sys
+print(sum(1 for e in json.load(open(sys.argv[1]))[\"removed\"] if e[\"slug\"] == sys.argv[2]))" "$7/features/$f/selected.json" "$8")" = 1 ] || exit 1
+    done' _ "$_S301_RC2" "$_S301_RC3" "$_S301_H2/sandboxes/$_S301_N2" "$_S301_H3/sandboxes/$_S301_N3" "$_S301_H2" "$_S301_N2" "$_S301_H3" "$_S301_N3"
+
+# ---- (8) kept when the slug is selected again, beside the new selected entry -----------------------
+cat > "$_S301_F1/fa/feature.json" <<'S301_JSON'
+{ "sandboxes": { "include": ["*"] },
+  "agents":    { "include": ["claude"] } }
+S301_JSON
+bash -c 'set -uo pipefail; eval "$1"; _sandy_fm_apply "$2" "$3" /x/ws claude >/dev/null' _ "$_S301_BLK" "$_S301_F1" "$_S301_N1" 2>/dev/null || true
+_S301_AT_A2="$(_s301_one "$_S301_F1/fa/selected.json" "$_S301_N1")"
+_S301_LISTS2="$(_s301_lists "$_S301_F1/fa/selected.json")"
+check "§301(8) a launch that selects the slug again keeps its removed entry, unchanged (at '$_S301_AT_A2' vs '$_S301_AT_A'), beside the new selected entry (mutations: the record drops .removed; the render hides a removed slug that is selected; the record is restamped)" \
+    bash -c '[ -n "$1" ] && [ "$1" = "$2" ] && printf "%s\n" "$3" | grep -qxF "selected $4"' _ "$_S301_AT_A2" "$_S301_AT_A" "$_S301_LISTS2" "$_S301_N1"
+
+# ---- (10) dropped after 30 days at the next write; younger kept -----------------------------------
+_S301_WS4="$_S301_D/gone-four"; _S301_N4="$(_s301_name "$_S301_WS4")"
+_S301_H4="$_S301_D/h4"; _s301_sb "$_S301_H4" "$_S301_WS4" "$_S301_N4"; _s301_feats "$_S301_H4" "$_S301_N4"
+_S301_NOW="$(date -u +%s)"
+bash -c 'set -uo pipefail; eval "$1"
+    _sandy_fm_mark_removed "$2" old-slug "$3" 2026-01-01T00:00:00Z
+    _sandy_fm_mark_removed "$2" young-slug "$4" 2026-02-02T00:00:00Z
+    _sandy_fm_mark_removed "$2" edge-slug "$5" 2026-03-03T00:00:00Z
+    _sandy_fm_mark_removed "$2" future-slug "$6" 2026-04-04T00:00:00Z' _ "$_S301_BLK" "$_S301_H4/features/fa" \
+    "$((_S301_NOW - 31*86400))" "$((_S301_NOW - 29*86400))" "$((_S301_NOW - 30*86400 + 60))" "$((_S301_NOW + 86400))"
+_S301_SEEDED="$(ls "$_S301_H4/features/fa/.removed" 2>/dev/null | tr '\n' ' ')"
+_s301_run "$_S301_H4" --remove-sandbox --sandbox "$_S301_N4" --yes
+_S301_REM4="$(_s301_rem "$_S301_H4/features/fa/selected.json" | awk '{print $1}' | LC_ALL=C sort | tr '\n' ' ')"
+_S301_WANT4="$(printf '%s\n' edge-slug future-slug young-slug "$_S301_N4" | LC_ALL=C sort | tr '\n' ' ')"
+check "§301(10) the next write drops a record older than 30 days (and deletes its file) and keeps younger ones, one just inside the window, and one dated in the future (seeded: $_S301_SEEDED; rc=$_S301_RC; removed now: $_S301_REM4; mutations: never expire; expire everything)" \
+    bash -c '[ "$1" = 0 ] && [ -n "$2" ] && [ "$2" = "$3" ] && [ ! -e "$4/old-slug" ] && [ -e "$4/young-slug" ] && [ -e "$4/edge-slug" ]' _ "$_S301_RC" "$_S301_REM4" "$_S301_WANT4" "$_S301_H4/features/fa/.removed"
+
+# ---- (11) a record that cannot be written stops the removal; never through a link ---------------------
+_S301_WS5="$_S301_D/gone-five"; _S301_N5="$(_s301_name "$_S301_WS5")"
+_S301_H5="$_S301_D/h5"; _s301_sb "$_S301_H5" "$_S301_WS5" "$_S301_N5"; _s301_feats "$_S301_H5" "$_S301_N5"
+mkdir -p "$_S301_D/outside-dir" "$_S301_H5/features/fd/.selected"
+printf '\t2026-12-01T00:00:00Z\n' > "$_S301_H5/features/fd/.selected/$_S301_N5"
+ln -s "$_S301_D/outside-dir" "$_S301_H5/features/fd/.removed"
+_s301_run "$_S301_H5" --remove-sandbox --sandbox "$_S301_N5" --yes
+check "§301(11) a .removed that is a link stops the removal (rc=$_S301_RC): exit 1, stderr says it could not record the removal of the sandbox, the sandbox and the instance tree still exist, and nothing was written through the link (mutation: drop the link refusal)" \
+    bash -c '[ "$1" = 1 ] && printf "%s" "$2" | grep -qF "could not record the removal of $3" && [ -d "$4/sandboxes/$3" ] && [ -d "$4/features/fa/instances/$3" ] && [ -z "$(ls -A "$5")" ]' _ "$_S301_RC" "$_S301_OUT" "$_S301_N5" "$_S301_H5" "$_S301_D/outside-dir"
+
+# ---- (12) a selected.json that cannot be published stops the removal (strict) -------------------------
+_S301_WS6="$_S301_D/gone-six"; _S301_N6="$(_s301_name "$_S301_WS6")"
+_S301_H6="$_S301_D/h6"; _s301_sb "$_S301_H6" "$_S301_WS6" "$_S301_N6"
+mkdir -p "$_S301_H6/features/fe/.selected" "$_S301_H6/features/fe/.removed"
+printf '\t2026-12-01T00:00:00Z\n' > "$_S301_H6/features/fe/.selected/$_S301_N6"
+if [ "$(id -u)" = 0 ]; then
+    skip "§301(12) selected.json that cannot be published stops the removal" "running as root: the mode of the directory is ignored"
+else
+    chmod 0555 "$_S301_H6/features/fe"
+    _s301_run "$_S301_H6" --remove-sandbox --sandbox "$_S301_N6" --yes
+    chmod 0755 "$_S301_H6/features/fe"
+    check "§301(12) a selected.json that cannot be published stops the removal (rc=$_S301_RC): exit 1, the error names the cause, the sandbox still exists (mutation: render without strict)" \
+        bash -c '[ "$1" = 1 ] && printf "%s" "$2" | grep -qF "could not record the removal of $3" && [ -d "$4/sandboxes/$3" ]' _ "$_S301_RC" "$_S301_OUT" "$_S301_N6" "$_S301_H6"
+fi
+
+# ---- (13) --reset-sandbox and (14)(15) --dry-run write nothing -----------------------------------------
+_S301_WS7="$_S301_D/live-seven"; mkdir -p "$_S301_WS7"; _S301_N7="$(_s301_name "$_S301_WS7")"
+_S301_H7="$_S301_D/h7"; _s301_sb "$_S301_H7" "$_S301_WS7" "$_S301_N7"; _s301_feats "$_S301_H7" "$_S301_N7"
+_S301_CK0="$(cat "$_S301_H7"/features/*/selected.json | cksum)"
+_s301_run "$_S301_H7" --remove-sandbox --sandbox "$_S301_N7" --dry-run
+_S301_RCD="$_S301_RC"; _S301_OUTD="$_S301_OUT"
+_S301_CK1="$(cat "$_S301_H7"/features/*/selected.json | cksum)"
+check "§301(14) --dry-run (rc=$_S301_RCD) writes nothing: every selected.json byte-identical, no .removed directory, the sandbox directory present (mutation: write before the dry-run exit)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ -d "$4/sandboxes/$5" ] && [ -z "$(ls -d "$4"/features/*/.removed 2>/dev/null)" ]' _ "$_S301_RCD" "$_S301_CK0" "$_S301_CK1" "$_S301_H7" "$_S301_N7"
+check "§301(15) the plan counts the instance tree's files without counting the planted link (3, not 4) and says the removal is recorded; fc (empty tree) has no count (mutations: no count; find -L)" \
+    bash -c 'printf "%s\n" "$1" | grep -F "NOTE: feature fa:" | grep -qF "3 files will be destroyed" \
+        && printf "%s\n" "$1" | grep -F "NOTE: feature fa:" | grep -qF "the removal is recorded in its selected.json" \
+        && printf "%s\n" "$1" | grep -F "NOTE: feature fc:" | grep -qF "the removal is recorded in its selected.json" \
+        && ! printf "%s\n" "$1" | grep -F "NOTE: feature fc:" | grep -qF "will be destroyed)"' _ "$_S301_OUTD"
+_s301_run "$_S301_H7" --reset-sandbox --workspace "$_S301_WS7" --purge-history --yes
+_S301_RCR="$_S301_RC"
+_S301_CK2="$(cat "$_S301_H7"/features/*/selected.json | cksum)"
+check "§301(13) --reset-sandbox (rc=$_S301_RCR) ran (the sandbox's cargo dir is gone) and wrote nothing: every selected.json byte-identical, no .removed directory, the instance tree and the sandbox directory still there" \
+    bash -c '[ "$1" = 0 ] && [ ! -e "$4/sandboxes/$5/cargo" ] && [ "$2" = "$3" ] && [ -d "$4/sandboxes/$5" ] && [ -d "$4/features/fa/instances/$5" ] && [ -z "$(ls -d "$4"/features/*/.removed 2>/dev/null)" ]' _ "$_S301_RCR" "$_S301_CK0" "$_S301_CK2" "$_S301_H7" "$_S301_N7"
+
+# ---- (6)(7) a crash between the entry and the deletion leaves the entry ---------------------------------
+mkdir -p "$_S301_D/bin"
+cat > "$_S301_D/bin/rm" <<'S301_RM'
+#!/bin/sh
+# Test fake: asked to remove the one path in S301_KILL_AT, kill the parent (the
+# launcher) instead; anything else is the real rm.
+for a in "$@"; do
+    if [ -n "${S301_KILL_AT:-}" ] && [ "$a" = "$S301_KILL_AT" ]; then
+        kill -KILL "$PPID"
+        exit 137
+    fi
+done
+exec "$S301_REAL_RM" "$@"
+S301_RM
+chmod +x "$_S301_D/bin/rm"
+_s301_crash() {  # $1 = home, $2 = path whose removal kills sandy
+    _S301_RC=0
+    ( env ${_S301_ENVU[@]+"${_S301_ENVU[@]}"} S301_REAL_RM="$_S301_REALRM" S301_KILL_AT="$2" PATH="$_S301_D/bin:$PATH" SANDY_HOME="$1" \
+        bash "$SANDY_SCRIPT" --remove-sandbox --sandbox "$_S301_CN" --yes >/dev/null 2>&1 </dev/null ) 2>/dev/null || _S301_RC=$?
+}
+_S301_WS8="$_S301_D/gone-eight"; _S301_CN="$(_s301_name "$_S301_WS8")"
+_S301_H8="$_S301_D/h8"; _s301_sb "$_S301_H8" "$_S301_WS8" "$_S301_CN"; _s301_feats "$_S301_H8" "$_S301_CN"
+{ _s301_crash "$_S301_H8" "$_S301_H8/sandboxes/$_S301_CN"; } 2>/dev/null
+check "§301(6) sandy killed as it starts deleting the sandbox directory (rc=$_S301_RC): the directory is still there (the probe reached that rm), and fa's removed names the slug (mutation: write the entry after the sandbox directory is deleted)" \
+    bash -c '[ "$1" != 0 ] && [ -d "$2/sandboxes/$3" ] && python3 -I -c "
+import json,sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if [e for e in d[\"removed\"] if e[\"slug\"] == sys.argv[2]] else 1)" "$2/features/fa/selected.json" "$3"' _ "$_S301_RC" "$_S301_H8" "$_S301_CN"
+_S301_WS9="$_S301_D/gone-nine"; _S301_CN="$(_s301_name "$_S301_WS9")"
+_S301_H9="$_S301_D/h9"; _s301_sb "$_S301_H9" "$_S301_WS9" "$_S301_CN"; _s301_feats "$_S301_H9" "$_S301_CN"
+{ _s301_crash "$_S301_H9" "$_S301_H9/features/fa/instances/$_S301_CN"; } 2>/dev/null
+check "§301(7) sandy killed as it starts deleting fa's instance tree (rc=$_S301_RC): the sandbox directory is gone, the tree is still there (the probe reached that rm), and fa's removed names the slug (mutation: write the entry in the reap loop, after the instance tree)" \
+    bash -c '[ "$1" != 0 ] && [ ! -e "$2/sandboxes/$3" ] && [ -d "$2/features/fa/instances/$3" ] && python3 -I -c "
+import json,sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if [e for e in d[\"removed\"] if e[\"slug\"] == sys.argv[2]] else 1)" "$2/features/fa/selected.json" "$3"' _ "$_S301_RC" "$_S301_H9" "$_S301_CN"
+
+chmod -R u+w "$_S301_D" 2>/dev/null || true
+rm -rf "$_S301_D"
+unset _S301_ENVU _S301_D _S301_BLK _S301_REALRM _S301_WS1 _S301_WS2 _S301_WS3 _S301_WS4 _S301_WS5 _S301_WS6 _S301_WS7 _S301_WS8 _S301_WS9
+unset _S301_N1 _S301_N2 _S301_N3 _S301_N4 _S301_N5 _S301_N6 _S301_N7 _S301_CN _S301_H1 _S301_H2 _S301_H3 _S301_H4 _S301_H5 _S301_H6 _S301_H7 _S301_H8 _S301_H9
+unset _S301_T0 _S301_T1 _S301_RC _S301_RC1 _S301_RC2 _S301_RC3 _S301_RCD _S301_RCR _S301_OUT _S301_OUTD _S301_F1 _S301_AT_A _S301_AT_B _S301_AT_C _S301_AT_A2
+unset _S301_LISTS _S301_LISTS2 _S301_NOW _S301_SEEDED _S301_REM4 _S301_WANT4 _S301_CK0 _S301_CK1 _S301_CK2
+unset -f _s301_name _s301_fm _s301_sb _s301_feats _s301_run _s301_rem _s301_lists _s301_one _s301_crash
 echo ""
 
 # BEGIN SUMMARY
