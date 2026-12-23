@@ -7577,6 +7577,8 @@ _sandy_emit_schema() {
     printf ','
     printf '{'; _json_kv name '"--stop"';          printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Stop a running daemon session (full teardown)."'; printf ','; _json_kv sub_options '["--workspace"]'; printf '}'
     printf ','
+    printf '{'; _json_kv name '"--restart"';       printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Restart one daemon session with the agent selection it was started with (2.16.0, #730): find the workspace daemon container (none: exit 4), read the agent set its launch recorded, refuse a refused or missing workspace, build the images, and check the stored approvals with that agent, all before stopping anything; then --stop and --start --agent <recorded>. Never answers an approval prompt and never asks whether the agent is busy: whatever lives outside the bind mounts is lost, so a caller asks the agent to save first. Every text line goes to stderr, the last one being restart: <reason>. Exit 0 restarted, 4 no session, 6 refused before stopping (the session is left running), otherwise the code of the --stop or --start that failed. Sub-options: --workspace PATH, --json (one JSON document on stdout)."'; printf ','; _json_kv sub_options '["--json","--workspace"]'; printf '}'
+    printf ','
     printf '{'; _json_kv name '"--exec"';          printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Open a shell (or run one command) inside this workspace running container, as the HOST uid. Exists because the hand-rolled form is wrong: docker resolves -u <name> against the image, where the user is uid 1001, while sandy bind-mounts a passwd carrying the host uid -- so docker exec -u sandy yields uid 1001, prints I have no name!, and writes to the workspace mount as the wrong owner. Finds a labelled daemon container first, then a foreground one by exact name. Sub-options: --workspace PATH, --dry-run (print the docker exec command, run nothing), -- CMD... (default /bin/bash)."'; printf ','; _json_kv sub_options '["--dry-run","--workspace"]'; printf '}'  # probe-unbounded: description text, not an exec
     printf ','
     printf '{'; _json_kv name '"--login"';         printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Log an agent in so its credential persists in this workspace sandbox (#428). Supported: codex, via codex login --device-auth (the plain form waits on a localhost callback a host browser cannot reach), and antigravity (a one-shot launch whose pane runs agy, whose first screen is its sign-in; refused while a session runs). Codex runs inside the workspace running container when one mounts the sandbox codex home rw, else as a one-shot launch whose only pane runs the login with OPENAI_API_KEY withheld. Other agents get an error naming their own route. Needs a terminal. Sub-options: --workspace PATH, --dry-run (print the route, run nothing)."'; printf ','; _json_kv sub_options '["--dry-run","--workspace"]'; printf '}'
@@ -7601,7 +7603,7 @@ _sandy_emit_schema() {
     printf ','
     printf '{'; _json_kv name '"--provision"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"Non-interactively materialize one workspace sandbox by running the REAL launch path once (start a detached daemon session, confirm it is up, then stop it) — never a flag that fabricates sandbox state directly. Safe no-op (exit 0) against a workspace that already has a live session (foreground lock holder or running daemon container). --all provisions every sandbox sandy already KNOWS about that is missing the per-sandbox state a launch creates -- pip/ since 2.6.0 (#382; relay-state/ was the target from 2.2.0 through 2.5.x, but a launch no longer creates it), which is what --reset-sandbox leaves behind, and what any launch that failed part-way leaves behind; it enumerates $SANDY_HOME/sandboxes, so a workspace that has never been launched has no directory and cannot be reached by it -- enrolling a new workspace stays a deliberate single --workspace call. A sandbox whose recorded workspace no longer exists cannot be provisioned: it is named, counted as unprepared, and makes the run exit non-zero rather than being skipped silently. Exit 0 iff every known sandbox ends with that state in place. Sub-options: --workspace PATH, --all, --dry-run, --yes."'; printf ','; _json_kv sub_options '["--all","--dry-run","--workspace","--yes"]'; printf '}'
     printf ','
-    printf '{'; _json_kv name '"--workspace"'; printf ','; _json_kv type '"string"'; printf ','; _json_kv arg_name '"PATH"'; printf ','; _json_kv description '"Target workspace directory (defaults to the current directory). Honored by the bare launch path (including -p/--rebuild/--build-only), --start, --attach, --stop, --exec, --login, --update-sessions, --reset-sandbox, --remove-sandbox, --unlock, --ack-report, --provision, --approvals, and --accounts. A launch refuses $HOME or a directory holding it, and $SANDY_HOME or a directory in or holding it (they would be mounted read-write). NOT accepted by --gc, --stop-all, --prune-orphans, --doctor, or the other introspection flags (--print-schema/--print-state/--validate-config)."'; printf ','; _json_kv sub_options '[]'; printf '}'
+    printf '{'; _json_kv name '"--workspace"'; printf ','; _json_kv type '"string"'; printf ','; _json_kv arg_name '"PATH"'; printf ','; _json_kv description '"Target workspace directory (defaults to the current directory). Honored by the bare launch path (including -p/--rebuild/--build-only), --start, --attach, --stop, --restart, --exec, --login, --update-sessions, --reset-sandbox, --remove-sandbox, --unlock, --ack-report, --provision, --approvals, and --accounts. A launch refuses $HOME or a directory holding it, and $SANDY_HOME or a directory in or holding it (they would be mounted read-write). NOT accepted by --gc, --stop-all, --prune-orphans, --doctor, or the other introspection flags (--print-schema/--print-state/--validate-config)."'; printf ','; _json_kv sub_options '[]'; printf '}'
     printf ']'
 
     # agents — each with image, features, credential probe order
@@ -9783,9 +9785,54 @@ _sandy_approval_file_date() {
     [ -f "$1" ] || return 0
     awk '/^# approved:/ { sub(/^# approved: */, ""); print; exit }' "$1" 2>/dev/null || true
 }
+# Runs the launch's own approval report pass for canonical workspace $1, as a
+# launch with --agent $2 would judge it (no --agent when $2 is ""), stdin
+# </dev/null, its stdout and stderr discarded (2.16.0, #730). Sets:
+#   _SANDY_APV_ERR         "" when the report is complete, else the cause
+#   _SANDY_APV_SB          the sandbox name the pass reported ("" if none)
+#   _SANDY_APV_GATES       the gate objects, comma-joined JSON
+#   _SANDY_APV_UNRESOLVED  newline-joined gate names (pending/changed/refused)
+#   _SANDY_APV_UNRES_ST    newline-joined "<gate> <status>" for the same gates
+# Always returns 0. Writes nothing but its own mktemp report file, removed.
+_sandy_approvals_collect() {   # $1 = canonical workspace  $2 = agents ("" = none)
+    local wd="$1" agents="$2" rep="" rc=0 self="$SANDY_SELF" tab=$'\t' nl=$'\n'
+    local line status gate json gates="" unresolved="" unres_st="" ngates=0 done_seen=0 sb="" err=""
+    rep="$(mktemp "${TMPDIR:-/tmp}/sandy-approvals.XXXXXX" 2>/dev/null)" || rep=""
+    [ -n "$rep" ] || err="could not create a temporary file for the report"
+    if [ -z "$err" ]; then
+        # `bash sandy` leaves a bare $0 that PATH would resolve to some OTHER
+        # sandy; pin it to the file in the invoking directory when one is there.
+        case "$self" in */*) ;; *) if [ -f "$self" ]; then self="$(pwd -P)/$self"; fi ;; esac
+        ( unset SANDY_APPROVE_ONLY_RESULT; cd "$wd" && SANDY_APPROVE_ONLY=1 SANDY_APPROVE_REPORT="$rep" exec "${BASH:-bash}" "$self" ${agents:+--agent "$agents"} ) </dev/null >/dev/null 2>&1 || rc=$?
+        while IFS= read -r line || [ -n "$line" ]; do
+            status="${line%%"$tab"*}"
+            line="${line#*"$tab"}"
+            gate="${line%%"$tab"*}"
+            json="${line#*"$tab"}"
+            case "$status" in
+                done) done_seen=1 ;;
+                sandbox) sb="$gate" ;;
+                approved|not_applicable|pending|changed|refused)
+                    gates="${gates:+$gates,}$json"
+                    ngates=$((ngates + 1))
+                    case "$status" in
+                        pending|changed|refused)
+                            unresolved="${unresolved:+$unresolved$nl}$gate"
+                            unres_st="${unres_st:+$unres_st$nl}$gate $status" ;;
+                    esac ;;
+            esac
+        done < "$rep"
+        rm -f "$rep" 2>/dev/null || true
+        if [ "$done_seen" -ne 1 ] || [ "$ngates" -ne 3 ]; then
+            err="the launch path stopped before reaching the approval gates (exit $rc); run sandy in this workspace to see why"
+        fi
+    fi
+    _SANDY_APV_ERR="$err"; _SANDY_APV_SB="$sb"; _SANDY_APV_GATES="$gates"
+    _SANDY_APV_UNRESOLVED="$unresolved"; _SANDY_APV_UNRES_ST="$unres_st"
+    return 0
+}
 _sandy_emit_approvals() {
-    local ws="" err="" wd="" rep="" rc=0 self="$SANDY_SELF" tab=$'\t' nl=$'\n'
-    local line status gate json gates="" unresolved="" ngates=0 done_seen=0 sb=""
+    local ws="" err="" wd="" gates="" unresolved="" sb=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --workspace)
@@ -9810,34 +9857,8 @@ _sandy_emit_approvals() {
         esac
     fi
     if [ -z "$err" ]; then
-        rep="$(mktemp "${TMPDIR:-/tmp}/sandy-approvals.XXXXXX" 2>/dev/null)" || rep=""
-        [ -n "$rep" ] || err="could not create a temporary file for the report"
-    fi
-    if [ -z "$err" ]; then
-        # `bash sandy` leaves a bare $0 that PATH would resolve to some OTHER
-        # sandy; pin it to the file in the invoking directory when one is there.
-        case "$self" in */*) ;; *) if [ -f "$self" ]; then self="$(pwd -P)/$self"; fi ;; esac
-        ( unset SANDY_APPROVE_ONLY_RESULT; cd "$wd" && SANDY_APPROVE_ONLY=1 SANDY_APPROVE_REPORT="$rep" exec "${BASH:-bash}" "$self" ) </dev/null >/dev/null 2>&1 || rc=$?
-        while IFS= read -r line || [ -n "$line" ]; do
-            status="${line%%"$tab"*}"
-            line="${line#*"$tab"}"
-            gate="${line%%"$tab"*}"
-            json="${line#*"$tab"}"
-            case "$status" in
-                done) done_seen=1 ;;
-                sandbox) sb="$gate" ;;
-                approved|not_applicable|pending|changed|refused)
-                    gates="${gates:+$gates,}$json"
-                    ngates=$((ngates + 1))
-                    case "$status" in
-                        pending|changed|refused) unresolved="${unresolved:+$unresolved$nl}$gate" ;;
-                    esac ;;
-            esac
-        done < "$rep"
-        rm -f "$rep" 2>/dev/null || true
-        if [ "$done_seen" -ne 1 ] || [ "$ngates" -ne 3 ]; then
-            err="the launch path stopped before reaching the approval gates (exit $rc); run sandy in this workspace to see why"
-        fi
+        _sandy_approvals_collect "$wd" ""
+        err="$_SANDY_APV_ERR"; sb="$_SANDY_APV_SB"; gates="$_SANDY_APV_GATES"; unresolved="$_SANDY_APV_UNRESOLVED"
     fi
     printf '{'
     _json_kv schema_version "$SANDY_SCHEMA_VERSION"
@@ -14157,6 +14178,203 @@ if [[ "${1:-}" == "--provision" ]]; then
     esac
 fi
 
+# --- `sandy --restart [--workspace P] [--json]` (2.16.0, #730) -------------
+# Restart ONE daemon session with the agent selection it was started with.
+# Order: find the container, judge the workspace, build the images, check the
+# stored approvals (all of it before anything is stopped, so a refusal leaves
+# the session running), then --stop and --start. It never answers a prompt
+# (every child reads /dev/null) and never asks whether the agent is busy.
+# All text goes to stderr; stdout carries only the --json document (fd 3).
+
+# Reads a --build-only child's report (the _sandy_build_report format) after
+# the child exited with status $2. Sets variable $3 to "" when that status is
+# 0, else to the refusal cause: the first role (base, proxy, agent) whose last
+# valid line is failed, else the first whose last line is still checking, else
+# a note that the child stopped. _SANDY_BRF_HELD gets one "<image>: <reason>"
+# line for every role whose last line is held_back. Malformed lines are
+# skipped. Text is printable ASCII, at most 300 bytes. Always returns 0.
+_sandy_build_report_failure() {   # $1 = report file  $2 = exit status  $3 = variable
+    local _f="$1" _rc="$2" _role _img _state _reason _t=$'\t' _any=0 _r
+    local _b="" _p="" _a="" _v _why="" _first_chk=""
+    _SANDY_BRF_HELD=""
+    printf -v "$3" '%s' ""
+    if [ -f "$_f" ] && [ ! -L "$_f" ]; then
+        while IFS=$'\t' read -r _role _img _state _reason || [ -n "$_role" ]; do
+            case "$_role" in base|proxy|agent) ;; *) continue ;; esac
+            case "$_img" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) continue ;; esac
+            case "$_state" in checking|built|current|held_back|failed) ;; *) continue ;; esac
+            _any=1
+            case "$_role" in
+                base)  _b="$_state$_t$_img$_t$_reason" ;;
+                proxy) _p="$_state$_t$_img$_t$_reason" ;;
+                agent) _a="$_state$_t$_img$_t$_reason" ;;
+            esac
+        done < "$_f"
+    fi
+    for _r in "$_b" "$_p" "$_a"; do
+        [ -n "$_r" ] || continue
+        IFS=$'\t' read -r _state _img _reason <<< "$_r"
+        case "$_state" in
+            held_back) _SANDY_BRF_HELD="${_SANDY_BRF_HELD:+$_SANDY_BRF_HELD$'\n'}$_img: $_reason" ;;
+            failed) [ -n "$_why" ] || _why="$_img: $_reason" ;;
+            checking) [ -n "$_first_chk" ] || _first_chk="$_img" ;;
+        esac
+    done
+    _SANDY_BRF_HELD="$(_sandy_term_text "$_SANDY_BRF_HELD")"
+    [ "$_rc" != 0 ] || return 0
+    if [ -z "$_why" ]; then
+        if [ -n "$_first_chk" ]; then _why="$_first_chk: sandy --build-only exited $_rc"
+        elif [ "$_any" = 1 ]; then _why="sandy --build-only exited $_rc after reporting its images"
+        else _why="sandy --build-only exited $_rc before checking any image"; fi
+    fi
+    _why="$(_sandy_term_text "$_why")"
+    printf -v "$3" '%s' "${_why:0:300}"
+    return 0
+}
+
+# The one exit of --restart: removes the scratch directory, prints the final
+# stderr line (nothing follows it), then the --json document on fd 3.
+_sandy_restart_end() {   # $1 = exit code  $2 = result  $3 = reason
+    local _sj="null" _reason
+    _reason="$(_sandy_term_text "$3")"
+    if [ -n "${_SANDY_RS_TMP:-}" ]; then rm -rf "$_SANDY_RS_TMP" 2>/dev/null || true; fi
+    if [ -n "$_SANDY_RS_SESS" ]; then _sj="$(_sandy_json_str "$_SANDY_RS_SESS")"; fi
+    printf 'restart: %s\n' "$_reason" >&2
+    if [ "$_SANDY_RS_JSON" = 1 ]; then
+        printf '{"schema_version":%s,"results":[{"session":%s,"workspace":%s,"result":"%s","reason":%s}]}\n' \
+            "$SANDY_SCHEMA_VERSION" "$_sj" "$(_sandy_json_str "$_SANDY_RS_WS")" "$2" "$(_sandy_json_str "$_reason")" >&3
+    fi
+    exit "$1"
+}
+
+# Never returns: every path ends in _sandy_restart_end or an early exit 1.
+_sandy_restart() {
+    local P="" WD="" missing=0 line cid="" sess="" lid="" agents="" rep="" brc=0 why="" src=0 trc=0
+    local wait=30 start_s held gate st list="" cause hint
+    _SANDY_RS_JSON=0; _SANDY_RS_TMP=""; _SANDY_RS_SESS=""; _SANDY_RS_WS=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --workspace)
+                if [ $# -lt 2 ] || [ -z "$2" ]; then error "--restart: --workspace requires a PATH"; exit 1; fi
+                P="$2"; shift 2 ;;
+            --workspace=*)
+                P="${1#--workspace=}"
+                if [ -z "$P" ]; then error "--restart: --workspace requires a PATH"; exit 1; fi
+                shift ;;
+            --json) _SANDY_RS_JSON=1; shift ;;
+            *) error "--restart: unrecognized argument: $1 (it accepts only --workspace PATH and --json)"; exit 1 ;;
+        esac
+    done
+    # Every line of text from here on goes to stderr; fd 3 keeps the caller's
+    # stdout for the --json document. Children are started with 3>&-.
+    exec 3>&1 1>&2
+    if ! command -v docker >/dev/null 2>&1 || ! docker ps >/dev/null 2>&1; then
+        error "--restart requires a reachable Docker daemon."
+        exit 1
+    fi
+    [ -n "$P" ] || P="$(pwd)"
+    if [ -d "$P" ]; then
+        WD="$(cd "$P" && pwd -P)"
+        _sandy_firmlink_fold WD
+    else
+        WD="$P"
+        while [ "${#WD}" -gt 1 ] && [ "${WD%/}" != "$WD" ]; do WD="${WD%/}"; done
+        missing=1
+    fi
+    _SANDY_RS_WS="$(_sandy_term_text "$WD")"
+    line="$(docker ps --filter label=sandy.daemon=true --filter "label=sandy.workspace_path=$WD" \
+        --format '{{.ID}}|{{.Label "sandy.session"}}|{{.Label "sandy.launch_id"}}' 2>/dev/null | head -n 1 || true)"
+    IFS='|' read -r cid sess lid <<< "$line"
+    if [ -n "$sess" ]; then
+        _SANDY_RS_SESS="$sess"
+    elif [ -n "$cid" ] || [ "$missing" = 0 ]; then
+        _SANDY_RS_SESS="$(_sandy_slug_for "$WD")"
+    fi
+    if [ -z "$cid" ]; then
+        _sandy_restart_end 4 no_session "no session for $_SANDY_RS_WS"
+    fi
+    if [ "$missing" = 1 ]; then
+        _sandy_restart_end 6 refused "refused before stopping (workspace missing)"
+    fi
+    _sandy_workspace_judge "$WD"
+    if [ -n "$_SANDY_WSJ_VERDICT" ]; then
+        _sandy_restart_end 6 refused "refused before stopping (workspace refused: $_SANDY_WSJ_WHY)"
+    fi
+    _sandy_session_recorded_agents "$sess" "$lid" agents
+    if [ -z "$agents" ]; then
+        warn "No recorded agent selection for this session ($_SANDY_RA_WHY); restarting it with its workspace config's agent."
+    else
+        info "Restarting $(_sandy_term_text "$sess") with the agents it was started with: $agents"
+    fi
+    # Build the images first. The child only writes images and hash files.
+    _SANDY_RS_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sandy-restart.XXXXXX" 2>/dev/null)" || _SANDY_RS_TMP=""
+    if [ -z "$_SANDY_RS_TMP" ]; then
+        _sandy_restart_end 6 refused "refused before stopping (cannot create a temporary directory)"
+    fi
+    chmod 700 "$_SANDY_RS_TMP" 2>/dev/null || true
+    rep="$_SANDY_RS_TMP/build.report"
+    : > "$rep"
+    ( cd "$WD" && _SANDY_UPD_BUILD_REPORT="$rep" "$SANDY_SELF" --build-only ${agents:+--agent "$agents"} 3>&- ) </dev/null || brc=$?
+    _sandy_build_report_failure "$rep" "$brc" why
+    while IFS= read -r held; do
+        [ -z "$held" ] || warn "Kept the existing image: $held"
+    done <<< "$_SANDY_BRF_HELD"
+    if [ -n "$why" ]; then
+        _sandy_restart_end 6 refused "refused before stopping (image build failed: $why)"
+    fi
+    # The stored approvals, judged as the start will judge them.
+    _sandy_approvals_collect "$WD" "$agents"
+    if [ -n "$_SANDY_APV_ERR" ]; then
+        _sandy_restart_end 6 refused "refused before stopping (approvals could not be checked: $_SANDY_APV_ERR)"
+    fi
+    if [ -n "$_SANDY_APV_UNRES_ST" ]; then
+        while IFS=' ' read -r gate st; do
+            [ -n "$gate" ] || continue
+            case "$st" in pending) cause="$gate" ;; *) cause="$gate ($st)" ;; esac
+            list="${list:+$list, }$cause"
+        done <<< "$_SANDY_APV_UNRES_ST"
+        _sandy_restart_end 6 refused "refused before stopping (approval pending: $list)"
+    fi
+    # From here the session is stopped and started.
+    "$SANDY_SELF" --stop --workspace "$WD" </dev/null 3>&- || src=$?
+    if [ "$src" != 0 ]; then
+        _sandy_restart_end "$src" failed "stop failed (exit $src)"
+    fi
+    # --stop can return while the supervisor still holds the workspace lock.
+    case "${_SANDY_RESTART_LOCK_WAIT_S:-}" in ""|*[!0-9]*) ;; *) wait="$_SANDY_RESTART_LOCK_WAIT_S" ;; esac
+    start_s="$SECONDS"
+    while :; do
+        _sandy_lock_state "$SANDY_HOME/sandboxes/.${_SANDY_RS_SESS:-$(_sandy_slug_for "$WD")}.lock"
+        [ "$_SANDY_LOCK_STATE" = live ] || break
+        [ "$SECONDS" -lt $((start_s + wait)) ] || break
+        sleep 1
+    done
+    if [ "$_SANDY_LOCK_STATE" = live ]; then
+        warn "The workspace lock is still held by pid $_SANDY_LOCK_PID after ${wait}s; starting anyway."
+    fi
+    "$SANDY_SELF" --start --workspace "$WD" ${agents:+--agent "$agents"} </dev/null 3>&- || trc=$?
+    if [ "$trc" != 0 ]; then
+        case "$trc" in
+            1) cause="the launch failed" ;;
+            6) cause="refused at launch" ;;
+            7) cause="the container is crash-looping" ;;
+            8) cause="the session did not become attachable in time" ;;
+            9) cause="a named Claude session did not come up; the container is left running" ;;
+            *) cause="unexpected exit" ;;
+        esac
+        if [ "$trc" != 9 ]; then
+            printf -v hint '%q' "$WD"
+            error "The session is stopped. Start it with: sandy --start --workspace $(_sandy_term_text "$hint")"
+        fi
+        _sandy_restart_end "$trc" failed "start failed (exit $trc): $cause"
+    fi
+    _sandy_restart_end 0 restarted restarted
+}
+if [[ "${1:-}" == "--restart" ]]; then
+    shift
+    _sandy_restart "$@"
+fi
+
 # --- Help ---
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
     cat <<EOF
@@ -14248,7 +14466,7 @@ Flags:
   --workspace <path> Target workspace directory (defaults to the current
                      directory). Honored by the bare launch path (including
                      -p/--rebuild/--build-only), --start, --attach, --stop,
-                     --exec, --login, --update-sessions, --reset-sandbox,
+                     --restart, --exec, --login, --update-sessions, --reset-sandbox,
                      --remove-sandbox, --unlock, --ack-report, --provision,
                      --approvals, and --accounts. A launch refuses \$HOME or
                      a directory holding it, and \$SANDY_HOME or a directory
@@ -14284,6 +14502,13 @@ that started it, so a closed tab/dropped SSH/IDE quit does not end it):
                      --dry-run
   --stop             Stop a running daemon session (full teardown: container,
                      proxy, networks, lock). Sub-options: --workspace PATH
+  --restart          Restart one daemon session with the agent selection it
+                     was started with: builds the images and checks the
+                     stored approvals first (a refusal leaves the session
+                     running, exit 6), then --stop and --start. Never asks
+                     whether the agent is busy; unsaved work is lost.
+                     Exit 0 restarted, 4 no session. Sub-options:
+                     --workspace PATH, --json (one JSON document on stdout)
   --ack-report       Acknowledge the session-end report a daemon session left
                      (protected paths that appeared or changed in the
                      workspace; --start, --attach, --stop and terminal
@@ -23950,7 +24175,7 @@ _sandy_build_net_ok() {
 # --build-only and that is an absolute path to an existing regular file that is
 # not a link. ROLE: base, proxy, agent. STATE: checking, built, current,
 # held_back, failed. Tabs, CR and LF in REASON become spaces. Always returns 0.
-# The orchestrator reads it; the wording of REASON is not a contract.
+# The orchestrator reads it (and --restart, on its own --build-only child); the wording of REASON is not a contract.
 _SANDY_BUILD_PHASE_ROLE=""
 _sandy_build_report() {   # $1 = role  $2 = image  $3 = state  $4 = reason
     local _br_f="${_SANDY_UPD_BUILD_REPORT:-}" _br_r="${4:-}"

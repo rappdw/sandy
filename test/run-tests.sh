@@ -46147,6 +46147,396 @@ unset _S297_D _S297_SH _S297_SH_SAVE _S297_ENV _S297_RC _S297_C _S297_SL _S297_S
 unset -f _s297_reset _s297_sess _s297_run _s297_j _s297_n _s297_refreshing
 echo ""
 
+section "§298: --restart restarts one daemon session with its recorded agent: it finds the container, judges the workspace, builds the images and checks the stored approvals (with that agent) before it stops anything, so a refusal exits 6 and leaves the session running, then runs --stop and --start --agent <recorded>; every text line goes to stderr, ending in one restart: line, and --json adds one document on stdout; exit 0 restarted, 4 no session, --stop's or --start's code when one fails (#730)"
+# ============================================================
+# The REAL --restart code, the REAL approval report pass and the REAL --build-only
+# child (and its build lock) behind a stub docker and curl. The shim is the run's
+# $0 (so the SANDY_SELF the restart runs its children through): it records --stop
+# and exits with stop.rc, records --start and exits with start.rc or (T1) runs
+# the REAL --start supervisor behind the launch harness's docker stub, and
+# sends the build and the approval pass to the real sandy. So --stop's and
+# --start's exit codes are fakes (except T1's start path); nothing here proves
+# anything about a real Docker daemon, a real stop/start cycle or a real build.
+_fx_a6
+_fx_schema
+_S298_D="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$_S298_D/bin"
+cat > "$_S298_D/bin/docker" <<'EOF2'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$S298_D/docker.log"
+case "$1" in
+    ps)
+        _w=""; _q=0
+        for _a in "$@"; do
+            case "$_a" in label=sandy.workspace_path=*) _w="${_a#label=sandy.workspace_path=}" ;; -q) _q=1 ;; esac
+        done
+        [ -n "$_w" ] && [ -f "$S298_D/ps.txt" ] || exit 0
+        while IFS= read -r _l; do
+            case "$_l" in "$_w|"*)
+                _r="${_l#"$_w|"}"
+                if [ "$_q" = 1 ]; then printf '%s\n' "${_r%%|*}"; else printf '%s\n' "$_r"; fi ;;
+            esac
+        done < "$S298_D/ps.txt"
+        exit 0 ;;
+    build)
+        _p=""; _t=""
+        for _a in "$@"; do [ "$_p" = -t ] && _t="$_a"; _p="$_a"; done
+        printf '%s\n' "$_t" >> "$S298_D/builds.log"
+        if grep -qx -- "$_t" "$S298_D/failimgs" 2>/dev/null; then
+            echo "stub: build of $_t fails on purpose" >&2
+            exit 17
+        fi
+        exit 0 ;;
+    image)
+        [ "$2" = inspect ] || exit 0
+        _f=""; _n=""; shift 2
+        while [ $# -gt 0 ]; do case "$1" in -f) shift; _f="$1" ;; *) _n="$1" ;; esac; shift; done
+        if grep -qx -- "$_n" "$S298_D/noimg" 2>/dev/null; then exit 1; fi
+        [ -z "$_f" ] || echo "sha256:new-$_n"
+        exit 0 ;;
+    inspect)
+        case "$*" in *"--type container"*) exit 1 ;; esac
+        exit 0 ;;
+    run)
+        case "$*" in *"--entrypoint cat "*) echo 1.0.0; exit 0 ;; esac
+        exit 0 ;;
+esac
+exit 0
+EOF2
+cat > "$_S298_D/bin/curl" <<'EOF2'
+#!/bin/sh
+case "$*" in
+    *googleapis.com*) echo 1.0.0 ;;
+    *) echo '{"version":"1.0.0"}' ;;
+esac
+exit 0
+EOF2
+chmod +x "$_S298_D/bin/docker" "$_S298_D/bin/curl"
+_sleep_stub "$_S298_D/bin" "$_S298_D/sleep.log" 0.05
+cat > "$_S298_D/shim" <<'EOF2'
+#!/usr/bin/env bash
+# What this child's stdin is: a readable line means the caller's stdin leaked in.
+_probe() { if IFS= read -r -t 2 _l; then echo "$1 got"; else echo "$1 none"; fi >> "$S298_D/stdin.log"; }
+case "${1:-}" in
+    --restart) . "$S298_REAL" "$@" ;;
+    --build-only) _probe build; printf 'build %s\n' "$*" >> "$S298_D/events.log"; exec bash "$S298_REAL" "$@" ;;
+    --stop)
+        _probe stop
+        printf 'stop %s\n' "$*" >> "$S298_D/events.log"
+        if [ -f "$S298_D/stop.lockhold" ]; then
+            mkdir -p "$SANDY_HOME/sandboxes/.$S298_SESS.lock"
+            ( "$S298_REALSLEEP" 3 </dev/null >/dev/null 2>&1 & echo "$!" > "$SANDY_HOME/sandboxes/.$S298_SESS.lock/pid" )
+        fi
+        exit "$(cat "$S298_D/stop.rc" 2>/dev/null || echo 0)" ;;
+    --start)
+        _probe start
+        printf 'start %s\n' "$*" >> "$S298_D/events.log"
+        _p="$(cat "$SANDY_HOME/sandboxes/.$S298_SESS.lock/pid" 2>/dev/null || true)"
+        if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then echo lock-live; else echo lock-free; fi > "$S298_D/start.lock"
+        if [ -f "$S298_D/start.rc" ]; then exit "$(cat "$S298_D/start.rc")"; fi
+        env PATH="$S298_A6BIN:$PATH" A6_LOG="$S298_D/a6" A6_WS="$S298_D/ws" A6_CWS=/home/sandy/ws A6_OS=Linux \
+            A6_TERM_ON_DETACH=1 SANDY_DAEMON_SUPERVISOR=1 ANTHROPIC_API_KEY=sk-fixture-a6 bash "$S298_REAL" "$@" >"$S298_D/start.out" 2>&1 || true
+        exit 0 ;;
+    *)
+        _probe approve
+        printf 'approve %s\n' "$*" >> "$S298_D/events.log"
+        if [ -f "$S298_D/approve.fail" ]; then exit 3; fi
+        exec bash "$S298_REAL" "$@" ;;
+esac
+EOF2
+chmod +x "$_S298_D/shim"
+_S298_SH="$_S298_D/sh"; _S298_W="$_S298_D/ws"; _S298_HOME="$_S298_D/home"
+_S298_ENV=(); _S298_JTAGS=""; _S298_RC=0
+# Between cases: a fresh home, sandy home, workspace and empty logs.
+_s298_reset() {
+    rm -rf "$_S298_SH" "$_S298_W" "$_S298_HOME" "$_S298_D/a6"
+    mkdir -p "$_S298_SH" "$_S298_W" "$_S298_HOME" "$_S298_D/a6/runs"
+    : > "$_S298_D/ps.txt"; : > "$_S298_D/builds.log"; : > "$_S298_D/docker.log"; : > "$_S298_D/events.log"
+    : > "$_S298_D/failimgs"; : > "$_S298_D/noimg"; : > "$_S298_D/a6/events.log"
+    rm -f "$_S298_D/approve.fail" "$_S298_D/stdin.log" "$_S298_D/stop.rc" "$_S298_D/start.rc" "$_S298_D/stop.lockhold" "$_S298_D/start.lock" "$_S298_D/start.out"
+    _S298_ENV=()
+}
+# _s298_row WORKSPACE SESSION LAUNCH-ID [AGENTS-JSON]: the container ps lists, and its launch marker.
+_s298_row() {
+    printf '%s|cid%s|%s|%s\n' "$1" "$2" "$2" "$3" >> "$_S298_D/ps.txt"
+    if [ -n "$3" ] && [ -n "${4:-}" ]; then
+        mkdir -p "$_S298_SH/sandboxes/$2/launch/$3"
+        printf '{\n  "agents": %s\n}\n' "$4" > "$_S298_SH/sandboxes/$2/launch/$3/sandy-session.json"
+    fi
+}
+# _s298_exec TAG ARGV...: stdout to TAG.out, stderr to TAG.err, status in _S298_RC;
+# no inherited SANDY_*, credential or test variable.
+_s298_exec() {
+    local tag="$1"; shift
+    _S298_RC=0
+    : > "$_S298_D/events.log"; : > "$_S298_D/docker.log"
+    (
+        for _v in $(compgen -e); do
+            case "$_v" in
+                SANDY_*|ANTHROPIC_*|CLAUDE_*|OPENAI_*|GEMINI_*|GOOGLE_*|XAI_*|REFLECTION_*|CODEX_*|OPENCODE_*|GROK_*|MIRROR_*|CMUX_*|TELEGRAM_*|DISCORD_*|_SANDY_*) unset "$_v" ;;
+            esac
+        done
+        cd "$_S298_D" && env PATH="$_S298_D/bin:$PATH" HOME="$_S298_HOME" SANDY_HOME="$_S298_SH" S298_D="$_S298_D" \
+            S298_REAL="$SANDY_SCRIPT" S298_A6BIN="$_A6_DIR/bin" S298_SESS=sessR S298_REALSLEEP="$(command -v sleep)" \
+            SANDY_EGRESS=off SANDY_OFFLINE=1 ${_S298_ENV[@]+"${_S298_ENV[@]}"} \
+            "$@" <"${_S298_STDIN:-/dev/null}" >"$_S298_D/$tag.out" 2>"$_S298_D/$tag.err"
+    ) || _S298_RC=$?
+    cat "$_S298_D/docker.log" >> "$_S298_D/docker.all"
+}
+_s298_run() {   # $1 = TAG, then the arguments after --restart
+    local tag="$1"; shift
+    case " $* " in *" --json "*) _S298_JTAGS="$_S298_JTAGS $tag" ;; esac
+    _s298_exec "$tag" bash "$_S298_D/shim" --restart "$@"
+}
+# FILE is exactly one JSON document on one line; EXPR (python, with d and
+# r = the one result) must hold.
+_s298_j() {
+    python3 -I - "$1" "$2" <<'PY'
+import json, sys
+raw = open(sys.argv[1]).read()
+if raw.count("\n") != 1 or not raw.endswith("\n"):
+    print("stdout is not exactly one line:", repr(raw[:200])); sys.exit(1)
+d = json.loads(raw)
+r = d["results"][0]
+if not eval(sys.argv[2]):
+    print("false:", sys.argv[2], "document:", raw[:600]); sys.exit(1)
+PY
+}
+_s298_last() { tail -n 1 "$_S298_D/$1.err"; }
+_s298_ev() { awk '{printf "%s%s", (n++ ? "," : ""), $1}' "$_S298_D/events.log"; }   # event names, in order
+_s298_evline() { grep -m1 "^$1 " "$_S298_D/events.log" || true; }
+_s298_slug() {   # $1 = canonical path -> the sandbox name sandy computes
+    local h
+    h="$(printf '%s' "$1" | { shasum -a 256 2>/dev/null || sha256sum; })"; h="${h%% *}"
+    printf '%s-%s' "$(basename "$1" | tr -cd 'a-zA-Z0-9._-')" "${h:0:8}"
+}
+
+# --- (1) restarted with the recorded agent; order of work; the real start path -------------------
+_s298_reset
+mkdir -p "$_S298_W/.sandy"
+printf 'SANDY_AGENT=codex\n' > "$_S298_W/.sandy/config"
+_s298_row "$_S298_W" sessR lidR1 '["claude"]'
+_S298_ENV=(SANDY_AUTO_APPROVE_PRIVILEGED=1)
+_s298_run t1 --workspace "$_S298_W" --json
+_S298_R1="$_S298_RC"; _S298_E1="$(_s298_ev)"
+_S298_RUNF="$(grep -l '^sandy-claude-code$' "$_S298_D"/a6/runs/*.args 2>/dev/null | tail -n 1 || true)"
+_S298_RUNX="$({ grep -lx 'sandy-codex' "$_S298_D"/a6/runs/*.args 2>/dev/null || true; } | wc -l | tr -d ' ')"
+check "§298(1) a session recorded as claude whose workspace config names codex is restarted: exit 0, the last stderr line is exactly 'restart: restarted', the order is build, approve, stop, start, build/approve/start each carry --agent claude, start is exactly 'start --start --workspace W --agent claude' (no --new), and the real start path then runs the claude image, never codex (mutation: drop --agent from the --start child or from the build; rc $_S298_R1, events $_S298_E1, run file '${_S298_RUNF:-none}', codex runs $_S298_RUNX)" \
+    bash -c 'test "$1" = 0 && test "$2" = build,approve,stop,start && test "$3" = "restart: restarted" && grep -qx "build --build-only --agent claude" "$4" && grep -qx "approve --agent claude" "$4" && grep -qx "stop --stop --workspace $5" "$4" && grep -qx "start --start --workspace $5 --agent claude" "$4" && test -n "$6" && test "$7" = 0' \
+    _ "$_S298_R1" "$_S298_E1" "$(_s298_last t1)" "$_S298_D/events.log" "$_S298_W" "$_S298_RUNF" "$_S298_RUNX"
+check "§298(1b) ...the document: session, workspace, result and reason, in that order" \
+    _s298_j "$_S298_D/t1.out" 'r=={"session":"sessR","workspace":"'"$_S298_W"'","result":"restarted","reason":"restarted"} and list(r.keys())==["session","workspace","result","reason"] and list(d.keys())==["schema_version","results"] and len(d["results"])==1'
+
+# --- (2) the approvals are judged with the recorded agent ------------------------------------------
+_s298_reset
+mkdir -p "$_S298_W/.sandy"
+printf 'SANDY_AGENT=codex\n' > "$_S298_W/.sandy/config"
+_s298_row "$_S298_W" sessR lidR2 '["claude"]'
+printf '0\n' > "$_S298_D/start.rc"
+_s298_run t2 --workspace "$_S298_W"
+_S298_R2="$_S298_RC"; _S298_E2="$(_s298_ev)"
+check "§298(2) a workspace config naming codex beside a recorded claude session, no approval on file and nothing auto-approved: the report pass runs with --agent claude, where the passive key is not applicable, so the restart goes ahead (mutation: judge the approvals without the recorded agent, which sees SANDY_AGENT pending; rc $_S298_R2, events $_S298_E2, last '$(_s298_last t2)')" \
+    bash -c 'test "$1" = 0 && test "$2" = build,approve,stop,start && test "$3" = "restart: restarted"' _ "$_S298_R2" "$_S298_E2" "$(_s298_last t2)"
+
+# --- (3) no session -> 4 -----------------------------------------------------------------------------
+_s298_reset
+_S298_SLUG="$(_s298_slug "$_S298_W")"
+_s298_run t3 --workspace "$_S298_W" --json
+_S298_R3="$_S298_RC"; _S298_E3="$(_s298_ev)"
+check "§298(3) no daemon container for the workspace: exit 4, the last line is exactly 'restart: no session for W', nothing is built, checked, stopped or started (mutation: another exit code or text; rc $_S298_R3, events '${_S298_E3:-none}')" \
+    bash -c 'test "$1" = 4 && test -z "$2" && test "$3" = "restart: no session for $4"' _ "$_S298_R3" "$_S298_E3" "$(_s298_last t3)" "$_S298_W"
+check "§298(3b) ...the document: no_session, the session is the sandbox name of the workspace" \
+    _s298_j "$_S298_D/t3.out" 'r["result"]=="no_session" and r["session"]=="'"$_S298_SLUG"'" and r["workspace"]=="'"$_S298_W"'" and r["reason"]=="no session for '"$_S298_W"'"'
+
+# --- (4) approval pending -> 6, before the stop ----------------------------------------------------------
+_s298_reset
+mkdir -p "$_S298_W/.sandy"
+printf 'FROM sandy-claude-code\n' > "$_S298_W/.sandy/Dockerfile"
+_s298_row "$_S298_W" sessR lidR4 '["claude"]'
+_s298_run t4 --workspace "$_S298_W" --json
+_S298_R4="$_S298_RC"; _S298_E4="$(_s298_ev)"
+check "§298(4) a .sandy/Dockerfile nobody approved: exit 6, the last line is exactly 'restart: refused before stopping (approval pending: dockerfile)', the images were built and the approvals checked, and nothing was stopped or started (mutation: stop before the approvals check; rc $_S298_R4, events $_S298_E4)" \
+    bash -c 'test "$1" = 6 && test "$2" = build,approve && test "$3" = "restart: refused before stopping (approval pending: dockerfile)"' _ "$_S298_R4" "$_S298_E4" "$(_s298_last t4)"
+check "§298(4b) ...the document" \
+    _s298_j "$_S298_D/t4.out" 'r["result"]=="refused" and r["reason"]=="refused before stopping (approval pending: dockerfile)"'
+_s298_exec t17 bash "$SANDY_SCRIPT" --approvals --workspace "$_S298_W"
+_S298_R17="$_S298_RC"
+check "§298(17) --approvals itself is unchanged by the split: the same workspace still exits 2 with exactly dockerfile unresolved (rc $_S298_R17)" \
+    bash -c 'test "$1" = 2 && python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d[\"unresolved\"]==[\"dockerfile\"] and d[\"complete\"] is True else 1)" "$2"' _ "$_S298_R17" "$_S298_D/t17.out"
+
+# --- (5) workspace refused -> 6 ---------------------------------------------------------------------------
+_s298_reset
+_s298_row "$_S298_HOME" sessR lidR5 '["claude"]'
+_s298_run t5 --workspace "$_S298_HOME"
+_S298_R5="$_S298_RC"; _S298_E5="$(_s298_ev)"
+check "§298(5) a container labelled with the home directory: exit 6, 'restart: refused before stopping (workspace refused: it is your home directory)', no build, stop or start (mutation: skip the judge; rc $_S298_R5, events '${_S298_E5:-none}')" \
+    bash -c 'test "$1" = 6 && test -z "$2" && test "$3" = "restart: refused before stopping (workspace refused: it is your home directory)"' _ "$_S298_R5" "$_S298_E5" "$(_s298_last t5)"
+
+# --- (6) workspace missing -> 6 -----------------------------------------------------------------------------
+_s298_reset
+_s298_row "$_S298_D/gone/ws" sessR lidR6 '["claude"]'
+_s298_run t6 --workspace "$_S298_D/gone/ws/"
+_S298_R6="$_S298_RC"; _S298_E6="$(_s298_ev)"
+check "§298(6) a container labelled with a directory that no longer exists: exit 6, 'restart: refused before stopping (workspace missing)', no build, stop or start (rc $_S298_R6, events '${_S298_E6:-none}')" \
+    bash -c 'test "$1" = 6 && test -z "$2" && test "$3" = "restart: refused before stopping (workspace missing)"' _ "$_S298_R6" "$_S298_E6" "$(_s298_last t6)"
+
+# --- (7) a required build failed -> 6, before the stop ------------------------------------------------------------
+_s298_reset
+_s298_row "$_S298_W" sessR lidR7 '["claude"]'
+printf 'sandy-claude-code\n' > "$_S298_D/noimg"; printf 'sandy-claude-code\n' > "$_S298_D/failimgs"
+_s298_run t7 --workspace "$_S298_W" --json
+_S298_R7="$_S298_RC"; _S298_E7="$(_s298_ev)"
+check "§298(7) the agent image has no predecessor and its build fails: exit 6, the last line is exactly 'restart: refused before stopping (image build failed: sandy-claude-code: build failed (docker build exit 17) and no previous image exists)', no approvals check, stop or start (mutation: go on to the stop after a failed build; rc $_S298_R7, events $_S298_E7)" \
+    bash -c 'test "$1" = 6 && test "$2" = build && test "$3" = "restart: refused before stopping (image build failed: sandy-claude-code: build failed (docker build exit 17) and no previous image exists)"' _ "$_S298_R7" "$_S298_E7" "$(_s298_last t7)"
+
+# --- (8) a held-back optional rebuild goes on ------------------------------------------------------------------------
+_s298_reset
+_s298_row "$_S298_W" sessR lidR8 '["claude"]'
+printf 'sandy-claude-code\n' > "$_S298_D/failimgs"
+printf '0\n' > "$_S298_D/start.rc"
+_s298_run t8 --workspace "$_S298_W"
+_S298_R8="$_S298_RC"; _S298_E8="$(_s298_ev)"
+check "§298(8) an image that is there but whose rebuild fails is kept with a warning and the restart goes on: exit 0, 'restart: restarted', stderr says 'Kept the existing image: sandy-claude-code:' (mutation: treat a held-back build as failed; rc $_S298_R8, events $_S298_E8)" \
+    bash -c 'test "$1" = 0 && test "$2" = build,approve,stop,start && test "$3" = "restart: restarted" && grep -q "Kept the existing image: sandy-claude-code:" "$4"' _ "$_S298_R8" "$_S298_E8" "$(_s298_last t8)" "$_S298_D/t8.err"
+
+# --- (9) --stop failed: its code, no start ------------------------------------------------------------------------------
+_s298_reset
+_s298_row "$_S298_W" sessR lidR9 '["claude"]'
+printf '5\n' > "$_S298_D/stop.rc"
+_s298_run t9 --workspace "$_S298_W" --json
+_S298_R9="$_S298_RC"; _S298_E9="$(_s298_ev)"
+check "§298(9) --stop exits 5: --restart exits 5, 'restart: stop failed (exit 5)', and --start is not run (mutation: run --start anyway, or exit 1; rc $_S298_R9, events $_S298_E9)" \
+    bash -c 'test "$1" = 5 && test "$2" = build,approve,stop && test "$3" = "restart: stop failed (exit 5)"' _ "$_S298_R9" "$_S298_E9" "$(_s298_last t9)"
+check "§298(9b) ...the document" \
+    _s298_j "$_S298_D/t9.out" 'r["result"]=="failed" and r["reason"]=="stop failed (exit 5)"'
+
+# --- (10) --start failed: its code and a cause -----------------------------------------------------------------------------
+_s298_reset
+_s298_row "$_S298_W" sessR lidR10 '["claude"]'
+printf '7\n' > "$_S298_D/start.rc"
+_s298_run t10 --workspace "$_S298_W" --json
+_S298_R10="$_S298_RC"
+check "§298(10) --start exits 7: --restart exits 7, the last line is 'restart: start failed (exit 7): ' and a cause, and the session is stopped, so stderr says how to start it (mutation: exit 1 in place of passing the code through; rc $_S298_R10, last '$(_s298_last t10)')" \
+    bash -c 'test "$1" = 7 && case "$2" in "restart: start failed (exit 7): "?*) ;; *) exit 1 ;; esac && grep -q "The session is stopped. Start it with: sandy --start --workspace" "$3"' _ "$_S298_R10" "$(_s298_last t10)" "$_S298_D/t10.err"
+check "§298(10b) ...the document" \
+    _s298_j "$_S298_D/t10.out" 'r["result"]=="failed" and r["reason"].startswith("start failed (exit 7): ")'
+
+# --- (11) no recorded agent: the workspace config's agent, with a warning ----------------------------------------------------------
+_s298_reset
+_s298_row "$_S298_W" sessR "" ""
+printf '0\n' > "$_S298_D/start.rc"
+_s298_run t11 --workspace "$_S298_W"
+_S298_R11="$_S298_RC"; _S298_E11="$(_s298_ev)"
+check "§298(11) a container with no sandy.launch_id label is restarted with no --agent anywhere and a warning naming the cause (rc $_S298_R11, events $_S298_E11)" \
+    bash -c 'test "$1" = 0 && test "$2" = build,approve,stop,start && grep -q "No recorded agent selection for this session (no sandy.launch_id label)" "$3" && ! grep -q -e "--agent" "$4"' _ "$_S298_R11" "$_S298_E11" "$_S298_D/t11.err" "$_S298_D/events.log"
+
+# --- (14) the lock wait ---------------------------------------------------------------------------------------------------------------------
+_s298_reset
+_s298_row "$_S298_W" sessR lidR14 '["claude"]'
+printf '0\n' > "$_S298_D/start.rc"; : > "$_S298_D/stop.lockhold"
+_S298_ENV=(_SANDY_RESTART_LOCK_WAIT_S=20)
+_s298_run t14 --workspace "$_S298_W"
+_S298_R14="$_S298_RC"
+_S298_LKP="$(cat "$_S298_SH/sandboxes/.sessR.lock/pid" 2>/dev/null || true)"
+[ -z "$_S298_LKP" ] || kill -KILL "$_S298_LKP" 2>/dev/null || true
+check "§298(14) --stop returns while the workspace lock's holder lives for 3 more seconds: the restart waits for it, so --start finds the lock free (mutation: no wait; rc $_S298_R14, lock holder pid '${_S298_LKP:-none}', at --start $(cat "$_S298_D/start.lock" 2>/dev/null || echo none))" \
+    bash -c 'test "$1" = 0 && test -n "$2" && test "$3" = lock-free' _ "$_S298_R14" "$_S298_LKP" "$(cat "$_S298_D/start.lock" 2>/dev/null || true)"
+
+# --- (15) usage errors -------------------------------------------------------------------------------------------------------------------------
+_s298_reset
+_s298_run t15a --bogus
+_S298_R15A="$_S298_RC"
+_s298_run t15b --workspace
+_S298_R15B="$_S298_RC"
+_S298_BOGUS="$(cat "$_S298_D/t15a.err")"
+check "§298(15) an unknown argument and --workspace with no value are usage errors: exit 1, nothing on stdout, exactly one [sandy] line on stderr naming the cause ('--restart: unrecognized argument: --bogus (it accepts only --workspace PATH and --json)', '--restart: --workspace requires a PATH'), no line that is a restart: line, and Docker is never asked (mutation: print a restart: line, or reach Docker first; rc $_S298_R15A/$_S298_R15B)" \
+    bash -c 'test "$1/$2" = 1/1 && test ! -s "$3" && test ! -s "$4" && test "$(wc -l < "$5" | tr -d " ")" = 1 && test "$(wc -l < "$6" | tr -d " ")" = 1 && grep -qF "[sandy]" "$5" && grep -qF -e "--restart: unrecognized argument: --bogus (it accepts only --workspace PATH and --json)" "$5" && grep -qF -e "--restart: --workspace requires a PATH" "$6" && ! grep -qE "(^|[^-a-z])restart: " "$5" "$6" && test ! -s "$7"' \
+    _ "$_S298_R15A" "$_S298_R15B" "$_S298_D/t15a.out" "$_S298_D/t15b.out" "$_S298_D/t15a.err" "$_S298_D/t15b.err" "$_S298_D/docker.log"
+
+# --- (19) the approvals cannot be checked -> 6, before the stop ---------------------------------------------------
+_s298_reset
+_s298_row "$_S298_W" sessR lidR19 '["claude"]'
+: > "$_S298_D/approve.fail"
+_s298_run t19 --workspace "$_S298_W" --json
+_S298_R19="$_S298_RC"; _S298_E19="$(_s298_ev)"
+check "§298(19) the approval report pass stops before reporting (so the stored approvals cannot be checked): exit 6, the last line starts 'restart: refused before stopping (approvals could not be checked: ', and nothing was stopped or started (mutation: ignore the check's error; rc $_S298_R19, events $_S298_E19, last '$(_s298_last t19)')" \
+    bash -c 'test "$1" = 6 && test "$2" = build,approve && case "$3" in "restart: refused before stopping (approvals could not be checked: "?*")") ;; *) exit 1 ;; esac' _ "$_S298_R19" "$_S298_E19" "$(_s298_last t19)"
+check "§298(19b) ...the document" \
+    _s298_j "$_S298_D/t19.out" 'r["result"]=="refused" and r["reason"].startswith("refused before stopping (approvals could not be checked: ")'
+
+# --- (20) every child reads /dev/null, whatever stdin --restart was given ---------------------------------------------
+_s298_reset
+printf 'sentinel line\n' > "$_S298_D/sentinel"
+_S298_STDIN="$_S298_D/sentinel"
+_s298_exec t20ctl bash "$_S298_D/shim" --stop
+_S298_CTL="$(cat "$_S298_D/stdin.log")"
+: > "$_S298_D/stdin.log"
+_s298_row "$_S298_W" sessR lidR20 '["claude"]'
+printf '0\n' > "$_S298_D/start.rc"
+_s298_run t20 --workspace "$_S298_W"
+_S298_R20="$_S298_RC"; _S298_IN20="$(tr '\n' ',' < "$_S298_D/stdin.log")"
+unset _S298_STDIN
+check "§298(20) with a readable stdin given to --restart, the build, the approval pass, --stop and --start each read nothing (/dev/null), so no child can answer a prompt from the caller's stdin; the control (the shim run directly with that stdin) does read it (mutation: drop </dev/null from a child; control '$_S298_CTL', children '$_S298_IN20', rc $_S298_R20)" \
+    bash -c 'test "$1" = "stop got" && test "$2" = "build none,approve none,stop none,start none," && test "$3" = 0' _ "$_S298_CTL" "$_S298_IN20" "$_S298_R20"
+
+# --- (13) the stream rule -----------------------------------------------------------------------------------------------------------------------------
+_s298_reset
+_s298_run t13 --workspace "$_S298_W"
+_s298_run t13b --workspace "$_S298_W"
+printf '5\n' > "$_S298_D/stop.rc"
+_s298_row "$_S298_W" sessR lidR13 '["claude"]'
+_s298_run t13c --workspace "$_S298_W"
+_S298_BAD13="$(python3 -I - "$_S298_D" $_S298_JTAGS <<'PY'
+import json, sys
+d, tags = sys.argv[1], sys.argv[2:]
+bad = []
+for t in tags:
+    raw = open("%s/%s.out" % (d, t)).read()
+    err = open("%s/%s.err" % (d, t)).read().rstrip("\n").split("\n")[-1]
+    try:
+        doc = json.loads(raw)
+        ok = (raw.count("\n") == 1 and raw.endswith("\n") and doc["schema_version"] == 4 and len(doc["results"]) == 1)
+        r = doc["results"][0]
+        ok = ok and r["result"] in ("restarted", "no_session", "refused", "failed")
+        ok = ok and r["reason"] and all(32 <= ord(c) < 127 for c in r["reason"]) and err == "restart: " + r["reason"]
+    except Exception:
+        ok = False
+    if not ok:
+        bad.append(t)
+print(" ".join(bad))
+PY
+)"
+check "§298(13) under --json stdout of every --json run above is exactly one document (one line, schema_version 4, one result in the closed list, a non-empty printable reason equal to the last stderr line without 'restart: '); without --json stdout is empty, for a no-session run and for a failed one (mutation: no stream redirect, or the final line through error; bad:${_S298_BAD13:- none}; runs:$_S298_JTAGS)" \
+    bash -c 'test -z "$1" && test ! -s "$2" && test ! -s "$3" && test ! -s "$4" && test "$5" = "restart: no session for $6" && test "$7" = "restart: stop failed (exit 5)"' _ "$_S298_BAD13" "$_S298_D/t13.out" "$_S298_D/t13b.out" "$_S298_D/t13c.out" "$(_s298_last t13)" "$_S298_W" "$(_s298_last t13c)"
+
+# --- (12) no busy check (D27) --------------------------------------------------------------------------------------------------------------------------------
+_S298_BUSY="$(grep -cE '^(exec|attach|cp|logs|top|stats|kill)( |$)|display|has-session|list-panes|capture-pane' "$_S298_D/docker.all" 2>/dev/null || true)"
+check "§298(12) --restart never asks whether the agent is busy: across every run above no docker call reached into a container (exec, tmux display, has-session, capture-pane, logs; mutation: add an idle probe; $(wc -l < "$_S298_D/docker.all" | tr -d ' ') docker calls seen, busy-looking: $_S298_BUSY)" \
+    bash -c 'test "$1" = 0 && test "$2" -gt 5' _ "$_S298_BUSY" "$(wc -l < "$_S298_D/docker.all" | tr -d ' ')"
+check "§298(12b) ...and the source has no --force, busy result or idle option in the restart code" \
+    bash -c 'body="$(sed -n "/^_sandy_restart() {/,/^}/p" "$1")"; test -n "$body" && ! printf "%s" "$body" | grep -qE -e "--force|busy|--idle|docker exec|tmux"' _ "$SANDY_SCRIPT"
+
+# --- (16) listed (D24) -----------------------------------------------------------------------------------------------------------------------------------------------
+_S298_HELP="$(bash "$SANDY_SCRIPT" --help 2>/dev/null | awk '/^  --restart/{on=1; print; next} on && /^  --/{exit} on{print}')"
+check "§298(16) --help's --restart entry names --workspace and --json, and the cli_flags entry lists exactly --json and --workspace as sub-options and names --json (mutation: drop either)" \
+    bash -c 'printf "%s" "$1" | grep -q -e "--workspace" && printf "%s" "$1" | grep -q -e "--json" && python3 -I - "$2" <<PY
+import json, sys
+d = json.load(open(sys.argv[1]))
+e = [x for x in d["cli_flags"] if x["name"] == "--restart"][0]
+sys.exit(0 if e["sub_options"] == ["--json", "--workspace"] and "--json" in e["description"] else 1)
+PY' _ "$_S298_HELP" "$_SCHEMA_CACHE"
+
+# --- (18) documents ---------------------------------------------------------------------------------------------------------------------------------------------------------
+_S298_ROOT="$(cd "$(dirname "$SANDY_SCRIPT")" && pwd)"
+check "§298(18) SPEC_INTROSPECTION.md, SPECIFICATION.md, the daemon guide and the configuration guide describe --restart (a presence check only; the behaviour is checked above)" \
+    bash -c 'grep -qF "### \`--restart --json\` (2.16.0, #730)" "$1/SPEC_INTROSPECTION.md" && grep -qF "(#730):** additive" "$1/SPEC_INTROSPECTION.md" && grep -qF "**\`--restart\` exit codes** (2.16.0, #730)" "$1/SPEC_INTROSPECTION.md" && grep -qF -e "--restart" "$1/SPECIFICATION.md" && grep -qF "#730" "$1/SPECIFICATION.md" && grep -qF -e "--restart" "$1/docs/guide/daemon.md" && grep -qF "#730" "$1/docs/guide/daemon.md" && grep -qF -e "--restart" "$1/docs/guide/configuration.md"' _ "$_S298_ROOT"
+_a6_done
+
+rm -rf "$_S298_D"
+unset _S298_BOGUS _S298_CTL _S298_IN20 _S298_R19 _S298_R20 _S298_E19 _S298_D _S298_SH _S298_W _S298_HOME _S298_ENV _S298_JTAGS _S298_RC _S298_ROOT _S298_HELP _S298_BAD13 _S298_BUSY _S298_LKP _S298_SLUG _S298_RUNF _S298_RUNX
+unset -f _s298_reset _s298_row _s298_exec _s298_run _s298_j _s298_last _s298_ev _s298_evline _s298_slug
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary
