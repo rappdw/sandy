@@ -7585,7 +7585,7 @@ _sandy_emit_schema() {
     printf ','
     printf '{'; _json_kv name '"--prune-orphans"'; printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Reap orphaned sandy_* networks (dead-owner, no attached container) and exit. Sub-options: --dry-run (list what would be reaped, remove nothing)."'; printf ','; _json_kv sub_options '["--dry-run"]'; printf '}'
     printf ','
-    printf '{'; _json_kv name '"--stop-all"';      printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Fleet emergency stop: enumerate every daemon session on the host and stop each via the hardened per-session teardown. Sub-options: --dry-run, --yes."'; printf ','; _json_kv sub_options '["--dry-run","--yes"]'; printf '}'
+    printf '{'; _json_kv name '"--stop-all"';      printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Fleet emergency stop: enumerate every daemon session on the host and stop each via the hardened per-session teardown, and record the sessions it stopped in $SANDY_HOME/stopped-sessions (private). --json prints one document of per-session results on stdout (not with --dry-run). Sub-options: --dry-run, --json, --yes."'; printf ','; _json_kv sub_options '["--dry-run","--json","--yes"]'; printf '}'
     printf ','
     printf '{'; _json_kv name '"--gc"';            printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"One-shot global reclaim: dead-owner containers, orphaned sandy_* networks, orphaned per-project/skill images, and dangling sandy images. Sub-options: --dry-run, --yes."'; printf ','; _json_kv sub_options '["--dry-run","--yes"]'; printf '}'
     printf ','
@@ -10397,6 +10397,55 @@ if [[ "${1:-}" == "--prune-orphans" ]]; then
     exit 0
 fi
 
+# --- The record of the sessions --stop-all stopped (2.16.0, #731) -----------
+# $SANDY_HOME/stopped-sessions is PRIVATE to sandy (not a contract), mode 0600:
+#   line 1   "# sandy stopped-sessions v1"   (the version a reader checks)
+#   line 2   "# written by sandy --stop-all <version> at <UTC>; private to sandy, not a contract"
+#   then one line per stopped session, in stop order:
+#   <session><TAB><agents><TAB><workspace>
+# No field is ever empty (bash read collapses empty tab-separated fields): an
+# unknown session or agent selection is "-". <agents> is the comma-joined
+# recorded selection in spawn order. <workspace> is last, absolute, one line.
+# Reader rule: reject the file unless line 1 is exactly the version line; skip
+# lines starting with # and empty lines; split every other line on the first
+# two tabs into exactly three non-empty fields; skip (and name) a malformed one.
+# Replaces the record with CONTENT (the whole file, ending in a newline):
+# mktemp in $SANDY_HOME, chmod 600, write, mv -f. A link at the path is removed
+# first, never followed (mv onto a link to a directory would move the file
+# inside it); a directory or other non-file is refused. Warns once per run and
+# returns 1 on failure; 0 when the path is then a regular file and not a link.
+_SANDY_SS_WARNED=0
+_sandy_stopped_sessions_write() {
+    local _f="$SANDY_HOME/stopped-sessions" _tmp=""
+    [ -L "$_f" ] && rm -f "$_f"
+    if [ -e "$_f" ] && [ ! -f "$_f" ]; then
+        if [ "$_SANDY_SS_WARNED" != 1 ]; then
+            _SANDY_SS_WARNED=1
+            warn "Could not write the record of stopped sessions: $(_sandy_term_text "$_f") is not a file."
+        fi
+        return 1
+    fi
+    if _tmp="$(mktemp "$SANDY_HOME/.stopped-sessions.XXXXXX" 2>/dev/null)" \
+        && chmod 600 "$_tmp" \
+        && printf '%s' "$1" > "$_tmp" \
+        && mv -f "$_tmp" "$_f" && [ -f "$_f" ] && [ ! -L "$_f" ]; then
+        return 0
+    fi
+    [ -n "$_tmp" ] && rm -f "$_tmp"
+    if [ "$_SANDY_SS_WARNED" != 1 ]; then
+        _SANDY_SS_WARNED=1
+        warn "Could not write the record of stopped sessions in $(_sandy_term_text "$SANDY_HOME")."
+    fi
+    return 1
+}
+# Under --json, prints the document built from the results accumulated so far
+# (_sa_results, comma-joined fragments) to fd 3. Without --json, does nothing.
+_sandy_stop_all_doc() {
+    [ "${_sa_json:-false}" = "true" ] || return 0
+    printf '{"schema_version":%s,"results":[%s]}\n' "$SANDY_SCHEMA_VERSION" "${_sa_results:-}" >&3
+    return 0
+}
+
 # --- sandy --stop-all (HF-incident Issue 8) — fleet emergency stop. The post-
 # mortem's executive guidance: every agent needs an owner "with the pre-authorized
 # authority to shut it down immediately," and its summary asks for "a tested
@@ -10407,17 +10456,30 @@ fi
 # the stop verb over the same enumeration --update-sessions uses. Same maintenance
 # family as --gc: parses its own sub-flags, exits before config/mutex; composes
 # the hardened per-session teardown ("$0" --stop --workspace) verbatim (DEC-U2).
+# It also keeps $SANDY_HOME/stopped-sessions, the record of the sessions it
+# stopped (replaced after each successful stop; see _sandy_stopped_sessions_write),
+# and --json prints one document of per-session results on stdout, every other
+# line going to stderr (2.16.0, #731).
 if [[ "${1:-}" == "--stop-all" ]]; then
-    _sa_dry_run=false; _sa_yes=false
+    _sa_dry_run=false; _sa_yes=false; _sa_json=false; _sa_results=""
+    _sa_tab=$'\t'; _sa_nl=$'\n'; _sa_cr=$'\r'
     shift
     while [ $# -gt 0 ]; do
         case "$1" in
             --dry-run) _sa_dry_run=true ;;
             --yes)     _sa_yes=true ;;
+            --json)    _sa_json=true ;;
             *) error "--stop-all: unrecognized argument: $1"; exit 1 ;;
         esac
         shift
     done
+    if [ "$_sa_json" = "true" ] && [ "$_sa_dry_run" = "true" ]; then
+        error "--stop-all: --json reports the sessions a run stopped and --dry-run stops none; use one or the other (sandy --print-state lists the daemon sessions)."
+        exit 1
+    fi
+    # Under --json every line of text goes to stderr; fd 3 keeps the caller's
+    # stdout for the document. The --stop child is started with 3>&-.
+    if [ "$_sa_json" = "true" ]; then exec 3>&1 1>&2; fi
     if ! command -v docker >/dev/null 2>&1 || ! docker ps >/dev/null 2>&1; then
         error "--stop-all requires a reachable Docker daemon."; exit 1
     fi
@@ -10425,12 +10487,24 @@ if [[ "${1:-}" == "--stop-all" ]]; then
     # --update-sessions / _sandy_update_enum_sessions use). Inlined here because
     # that helper is defined far later in the file, past this fast-path.
     _sa_raw="$(docker ps --filter "label=sandy.daemon=true" \
-        --format '{{.Label "sandy.session"}}|{{.Label "sandy.workspace_path"}}' 2>/dev/null || true)"
-    if [ -z "$_sa_raw" ]; then info "No daemon sessions to stop."; exit 0; fi
-    _sa_sess=(); _sa_ws=()
-    while IFS='|' read -r _sa_s _sa_w; do
+        --format '{{.Label "sandy.session"}}|{{.Label "sandy.workspace_path"}}|{{.Label "sandy.launch_id"}}|{{.ID}}' 2>/dev/null || true)"
+    if [ -z "$_sa_raw" ]; then info "No daemon sessions to stop."; _sandy_stop_all_doc; exit 0; fi
+    _sa_sess=(); _sa_ws=(); _sa_lid=(); _sa_cid=()
+    while IFS= read -r _sa_line; do
+        # session|workspace|launch_id|id: the session is the text before the
+        # first |, the container id and launch id the last two | fields, and the
+        # workspace whatever lies between (it may itself contain a |). A line
+        # with fewer fields (no launch id or id) has no later fields to take.
+        _sa_s="${_sa_line%%|*}"; _sa_w=""; _sa_l=""; _sa_id=""
+        case "$_sa_line" in *"|"*)
+            _sa_w="${_sa_line#*|}"
+            case "$_sa_w" in *"|"*)
+                _sa_id="${_sa_w##*|}"; _sa_w="${_sa_w%|*}"
+                case "$_sa_w" in *"|"*) _sa_l="${_sa_w##*|}"; _sa_w="${_sa_w%|*}" ;; esac
+            ;; esac
+        ;; esac
         [ -z "$_sa_w" ] && continue
-        _sa_sess+=("$_sa_s"); _sa_ws+=("$_sa_w")
+        _sa_sess+=("$_sa_s"); _sa_ws+=("$_sa_w"); _sa_lid+=("$_sa_l"); _sa_cid+=("$_sa_id")
     done <<< "$_sa_raw"
 
     printf '\nsandy --stop-all: %d daemon session(s)\n' "${#_sa_ws[@]}"
@@ -10444,7 +10518,7 @@ if [[ "${1:-}" == "--stop-all" ]]; then
         if [ -t 0 ]; then
             printf '[sandy] Stop all %d daemon session(s)? [y/N] ' "${#_sa_ws[@]}" >&2
             IFS= read -r _sa_c </dev/tty || _sa_c=""
-            case "$_sa_c" in y|Y|yes|YES|Yes) : ;; *) info "Aborted — nothing stopped."; exit 0 ;; esac
+            case "$_sa_c" in y|Y|yes|YES|Yes) : ;; *) info "Aborted — nothing stopped."; _sandy_stop_all_doc; exit 0 ;; esac
         else
             error "Non-interactive; pass --yes to stop all sessions."; exit 1
         fi
@@ -10453,15 +10527,42 @@ if [[ "${1:-}" == "--stop-all" ]]; then
     # lock release, atomic agent+proxy+network teardown). A failed stop is
     # reported and the loop continues with the rest.
     _sa_stopped=0; _sa_failed=0
+    _sa_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; _sa_rec=""
     for _sa_i in "${!_sa_ws[@]}"; do
+        # The recorded agent is read before the stop, from the per-launch marker copy.
+        _sandy_session_recorded_agents "${_sa_sess[$_sa_i]}" "${_sa_lid[$_sa_i]}" _sa_ag
         info "Stopping ${_sa_sess[$_sa_i]:-?} (${_sa_ws[$_sa_i]})..."
-        if "$0" --stop --workspace "${_sa_ws[$_sa_i]}" >/dev/null 2>&1; then
+        _sa_rc=0
+        "$0" --stop --workspace "${_sa_ws[$_sa_i]}" >/dev/null 2>&1 3>&- || _sa_rc=$?
+        # JSON session: the label, else the first 12 characters of the container id, else null.
+        _sa_js="${_sa_sess[$_sa_i]}"
+        [ -n "$_sa_js" ] || _sa_js="${_sa_cid[$_sa_i]:0:12}"
+        if [ -n "$_sa_js" ]; then _sa_jsv="$(_sandy_json_str "$_sa_js")"; else _sa_jsv="null"; fi
+        if [ "$_sa_rc" -eq 0 ]; then
             _sa_stopped=$((_sa_stopped + 1))
+            _sa_results="${_sa_results:+$_sa_results,}{\"session\":$_sa_jsv,\"workspace\":$(_sandy_json_str "${_sa_ws[$_sa_i]}"),\"result\":\"stopped\",\"reason\":\"stopped\"}"
+            if [ -z "$_sa_ag" ]; then
+                warn "No recorded agent selection for $(_sandy_term_text "${_sa_sess[$_sa_i]:-?}") ($_SANDY_RA_WHY); the record leaves its agent to the workspace config."
+            fi
+            # Record the session (no field empty; workspace absolute and on one line).
+            _sa_rs="${_sa_sess[$_sa_i]}"
+            case "$_sa_rs" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) _sa_rs="-" ;; esac
+            case "${_sa_ws[$_sa_i]}" in
+                /*"$_sa_tab"*|/*"$_sa_nl"*|/*"$_sa_cr"*)
+                    warn "Not recording $(_sandy_term_text "${_sa_sess[$_sa_i]:-?}") in $SANDY_HOME/stopped-sessions: its workspace label is not an absolute path on one line ($(_sandy_term_text "${_sa_ws[$_sa_i]}"))." ;;
+                /*) _sa_rec="$_sa_rec$_sa_rs$_sa_tab${_sa_ag:--}$_sa_tab${_sa_ws[$_sa_i]}"$'\n' ;;
+                *)  warn "Not recording $(_sandy_term_text "${_sa_sess[$_sa_i]:-?}") in $SANDY_HOME/stopped-sessions: its workspace label is not an absolute path on one line ($(_sandy_term_text "${_sa_ws[$_sa_i]}"))." ;;
+            esac
+            # Replaced after each successful stop, so an interrupted run keeps
+            # the record of what it had stopped.
+            _sandy_stopped_sessions_write "# sandy stopped-sessions v1"$'\n'"# written by sandy --stop-all $SANDY_VERSION at $_sa_at; private to sandy, not a contract"$'\n'"$_sa_rec" || true
         else
-            warn "  failed to stop ${_sa_sess[$_sa_i]:-?}"; _sa_failed=$((_sa_failed + 1))
+            warn "  failed to stop ${_sa_sess[$_sa_i]:-?} (exit $_sa_rc)"; _sa_failed=$((_sa_failed + 1))
+            _sa_results="${_sa_results:+$_sa_results,}{\"session\":$_sa_jsv,\"workspace\":$(_sandy_json_str "${_sa_ws[$_sa_i]}"),\"result\":\"failed\",\"reason\":\"stop failed (exit $_sa_rc)\"}"
         fi
     done
     info "Stopped $_sa_stopped session(s), $_sa_failed failure(s)."
+    _sandy_stop_all_doc
     [ "$_sa_failed" -gt 0 ] && exit 1
     exit 0
 fi
@@ -14522,7 +14623,10 @@ that started it, so a closed tab/dropped SSH/IDE quit does not end it):
   --stop-all         Fleet emergency stop: enumerate every daemon session on the
                      host and stop each via the hardened per-session teardown.
                      Needs only a reachable Docker daemon (no config, mutex
-                     or build). Sub-options: --dry-run, --yes
+                     or build). Records the sessions it stopped in
+                     $SANDY_HOME/stopped-sessions (private). Sub-options:
+                     --dry-run, --yes, --json (one JSON document of
+                     per-session results on stdout; not with --dry-run)
 
 Docker cleanup (no config/mutex/build — needs only a reachable Docker daemon):
   --prune-orphans    Reap orphaned sandy_* networks (dead-owner, no attached

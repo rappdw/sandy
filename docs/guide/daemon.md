@@ -226,6 +226,22 @@ The last stderr line is always `restart: <reason>` and nothing is written after 
 
 **A restart does not check whether the agent is busy, and a stop loses work.** Everything outside the bind mounts is gone: the container's `/tmp`, anything in `$HOME` outside the mounted directories, running processes and unsaved buffers. Files in the workspace and the sandbox's agent home survive. A caller that wants the agent's work saved must ask the agent to save it before it calls `--restart`.
 
+### Stopping every session (`--stop-all`)
+
+`sandy --stop-all [--dry-run] [--yes] [--json]` lists every daemon session on the host and stops each with the same teardown as `sandy --stop`. On a terminal it asks first; without a terminal it needs `--yes`. `--dry-run` lists the sessions and stops nothing.
+
+Since 2.16.0 it also keeps a record of what it stopped, `$SANDY_HOME/stopped-sessions`: a private text file (mode `0600`, not a contract) with one line per stopped session holding its name, the agents it was started with, and its workspace. The record is replaced after each successful stop, so it lists exactly the sessions the latest run that stopped something has stopped. A session whose stop failed is not in it. A run that stops nothing (no sessions, every stop failed, `--dry-run`, a declined prompt) leaves the record as it was. If the record cannot be written, sandy warns once; the exit code is still decided only by the stops.
+
+Also since 2.16.0, `--json` prints one document of per-session results on stdout, and every other line goes to stderr (without `--json`, text stays on stdout). `--json` cannot be combined with `--dry-run`.
+
+```json
+{"schema_version":4,"results":[{"session":"web-1a2b3c4d","workspace":"/home/u/web","result":"stopped","reason":"stopped"}]}
+```
+
+`result` is `stopped` or `failed`; `reason` is for people. The full contract is in `SPEC_INTROSPECTION.md` (issue #731). Exit `0` when every session stopped (or there was none), `1` when any stop failed.
+
+Like `--restart`, it does not check whether an agent is busy, and a stop loses whatever lives outside the bind mounts (see the paragraph above).
+
 ## Fleet updates (`--update-sessions`)
 
 Daemon sessions can sit up for days, running an ever-staler image. `sandy --update-sessions` is a **global** maintenance command (ignores cwd — it operates on every daemon session on the host) that refreshes each session's images and rolling-restarts the ones that came out stale:

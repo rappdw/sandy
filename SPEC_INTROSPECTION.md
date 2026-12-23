@@ -1316,6 +1316,24 @@ Which account each agent in each sandbox is signed in to. Filesystem only (no Do
 - **Stream rule**: under `--json` stdout is exactly one line, written last; without it stdout is empty.
 - **No busy check**: sandy does not ask whether the agent is working, and a stop loses whatever lives outside the bind mounts; a caller asks the agent to save first.
 
+### `--stop-all --json` (2.16.0, #731)
+
+`sandy --stop-all --yes --json` stops every daemon session and prints **one JSON document on stdout, and nothing else**; every other line is on stderr. Without `--json`, text stays on stdout.
+
+```json
+{"schema_version":4,"results":[{"session":"web-1a2b3c4d","workspace":"/home/u/web","result":"stopped","reason":"stopped"},{"session":"api-5e6f7a8b","workspace":"/home/u/api","result":"failed","reason":"stop failed (exit 5)"}]}
+```
+
+(emitted as one line.) Keys appear in that order; `results` has one element per session the run tried to stop, in stop order, and is `[]` when there was none or the prompt was declined.
+
+- **`session`**: the container's `sandy.session` label; when empty, the first 12 characters of the container id; `null` when both are empty (unknown).
+- **`workspace`**: the container's `sandy.workspace_path` label. Never `null`.
+- **`result`**, a closed list: `stopped` (`--stop` exited `0`), `failed` (any other exit). A consumer must treat an unknown `result` as `failed`-or-worse.
+- **`reason`**: `stopped`, or `stop failed (exit N)`; printable ASCII for a person; **its wording is not a contract.**
+- **Exit status**: `0` when every session stopped, none was found, or the prompt was declined; `1` when any stop failed. `--json` with `--dry-run` is refused (exit `1`, no document), as is a run off a terminal without `--yes`, an argument error, or no reachable Docker.
+- **The record**: the run also keeps `$SANDY_HOME/stopped-sessions`, which is private to sandy and **not** part of this contract.
+- **No busy check**: sandy does not ask whether an agent is working, and a stop loses whatever lives outside the bind mounts.
+
 ## In-container pane identity (stable, 2.4.0)
 
 Not a flag on this list — it is read from live tmux state **inside** the container, not from a fast-path handler that runs before Docker, so `--print-state` (a host-side, no-container-required probe) cannot report it and never will. It is documented here anyway because, as of 2.4.0, it is a **published, stable contract** an in-container consumer may depend on: full rationale and the 4-agent mapping table live in SPECIFICATION.md's "Pane-identity contract" (section 12).
@@ -1361,6 +1379,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 
 ## Schema versioning
 
+- **`2.16.0` (#731):** additive, so `schema_version` stays `4`. `sandy --stop-all --json` is a new output (see its section above), and the `cli_flags` entry `--stop-all` gains `--json` in `sub_options` (and in its description).
 - **`2.16.0` (#730):** additive, so `schema_version` stays `4`. `sandy --restart --json` is a new output (see its section above), and `cli_flags` gains the entry `--restart` with `sub_options` `["--json","--workspace"]`; the `--workspace` description names `--restart` among the flags that honor it.
 - **`2.16.0` (#729):** additive, so `schema_version` stays `4`. `sandy --update-sessions --json` is a new output (see its section above), and the `cli_flags` entry `--update-sessions` gains `--json` in `sub_options` (and in its description).
 - **`2.16.0` (#728):** additive, so `schema_version` stays `4`. Every `cli_flags` entry gains `sub_options` (last key; see the `cli_flags[].sub_options` note above). The "Sub-options:" prose in descriptions is unchanged.
