@@ -5498,6 +5498,15 @@ _sandy_supervisor_alive() {
     return 1
 }
 
+# 0 when $1 (a sandy.daemon_pid label) is all digits and a live sandy supervisor
+# for workspace $2 (_sandy_supervisor_alive, with WORK_DIR set to $2 for this
+# call only), else 1. The test _sandy_unsupervised_daemon_protect makes, and
+# --restore-sessions (2.16.0, #732) makes for every daemon container.
+_sandy_daemon_supervised() {   # $1 = daemon pid label  $2 = workspace
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    WORK_DIR="$2" _sandy_supervisor_alive "$1"
+}
+
 # --- A daemon container running without its supervisor (2.9.0) --------------
 # `--restart unless-stopped` brings a daemon container back after a reboot or a
 # Docker restart, but not its supervisor: nothing runs that session's cleanup,
@@ -5515,7 +5524,7 @@ _sandy_unsupervised_daemon_protect() {
     local _dpid _sess _sb _snap _src _dst
     _dpid="$(docker inspect -f '{{ index .Config.Labels "sandy.daemon_pid" }}' "$1" 2>/dev/null)" || _dpid=""
     case "$_dpid" in ''|*[!0-9]*) _dpid="" ;; esac
-    if [ -n "$_dpid" ] && _sandy_supervisor_alive "$_dpid"; then return 0; fi
+    if _sandy_daemon_supervised "$_dpid" "$WORK_DIR"; then return 0; fi
     _sess="$(docker inspect -f '{{ index .Config.Labels "sandy.session" }}' "$1" 2>/dev/null)" || _sess=""
     case "$_sess" in ''|.*|*/*|*[!A-Za-z0-9._-]*) return 0 ;; esac
     _sb="$SANDY_HOME/sandboxes/$_sess"
@@ -6685,6 +6694,29 @@ _sandy_ps_marker_read_cmd() {
     return 0
 }
 
+# Sets VAR to LIST when LIST is 1 to 4 distinct names from claude, gemini,
+# codex, opencode, grok, mirror, antigravity, comma-joined with nothing else,
+# else to "". Never prints, returns 0.
+_sandy_agents_valid() {   # $1 = comma-joined list  $2 = variable
+    local _av_t="$1" _av_n=0 _av_list="" _av_seen="," _av_a _av_IFS="$IFS"
+    printf -v "$2" '%s' ""
+    [ -n "$_av_t" ] || return 0
+    IFS=','
+    for _av_a in $_av_t; do
+        case "$_av_a" in
+            claude|gemini|codex|opencode|grok|mirror|antigravity) ;;
+            *) IFS="$_av_IFS"; return 0 ;;
+        esac
+        case "$_av_seen" in *",$_av_a,"*) IFS="$_av_IFS"; return 0 ;; esac
+        _av_seen="$_av_seen$_av_a,"
+        _av_list="${_av_list:+$_av_list,}$_av_a"
+        _av_n=$((_av_n + 1))
+    done
+    IFS="$_av_IFS"
+    if [ "$_av_n" -ge 1 ] && [ "$_av_n" -le 4 ]; then printf -v "$2" '%s' "$_av_list"; fi
+    return 0
+}
+
 # --- Recorded agent selection and the agent image it maps to (2.16.0, #729) ---
 # Sets VAR to the session's recorded agent set, comma-joined in spawn order
 # ("claude" or "claude,codex"), or "" when it cannot be read, and sets
@@ -6692,7 +6724,7 @@ _sandy_ps_marker_read_cmd() {
 # of the container the session runs (label sandy.launch_id), never the
 # sandbox-level marker, which is the LAST launch's. Never prints, always 0.
 _sandy_session_recorded_agents() {   # $1 = session  $2 = launch id  $3 = variable
-    local _ra_s="$1" _ra_l="$2" _ra_d _ra_f _ra_t _ra_n=0 _ra_list="" _ra_seen=","
+    local _ra_s="$1" _ra_l="$2" _ra_d _ra_f _ra_t _ra_list=""
     printf -v "$3" '%s' ""
     _SANDY_RA_WHY=""
     case "$_ra_l" in
@@ -6711,22 +6743,8 @@ _sandy_session_recorded_agents() {   # $1 = session  $2 = launch id  $3 = variab
     fi
     _sandy_ps_marker_read "$_ra_d"
     _ra_t="${_SANDY_MK_AGENTS//\[/}"; _ra_t="${_ra_t//\]/}"; _ra_t="${_ra_t//\"/}"; _ra_t="${_ra_t// /}"
-    if [ -n "$_ra_t" ]; then
-        local _ra_a _ra_IFS="$IFS"
-        IFS=','
-        for _ra_a in $_ra_t; do
-            case "$_ra_a" in
-                claude|gemini|codex|opencode|grok|mirror|antigravity) ;;
-                *) _ra_n=99; break ;;
-            esac
-            case "$_ra_seen" in *",$_ra_a,"*) _ra_n=99; break ;; esac
-            _ra_seen="$_ra_seen$_ra_a,"
-            _ra_list="${_ra_list:+$_ra_list,}$_ra_a"
-            _ra_n=$((_ra_n + 1))
-        done
-        IFS="$_ra_IFS"
-    fi
-    if [ "$_ra_n" -lt 1 ] || [ "$_ra_n" -gt 4 ]; then
+    _sandy_agents_valid "$_ra_t" _ra_list
+    if [ -z "$_ra_list" ]; then
         _SANDY_RA_WHY="the marker records no valid agent list"
         return 0
     fi
@@ -7586,6 +7604,8 @@ _sandy_emit_schema() {
     printf '{'; _json_kv name '"--prune-orphans"'; printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Reap orphaned sandy_* networks (dead-owner, no attached container) and exit. Sub-options: --dry-run (list what would be reaped, remove nothing)."'; printf ','; _json_kv sub_options '["--dry-run"]'; printf '}'
     printf ','
     printf '{'; _json_kv name '"--stop-all"';      printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Fleet emergency stop: enumerate every daemon session on the host and stop each via the hardened per-session teardown, and record the sessions it stopped in $SANDY_HOME/stopped-sessions (private). --json prints one document of per-session results on stdout (not with --dry-run). Sub-options: --dry-run, --json, --yes."'; printf ','; _json_kv sub_options '["--dry-run","--json","--yes"]'; printf '}'
+    printf ','
+    printf '{'; _json_kv name '"--restore-sessions"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"Start the sessions $SANDY_HOME/stopped-sessions records (what --stop-all stopped) again, each with its recorded agent selection, and take over every daemon container whose supervisor is gone, through --restart. Builds the images once per agent set first, checks each restore stored approvals and never answers one, and removes a session from the record once it is running; a session whose workspace is missing or refused is skipped, named. Never asks whether an agent is busy. --dry-run prints the plan and does nothing; off a TTY it needs --yes. --json prints one document of per-session results on stdout (planned values restore, take_over, already_running, skip under --dry-run; an unreadable record gives a failed result). Exit 0 when every session is running, 1 otherwise. Sub-options: --dry-run, --json, --yes."'; printf ','; _json_kv sub_options '["--dry-run","--json","--yes"]'; printf '}'
     printf ','
     printf '{'; _json_kv name '"--gc"';            printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"One-shot global reclaim: dead-owner containers, orphaned sandy_* networks, orphaned per-project/skill images, and dangling sandy images. Sub-options: --dry-run, --yes."'; printf ','; _json_kv sub_options '["--dry-run","--yes"]'; printf '}'
     printf ','
@@ -10409,6 +10429,9 @@ fi
 # Reader rule: reject the file unless line 1 is exactly the version line; skip
 # lines starting with # and empty lines; split every other line on the first
 # two tabs into exactly three non-empty fields; skip (and name) a malformed one.
+# --restore-sessions reads it (_sandy_stopped_sessions_read) and removes the
+# line of each session it brought back (_sandy_stopped_sessions_drop), editing
+# the record as it is at that moment rather than replacing it (#732).
 # Replaces the record with CONTENT (the whole file, ending in a newline):
 # mktemp in $SANDY_HOME, chmod 600, write, mv -f. A link at the path is removed
 # first, never followed (mv onto a link to a directory would move the file
@@ -14333,6 +14356,33 @@ _sandy_build_report_failure() {   # $1 = report file  $2 = exit status  $3 = var
     return 0
 }
 
+# Sets VAR to the cause of a --start exit code (the table --restart and
+# --restore-sessions both use).
+_sandy_start_exit_cause() {   # $1 = exit code  $2 = variable
+    local _c
+    case "$1" in
+        1) _c="the launch failed" ;;
+        6) _c="refused at launch" ;;
+        7) _c="the container is crash-looping" ;;
+        8) _c="the session did not become attachable in time" ;;
+        9) _c="a named Claude session did not come up; the container is left running" ;;
+        *) _c="unexpected exit" ;;
+    esac
+    printf -v "$2" '%s' "$_c"
+}
+# Sets VAR from _SANDY_APV_UNRES_ST (set by _sandy_approvals_collect): each
+# "<gate> <status>" as <gate> when the status is pending, else
+# "<gate> (<status>)", joined by ", ".
+_sandy_approvals_pending_list() {   # $1 = variable
+    local _gate _st _cause _list=""
+    while IFS=' ' read -r _gate _st; do
+        [ -n "$_gate" ] || continue
+        case "$_st" in pending) _cause="$_gate" ;; *) _cause="$_gate ($_st)" ;; esac
+        _list="${_list:+$_list, }$_cause"
+    done <<< "$_SANDY_APV_UNRES_ST"
+    printf -v "$1" '%s' "$_list"
+}
+
 # The one exit of --restart: removes the scratch directory, prints the final
 # stderr line (nothing follows it), then the --json document on fd 3.
 _sandy_restart_end() {   # $1 = exit code  $2 = result  $3 = reason
@@ -14351,7 +14401,7 @@ _sandy_restart_end() {   # $1 = exit code  $2 = result  $3 = reason
 # Never returns: every path ends in _sandy_restart_end or an early exit 1.
 _sandy_restart() {
     local P="" WD="" missing=0 line cid="" sess="" lid="" agents="" rep="" brc=0 why="" src=0 trc=0
-    local wait=30 start_s held gate st list="" cause hint
+    local wait=30 start_s held list="" cause hint
     _SANDY_RS_JSON=0; _SANDY_RS_TMP=""; _SANDY_RS_SESS=""; _SANDY_RS_WS=""
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -14429,11 +14479,7 @@ _sandy_restart() {
         _sandy_restart_end 6 refused "refused before stopping (approvals could not be checked: $_SANDY_APV_ERR)"
     fi
     if [ -n "$_SANDY_APV_UNRES_ST" ]; then
-        while IFS=' ' read -r gate st; do
-            [ -n "$gate" ] || continue
-            case "$st" in pending) cause="$gate" ;; *) cause="$gate ($st)" ;; esac
-            list="${list:+$list, }$cause"
-        done <<< "$_SANDY_APV_UNRES_ST"
+        _sandy_approvals_pending_list list
         _sandy_restart_end 6 refused "refused before stopping (approval pending: $list)"
     fi
     # From here the session is stopped and started.
@@ -14455,14 +14501,7 @@ _sandy_restart() {
     fi
     "$SANDY_SELF" --start --workspace "$WD" ${agents:+--agent "$agents"} </dev/null 3>&- || trc=$?
     if [ "$trc" != 0 ]; then
-        case "$trc" in
-            1) cause="the launch failed" ;;
-            6) cause="refused at launch" ;;
-            7) cause="the container is crash-looping" ;;
-            8) cause="the session did not become attachable in time" ;;
-            9) cause="a named Claude session did not come up; the container is left running" ;;
-            *) cause="unexpected exit" ;;
-        esac
+        _sandy_start_exit_cause "$trc" cause
         if [ "$trc" != 9 ]; then
             printf -v hint '%q' "$WD"
             error "The session is stopped. Start it with: sandy --start --workspace $(_sandy_term_text "$hint")"
@@ -14474,6 +14513,470 @@ _sandy_restart() {
 if [[ "${1:-}" == "--restart" ]]; then
     shift
     _sandy_restart "$@"
+fi
+
+# --- `sandy --restore-sessions [--dry-run] [--yes] [--json]` (2.16.0, #732) --
+# Starts the sessions $SANDY_HOME/stopped-sessions records (what --stop-all
+# stopped) again, and takes over every daemon container whose supervisor is
+# gone, listed in the record or not. Order: read the record, list the daemon
+# containers with one docker ps, classify each session (restore, take over,
+# already running, skip), print the plan, stop there under --dry-run, ask (a
+# TTY) or need --yes, build the images once per agent set, then act on one
+# session at a time. A restore checks its stored approvals with the recorded
+# agent and runs --start --agent <recorded>; a take-over runs --restart
+# --workspace W --json and reads its document. A session leaves the record once
+# it is running. It never answers an approval prompt (every child reads
+# /dev/null), never sets SANDY_AUTO_APPROVE_PRIVILEGED, and never asks whether
+# an agent is busy. All text goes to stderr; --json prints one document on fd 3.
+
+# Reads $SANDY_HOME/stopped-sessions. Sets _SANDY_SSR_STATE (absent, ok or
+# unreadable), _SANDY_SSR_CAUSE (why, when unreadable), the parallel arrays
+# _SANDY_SSR_SESS, _SANDY_SSR_AG (a validated list, or -), _SANDY_SSR_WS, and
+# _SANDY_SSR_BADLN (the number of each malformed line). Warns for an
+# unreadable file, a malformed line and a second line for one workspace (the
+# second is not counted as malformed). Only a regular file that is not a link
+# is read. Always returns 0.
+_sandy_ssr_parse() {   # $1 = line; sets _SSP_S _SSP_A _SSP_W, _SSP_WHY (empty when valid)
+    local _l="$1" _t=$'\t' _r _v
+    _SSP_S=""; _SSP_A=""; _SSP_W=""; _SSP_WHY=""
+    case "$_l" in *"$_t"*"$_t"*) ;; *) _SSP_WHY="it does not have three tab-separated fields"; return 0 ;; esac
+    _SSP_S="${_l%%"$_t"*}"; _r="${_l#*"$_t"}"
+    _SSP_A="${_r%%"$_t"*}"; _SSP_W="${_r#*"$_t"}"
+    if [ -z "$_SSP_S" ] || [ -z "$_SSP_A" ] || [ -z "$_SSP_W" ]; then
+        _SSP_WHY="it does not have three tab-separated fields"; return 0
+    fi
+    if [ "$_SSP_S" != "-" ]; then
+        case "$_SSP_S" in [!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) _SSP_WHY="unusable session name"; return 0 ;; esac
+    fi
+    if [ "$_SSP_A" != "-" ]; then
+        _sandy_agents_valid "$_SSP_A" _v
+        if [ -z "$_v" ]; then _SSP_WHY="unusable agent list"; return 0; fi
+        _SSP_A="$_v"
+    fi
+    case "$_SSP_W" in
+        /*"$_t"*|/*$'\r'*) _SSP_WHY="the workspace is not an absolute path on one line"; return 0 ;;
+        /*) ;;
+        *) _SSP_WHY="the workspace is not an absolute path on one line"; return 0 ;;
+    esac
+    return 0
+}
+_sandy_stopped_sessions_read() {
+    local _f="$SANDY_HOME/stopped-sessions" _l="" _n=0 _why="" _seen=$'\n' _fp
+    _SANDY_SSR_STATE=absent; _SANDY_SSR_CAUSE=""
+    _SANDY_SSR_SESS=(); _SANDY_SSR_AG=(); _SANDY_SSR_WS=(); _SANDY_SSR_BADLN=()
+    _fp="$(_sandy_term_text "$_f")"
+    if [ -L "$_f" ]; then _why="it is a link"
+    elif [ ! -e "$_f" ]; then return 0
+    elif [ ! -f "$_f" ]; then _why="it is not a regular file"
+    elif [ ! -r "$_f" ]; then _why="it cannot be read"
+    else
+        IFS= read -r _l < "$_f" || true
+        [ "$_l" = "# sandy stopped-sessions v1" ] || _why="its first line is not \"# sandy stopped-sessions v1\""
+    fi
+    if [ -n "$_why" ]; then
+        _SANDY_SSR_STATE=unreadable; _SANDY_SSR_CAUSE="$_why"
+        warn "Ignoring $_fp: $_why; no recorded session is restored."
+        return 0
+    fi
+    _SANDY_SSR_STATE=ok
+    while IFS= read -r _l || [ -n "$_l" ]; do
+        _n=$((_n + 1))
+        [ "$_n" -gt 1 ] || continue
+        case "$_l" in ''|'#'*) continue ;; esac
+        _sandy_ssr_parse "$_l"
+        if [ -n "$_SSP_WHY" ]; then
+            warn "Ignoring line $_n of $_fp: $_SSP_WHY."
+            _SANDY_SSR_BADLN+=("$_n")
+            continue
+        fi
+        case "$_seen" in *$'\n'"$_SSP_W"$'\n'*)
+            warn "Ignoring line $_n of $_fp: a second line for the same workspace."
+            continue ;;
+        esac
+        _seen="$_seen$_SSP_W"$'\n'
+        _SANDY_SSR_SESS+=("$_SSP_S"); _SANDY_SSR_AG+=("$_SSP_A"); _SANDY_SSR_WS+=("$_SSP_W")
+    done < "$_f"
+    return 0
+}
+# Removes from the record every valid data line whose workspace is $1: the file
+# is read as it is NOW (a record a newer --stop-all wrote is edited, not
+# replaced), every other line is kept as it is (header, comments, malformed
+# lines), and the result goes back through _sandy_stopped_sessions_write.
+# Does nothing when the file is absent, a link, not a regular file, not v1, or
+# holds no such line. Always returns 0.
+_sandy_stopped_sessions_drop() {   # $1 = workspace
+    local _f="$SANDY_HOME/stopped-sessions" _l="" _out="" _hit=0 _n=0
+    [ -f "$_f" ] && [ ! -L "$_f" ] || return 0
+    IFS= read -r _l < "$_f" || true
+    [ "$_l" = "# sandy stopped-sessions v1" ] || return 0
+    while IFS= read -r _l || [ -n "$_l" ]; do
+        _n=$((_n + 1))
+        if [ "$_n" -gt 1 ]; then
+            case "$_l" in ''|'#'*) ;; *)
+                _sandy_ssr_parse "$_l"
+                if [ -z "$_SSP_WHY" ] && [ "$_SSP_W" = "$1" ]; then _hit=1; continue; fi ;;
+            esac
+        fi
+        _out="$_out$_l"$'\n'
+    done < "$_f"
+    [ "$_hit" = 1 ] || return 0
+    _sandy_stopped_sessions_write "$_out" || true
+    return 0
+}
+
+# Reads a --restart --json document (one line, the shape --restart prints) from
+# FILE. Sets _SANDY_RDR_RESULT to its result and _SANDY_RDR_REASON to its reason
+# (backslash escapes undone, at most 300 bytes); both "" when FILE is missing,
+# a link, not exactly one line, or not that shape. Always returns 0.
+_sandy_restart_doc_read() {   # $1 = file
+    local _f="$1" _l="" _extra="" _r _out="" _c
+    local _re='^\{"schema_version":[0-9]+,"results":\[\{"session":(null|"([^"\\]|\\.)*"),"workspace":"([^"\\]|\\.)*","result":"(restarted|no_session|refused|failed)","reason":"(([^"\\]|\\.)*)"\}\]\}$'
+    _SANDY_RDR_RESULT=""; _SANDY_RDR_REASON=""
+    [ -f "$_f" ] && [ ! -L "$_f" ] || return 0
+    { IFS= read -r _l || true; if IFS= read -r _extra; then return 0; fi; } < "$_f"
+    [[ "$_l" =~ $_re ]] || return 0
+    _SANDY_RDR_RESULT="${BASH_REMATCH[4]}"
+    _r="${BASH_REMATCH[5]}"
+    while [[ "$_r" == *\\* ]]; do
+        _out="$_out${_r%%\\*}"; _r="${_r#*\\}"
+        _c="${_r:0:1}"; _out="$_out$_c"; _r="${_r:1}"
+    done
+    _out="$_out$_r"
+    _SANDY_RDR_REASON="${_out:0:300}"
+    return 0
+}
+
+# Adds one result: $1 = session (JSON value), $2 = workspace (JSON value),
+# $3 = result, $4 = reason (text; cleaned and cut to 300 bytes here).
+_sandy_restore_add() {
+    local _rs
+    _rs="$(_sandy_term_text "$4")"
+    _SANDY_RR_RES="${_SANDY_RR_RES:+$_SANDY_RR_RES,}{\"session\":$1,\"workspace\":$2,\"result\":\"$3\",\"reason\":$(_sandy_json_str "${_rs:0:300}")}"
+    case "$3" in
+        restored) _SANDY_RR_R=$((_SANDY_RR_R + 1)) ;;
+        taken_over) _SANDY_RR_T=$((_SANDY_RR_T + 1)) ;;
+        already_running) _SANDY_RR_A=$((_SANDY_RR_A + 1)) ;;
+        skipped|skip) _SANDY_RR_S=$((_SANDY_RR_S + 1)) ;;
+        failed) _SANDY_RR_F=$((_SANDY_RR_F + 1)) ;;
+    esac
+}
+
+# The one exit after the stream setup: removes the scratch directory, prints
+# the summary line, then under --json the document on fd 3, and exits $1.
+_sandy_restore_end() {   # $1 = exit code
+    if [ -n "${_SANDY_RR_TMP:-}" ]; then rm -rf "$_SANDY_RR_TMP" 2>/dev/null || true; fi
+    if [ "$_SANDY_RR_DRY" = 1 ]; then
+        info "--dry-run: nothing started, stopped or built."
+    else
+        info "Restored $_SANDY_RR_R, took over $_SANDY_RR_T, already running $_SANDY_RR_A, skipped $_SANDY_RR_S, failed $_SANDY_RR_F."
+    fi
+    if [ "$_SANDY_RR_BADREC" = 1 ]; then
+        error "The record of stopped sessions could not be read in full (see the warnings above)."
+    fi
+    if [ "$_SANDY_RR_JSON" = 1 ]; then
+        printf '{"schema_version":%s,"results":[%s]}\n' "$SANDY_SCHEMA_VERSION" "$_SANDY_RR_RES" >&3
+    fi
+    exit "$1"
+}
+
+# Never returns.
+_sandy_restore_sessions() {
+    local tab=$'\t' nl=$'\n'
+    local -a E_SESS=() E_SJ=() E_WS=() E_AG=() E_ACT=() E_WHY=() E_REC=() E_CI=() E_G=() E_HELDN=()
+    local -a C_ID=() C_SESS=() C_LID=() C_PID=() C_WS=() C_SUP=() C_AG=() C_USED=()
+    local -a G_SET=() G_REP=() G_WHY=() G_HELD=() G_KEY=()
+    local raw line r id s l p w i j k n ci found key sorted set g rep why held
+    local n_restore=0 n_take=0 reply rc brc trc rrc agents sd wsj sj reason cause hl lst
+    _SANDY_RR_JSON=0; _SANDY_RR_DRY=0; _SANDY_RR_TMP=""; _SANDY_RR_RES=""; _SANDY_RR_BADREC=0
+    _SANDY_RR_R=0; _SANDY_RR_T=0; _SANDY_RR_A=0; _SANDY_RR_S=0; _SANDY_RR_F=0
+    local yes=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run) _SANDY_RR_DRY=1 ;;
+            --yes)     yes=1 ;;
+            --json)    _SANDY_RR_JSON=1 ;;
+            *) error "--restore-sessions: unrecognized argument: $1 (it accepts only --dry-run, --yes and --json)"; exit 1 ;;
+        esac
+        shift
+    done
+    # Every line of text from here on goes to stderr; fd 3 keeps the caller's
+    # stdout for the --json document. Children are started with 3>&-.
+    exec 3>&1 1>&2
+    if ! command -v docker >/dev/null 2>&1 || ! docker ps >/dev/null 2>&1; then
+        error "--restore-sessions requires a reachable Docker daemon."
+        exit 1
+    fi
+    # The record. An unreadable file or a malformed line is a failed result of
+    # its own (session and workspace unknown), and the exit is 1.
+    _sandy_stopped_sessions_read
+    case "$_SANDY_SSR_STATE" in
+        absent) info "No record of stopped sessions." ;;
+        unreadable)
+            _SANDY_RR_BADREC=1
+            _sandy_restore_add null null failed "stopped-sessions could not be read: $_SANDY_SSR_CAUSE" ;;
+    esac
+    for n in "${_SANDY_SSR_BADLN[@]}"; do
+        _SANDY_RR_BADREC=1
+        _sandy_restore_add null null failed "unreadable record line $n"
+    done
+    # Every daemon container, in one docker ps. The workspace is last, so a |
+    # inside it is kept: the first four fields are cut off, the rest is it.
+    raw="$(docker ps --filter "label=sandy.daemon=true" \
+        --format '{{.ID}}|{{.Label "sandy.session"}}|{{.Label "sandy.launch_id"}}|{{.Label "sandy.daemon_pid"}}|{{.Label "sandy.workspace_path"}}' 2>/dev/null || true)"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        case "$line" in *"|"*"|"*"|"*"|"*) ;; *) continue ;; esac
+        id="${line%%|*}"; r="${line#*|}"
+        s="${r%%|*}"; r="${r#*|}"
+        l="${r%%|*}"; r="${r#*|}"
+        p="${r%%|*}"; w="${r#*|}"
+        if [ -z "$w" ]; then
+            warn "Daemon container $(_sandy_term_text "${id:0:12}") has no sandy.workspace_path label; leaving it alone."
+            continue
+        fi
+        found=-1
+        for k in "${!C_WS[@]}"; do [ "${C_WS[$k]}" = "$w" ] && found="$k"; done
+        if [ "$found" -ge 0 ]; then
+            warn "Daemon containers $(_sandy_term_text "${C_ID[$found]:0:12}") and $(_sandy_term_text "${id:0:12}") both carry the workspace $(_sandy_term_text "$w"); acting on $(_sandy_term_text "${C_ID[$found]:0:12}") only and leaving $(_sandy_term_text "${id:0:12}") alone."
+            continue
+        fi
+        C_ID+=("$id"); C_SESS+=("$s"); C_LID+=("$l"); C_PID+=("$p"); C_WS+=("$w"); C_USED+=(0)
+        if _sandy_daemon_supervised "$p" "$w"; then C_SUP+=(1); else C_SUP+=(0); fi
+        _sandy_session_recorded_agents "$s" "$l" agents
+        C_AG+=("${agents:--}")
+    done <<< "$raw"
+    # Classify, in record order first.
+    for i in "${!_SANDY_SSR_WS[@]}"; do
+        w="${_SANDY_SSR_WS[$i]}"; ci=-1
+        for k in "${!C_WS[@]}"; do [ "${C_WS[$k]}" = "$w" ] && ci="$k"; done
+        s="${_SANDY_SSR_SESS[$i]}"; E_REC+=(1); E_CI+=("$ci"); E_WS+=("$w")
+        if [ "$ci" -ge 0 ]; then
+            C_USED[$ci]=1
+            [ "$s" != "-" ] || s="${C_SESS[$ci]}"
+            [ -n "$s" ] || s="${C_ID[$ci]:0:12}"
+            if [ "${C_SUP[$ci]}" = 1 ]; then E_ACT+=(running)
+            else E_ACT+=(takeover); fi
+            if [ "${C_AG[$ci]}" != "-" ]; then E_AG+=("${C_AG[$ci]}"); else E_AG+=("${_SANDY_SSR_AG[$i]}"); fi
+        else
+            E_ACT+=(restore); E_AG+=("${_SANDY_SSR_AG[$i]}")
+        fi
+        if [ "$s" = "-" ] || [ -z "$s" ]; then
+            if [ -d "$w" ]; then s="$(_sandy_slug_for "$w")"; else s=""; fi
+        fi
+        E_SESS+=("$s"); E_WHY+=("")
+    done
+    # Then every unsupervised container the record does not name, sorted by
+    # session label (an empty label sorts by its id).
+    sorted=""
+    for k in "${!C_WS[@]}"; do
+        [ "${C_USED[$k]}" = 0 ] && [ "${C_SUP[$k]}" = 0 ] || continue
+        key="${C_SESS[$k]:-${C_ID[$k]}}"; key="${key//$tab/ }"
+        sorted="$sorted$key$tab$k$nl"
+    done
+    if [ -n "$sorted" ]; then
+        while IFS="$tab" read -r key k; do
+            [ -n "$k" ] || continue
+            s="${C_SESS[$k]}"; [ -n "$s" ] || s="${C_ID[$k]:0:12}"
+            E_SESS+=("$s"); E_WS+=("${C_WS[$k]}"); E_AG+=("${C_AG[$k]}"); E_ACT+=(takeover)
+            E_WHY+=(""); E_REC+=(0); E_CI+=("$k")
+        done <<< "$(printf '%s' "$sorted" | LC_ALL=C sort -t "$tab" -k1,1 -k2,2n)"
+    fi
+    # A workspace that is gone or refused is skipped, named.
+    for i in "${!E_WS[@]}"; do
+        case "${E_ACT[$i]}" in restore|takeover) ;; *) continue ;; esac
+        w="${E_WS[$i]}"
+        if [ ! -d "$w" ]; then
+            E_ACT[$i]=skip; E_WHY[$i]="workspace missing"
+        else
+            _sandy_workspace_judge "$w"
+            if [ -n "$_SANDY_WSJ_VERDICT" ]; then
+                E_ACT[$i]=skip; E_WHY[$i]="workspace refused: $_SANDY_WSJ_WHY"
+            fi
+        fi
+    done
+    # The JSON session of each entry: its name, else null.
+    for i in "${!E_WS[@]}"; do
+        if [ -n "${E_SESS[$i]}" ]; then E_SJ+=("$(_sandy_json_str "${E_SESS[$i]}")"); else E_SJ+=(null); fi
+        case "${E_ACT[$i]}" in restore) n_restore=$((n_restore + 1)) ;; takeover) n_take=$((n_take + 1)) ;; esac
+    done
+    # The plan.
+    printf '\nsandy --restore-sessions: %d session(s)\n' "${#E_WS[@]}"
+    for i in "${!E_WS[@]}"; do
+        sd="$(_sandy_term_text "${E_SESS[$i]:-?}")"
+        case "${E_ACT[$i]}" in
+            restore)
+                if [ "${E_AG[$i]}" = "-" ]; then lst="workspace config"; else lst="${E_AG[$i]}"; fi
+                reason="restore (agents: $lst)" ;;
+            takeover) reason="take over" ;;
+            running) reason="already running" ;;
+            skip) reason="skip ($(_sandy_term_text "${E_WHY[$i]}"))" ;;
+        esac
+        printf '  - %s %s: %s\n' "$sd" "$(_sandy_term_text "${E_WS[$i]}")" "$reason"
+    done
+    printf '\n'
+    if [ "${#E_WS[@]}" -eq 0 ]; then
+        info "Nothing to restore: no recorded session to start and no daemon container without its supervisor."
+    fi
+    if [ "$_SANDY_RR_DRY" = 1 ]; then
+        # The planned values, disjoint from the outcomes of a run.
+        for i in "${!E_WS[@]}"; do
+            case "${E_ACT[$i]}" in
+                restore)
+                    if [ "${E_AG[$i]}" = "-" ]; then lst="workspace config"; else lst="${E_AG[$i]}"; fi
+                    _sandy_restore_add "${E_SJ[$i]}" "$(_sandy_json_str "${E_WS[$i]}")" restore "agents: $lst" ;;
+                takeover) _sandy_restore_add "${E_SJ[$i]}" "$(_sandy_json_str "${E_WS[$i]}")" take_over "no live supervisor" ;;
+                running) _sandy_restore_add "${E_SJ[$i]}" "$(_sandy_json_str "${E_WS[$i]}")" already_running "already running" ;;
+                skip) _sandy_restore_add "${E_SJ[$i]}" "$(_sandy_json_str "${E_WS[$i]}")" skip "${E_WHY[$i]}" ;;
+            esac
+        done
+        if [ "$_SANDY_RR_F" -gt 0 ]; then _sandy_restore_end 1; fi
+        _sandy_restore_end 0
+    fi
+    if [ $((n_restore + n_take)) -gt 0 ] && [ "$yes" != 1 ]; then
+        if [ -t 0 ]; then
+            printf '[sandy] Restore %d session(s): start %d, take over %d? [y/N] ' "$((n_restore + n_take))" "$n_restore" "$n_take"
+            IFS= read -r reply </dev/tty || reply=""
+            case "$reply" in
+                y|Y|yes|YES|Yes) : ;;
+                *)
+                    info "Aborted - nothing started or stopped."
+                    if [ "$_SANDY_RR_F" -gt 0 ]; then _sandy_restore_end 1; fi
+                    _sandy_restore_end 0 ;;
+            esac
+        else
+            error "Non-interactive; pass --yes to restore sessions without a prompt."
+            exit 1
+        fi
+    fi
+    if [ $((n_restore + n_take)) -gt 0 ]; then
+        _SANDY_RR_TMP="$(mktemp -d "${TMPDIR:-/tmp}/sandy-restore.XXXXXX" 2>/dev/null)" || _SANDY_RR_TMP=""
+        if [ -z "$_SANDY_RR_TMP" ]; then
+            error "--restore-sessions: cannot create a temporary directory."
+            exit 1
+        fi
+        chmod 700 "$_SANDY_RR_TMP" 2>/dev/null || true
+    fi
+    # The build pass: once per agent set, before anything is started or stopped.
+    for i in "${!E_WS[@]}"; do
+        E_G+=(-1); E_HELDN+=("")
+        case "${E_ACT[$i]}" in restore|takeover) ;; *) continue ;; esac
+        set=""
+        if [ "${E_AG[$i]}" != "-" ]; then
+            set="$(printf '%s\n' "${E_AG[$i]//,/$nl}" | LC_ALL=C sort | tr '\n' ',')"; set="${set%,}"
+        fi
+        g=-1
+        for k in "${!G_KEY[@]}"; do [ "${G_KEY[$k]}" = "$set" ] && g="$k"; done
+        if [ "$g" -lt 0 ]; then
+            g="${#G_KEY[@]}"; G_KEY+=("$set"); G_SET+=("$set"); G_REP+=("$i"); G_WHY+=(""); G_HELD+=("")
+        fi
+        E_G[$i]="$g"
+    done
+    for g in "${!G_KEY[@]}"; do
+        # The representative: the first take-over whose proxy sidecar exists
+        # (its workspace decides whether the proxy image is built), else the
+        # first member.
+        rep="${G_REP[$g]}"
+        for i in "${!E_WS[@]}"; do
+            [ "${E_G[$i]}" = "$g" ] && [ "${E_ACT[$i]}" = takeover ] || continue
+            s="${E_SESS[$i]}"
+            case "$s" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) continue ;; esac
+            r="$(docker inspect --type container -f '{{.Config.Image}}' "sandy-proxy-$s" 2>/dev/null || true)"
+            case "$r" in sandy-proxy|sandy-proxy:*) rep="$i"; break ;; esac
+        done
+        w="${E_WS[$rep]}"
+        info "Building images for ${G_SET[$g]:-workspace config} (from $(_sandy_term_text "$w"))..."
+        r="$_SANDY_RR_TMP/g$g.report"
+        : > "$r"
+        brc=0
+        ( cd "$w" && _SANDY_UPD_BUILD_REPORT="$r" "$SANDY_SELF" --build-only ${G_SET[$g]:+--agent "${G_SET[$g]}"} 3>&- ) </dev/null || brc=$?
+        _sandy_build_report_failure "$r" "$brc" why
+        G_WHY[$g]="$why"
+        held=""
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            warn "Kept the existing image: $line"
+            held="${held:+$held; }$line"
+        done <<< "$_SANDY_BRF_HELD"
+        G_HELD[$g]="$held"
+    done
+    # Act, one session at a time, in plan order.
+    for i in "${!E_WS[@]}"; do
+        w="${E_WS[$i]}"; sj="${E_SJ[$i]}"; wsj="$(_sandy_json_str "$w")"
+        sd="$(_sandy_term_text "${E_SESS[$i]:-?}")"
+        agents="${E_AG[$i]}"; [ "$agents" != "-" ] || agents=""
+        g="${E_G[$i]}"; held=""
+        if [ "$g" -ge 0 ]; then held="${G_HELD[$g]}"; fi
+        reason=""; rc=""
+        case "${E_ACT[$i]}" in
+            skip) _sandy_restore_add "$sj" "$wsj" skipped "${E_WHY[$i]}"; continue ;;
+            running) rc=already_running; reason="already running" ;;
+            restore|takeover)
+                if [ -n "${G_WHY[$g]}" ]; then
+                    _sandy_restore_add "$sj" "$wsj" skipped "image build failed: ${G_WHY[$g]}"
+                    continue
+                fi
+                if [ "${E_ACT[$i]}" = restore ]; then
+                    # The workspace may have changed since the plan.
+                    if [ ! -d "$w" ]; then
+                        _sandy_restore_add "$sj" "$wsj" skipped "workspace missing"; continue
+                    fi
+                    _sandy_workspace_judge "$w"
+                    if [ -n "$_SANDY_WSJ_VERDICT" ]; then
+                        _sandy_restore_add "$sj" "$wsj" skipped "workspace refused: $_SANDY_WSJ_WHY"; continue
+                    fi
+                    if [ -z "$agents" ]; then
+                        warn "No recorded agent selection for $sd; starting it with its workspace config's agent."
+                    fi
+                    _sandy_approvals_collect "$w" "$agents" 3>&-
+                    if [ -n "$_SANDY_APV_ERR" ]; then
+                        _sandy_restore_add "$sj" "$wsj" skipped "approvals could not be checked: $_SANDY_APV_ERR"; continue
+                    fi
+                    if [ -n "$_SANDY_APV_UNRES_ST" ]; then
+                        _sandy_approvals_pending_list lst
+                        _sandy_restore_add "$sj" "$wsj" skipped "approval pending: $lst"; continue
+                    fi
+                    info "Starting $sd ($(_sandy_term_text "$w"))..."
+                    trc=0
+                    "$SANDY_SELF" --start --workspace "$w" ${agents:+--agent "$agents"} </dev/null 3>&- || trc=$?
+                    if [ "$trc" = 0 ]; then
+                        rc=restored; reason="restored"
+                    else
+                        _sandy_start_exit_cause "$trc" cause
+                        _sandy_restore_add "$sj" "$wsj" failed "start failed (exit $trc): $cause"; continue
+                    fi
+                else
+                    info "Taking over $sd ($(_sandy_term_text "$w")): it has no live supervisor..."
+                    rrc=0
+                    "$SANDY_SELF" --restart --workspace "$w" --json </dev/null >"$_SANDY_RR_TMP/r$i.json" 3>&- || rrc=$?
+                    _sandy_restart_doc_read "$_SANDY_RR_TMP/r$i.json"
+                    case "$_SANDY_RDR_RESULT" in
+                        restarted)
+                            if [ "$rrc" = 0 ]; then rc=taken_over; reason="taken over"
+                            else _sandy_restore_add "$sj" "$wsj" failed "sandy --restart exited $rrc although its document says restarted"; continue; fi ;;
+                        refused)
+                            cause="$_SANDY_RDR_REASON"
+                            case "$cause" in "refused before stopping ("*")") cause="${cause#refused before stopping (}"; cause="${cause%)}" ;; esac
+                            _sandy_restore_add "$sj" "$wsj" skipped "$cause; still running without its supervisor"; continue ;;
+                        no_session)
+                            _sandy_restore_add "$sj" "$wsj" failed "the container ended before it could be taken over"; continue ;;
+                        failed)
+                            _sandy_restore_add "$sj" "$wsj" failed "$_SANDY_RDR_REASON"; continue ;;
+                        *)
+                            _sandy_restore_add "$sj" "$wsj" failed "sandy --restart exited $rrc without a result"; continue ;;
+                    esac
+                fi
+                if [ -n "$held" ]; then reason="$reason (kept the existing image: $held)"; fi ;;
+        esac
+        _sandy_restore_add "$sj" "$wsj" "$rc" "$reason"
+        # A session that is running leaves the record.
+        if [ "${E_REC[$i]}" = 1 ]; then _sandy_stopped_sessions_drop "$w"; fi
+    done
+    if [ $((_SANDY_RR_S + _SANDY_RR_F)) -gt 0 ]; then _sandy_restore_end 1; fi
+    _sandy_restore_end 0
+}
+if [[ "${1:-}" == "--restore-sessions" ]]; then
+    shift
+    _sandy_restore_sessions "$@"
 fi
 
 # --- Help ---
@@ -14627,6 +15130,18 @@ that started it, so a closed tab/dropped SSH/IDE quit does not end it):
                      $SANDY_HOME/stopped-sessions (private). Sub-options:
                      --dry-run, --yes, --json (one JSON document of
                      per-session results on stdout; not with --dry-run)
+  --restore-sessions
+                     Start the sessions $SANDY_HOME/stopped-sessions records
+                     (what --stop-all stopped) again, each with its recorded
+                     agent, and take over every daemon container whose
+                     supervisor is gone (through --restart). Builds the
+                     images first; checks stored approvals and never answers
+                     one; skips a missing or refused workspace, named; never
+                     asks whether an agent is busy. A session leaves the
+                     record once it is running. Needs --yes off a TTY.
+                     Exit 0 when every session is running, otherwise 1.
+                     Sub-options: --dry-run (the plan only), --yes, --json
+                     (one JSON document of per-session results on stdout)
 
 Docker cleanup (no config/mutex/build — needs only a reachable Docker daemon):
   --prune-orphans    Reap orphaned sandy_* networks (dead-owner, no attached
