@@ -39,7 +39,7 @@ true when the step is done. How to build it is the planner's job, written to
 | — | **Stop:** the operator released 2.15.1 and bumps `build` to `2.16.0-dev`. Steps 20 to 25 (#702, restart and restore) are additive and ship in **2.16.0** (D23) | | | |
 | 20 | Single-flight image builds: a launch waits for another build of the same image instead of building it twice | #727 | — | done |
 | 21 | `--print-schema` `cli_flags` lists each command's sub-options | #728 | — | done |
-| 22 | `--update-sessions --json` reports each image's build result, and exits 1 when a required build failed | #729 | 20, 21 | todo |
+| 22 | `--update-sessions --json` reports each image's build result, and exits 1 when a required build failed | #729 | 20, 21 | done |
 | 23 | `sandy --restart --workspace P`: restart one daemon session with its recorded agent | #730 | 20, 21 | todo |
 | 24 | `--stop-all` records the sessions it stopped | #731 | 21 | todo |
 | 25 | `sandy --restore-sessions`: start the recorded sessions again and take over unsupervised containers | #732 | 22, 23, 24 | todo |
