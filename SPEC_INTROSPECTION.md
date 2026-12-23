@@ -71,6 +71,8 @@ Consumers should **reconcile against `--print-state`**, or simply re-run `--atta
 
 **`--start` exit codes** are `0` ready, `6` refused before launch, `7` crash-looping, `8` timed out, `9` a named Claude session did not come up (user-facing table: `docs/guide/configuration.md`). **Changed in 2.9.0 (B5):** a feature entry that starts and then exits non-zero inside its 5s startup window now exits **`6`** (the session is torn down and nothing is left running); before 2.9.0 the container crash-looped and `--start` exited `7`. An entry that cannot start at all (missing, not executable, no state mount, no `flock`) still exits `7`. The set of codes is unchanged.
 
+**`--restart` exit codes** (2.16.0, #730) are `0` restarted, `4` no daemon session for the workspace, `6` refused before stopping (a check that runs ahead of the stop failed, so the session is still running), and otherwise the exit status of the `--stop` or `--start` that failed, passed through (`--stop`'s `5`; `--start`'s `1`, `6`, `7`, `8`, `9`, with the meanings above). `1` also means a failure before the command started (an unknown argument, `--workspace` with no value, no reachable Docker), where there is no `restart:` line and no document. The last stderr line otherwise names the outcome (`restart: <reason>`); see `### \`--restart --json\``.
+
 - Only the **usage-error** cases depart from the JSON contract: stdout is exactly 0 bytes, stderr is non-empty and carries a `[sandy] ERROR: ...` line, and the exit code is 1. There are two. `--validate-config` invoked with no PATH argument at all: there is no path to validate, so there is nothing to build a JSON body around. `--print-state light --sizes` (2.9.0, in either order): light mode never walks the sandboxes, so the invocation asks for a document sandy will not produce; it is refused rather than answered with a light document that silently drops the flag. The same refusal covers any other argument after `--print-state` that starts with `--` (`--sizes=1`, `--size`), which would otherwise be read as the mode or dropped.
 - Consumers may therefore pipe the stdout of any of these four invocations directly into a strict JSON parser (`json.load`, `jq -e`) without pre-filtering: a parse failure signals a genuine sandy bug, not an expected log line sharing the stream.
 
@@ -1296,6 +1298,24 @@ Which account each agent in each sandbox is signed in to. Filesystem only (no Do
 - **Stream rule**: under `--json` stdout is exactly one line, the document, written last; every other line is on stderr.
 - **Restart**: a stale session is restarted with `--start --agent <its recorded agent set>`; a session that recorded none is restarted with its workspace config's agent.
 
+### `--restart --json` (2.16.0, #730)
+
+`sandy --restart [--workspace PATH] --json` restarts one daemon session with the agent selection it recorded at launch (the order of work is in SPECIFICATION.md, section 1) and prints **one JSON document on stdout, and nothing else**. With or without `--json`, every text line is on stderr, and the last stderr line is `restart: <reason>`.
+
+```json
+{"schema_version":4,"results":[{"session":"web-1a2b3c4d","workspace":"/home/u/web","result":"restarted","reason":"restarted"}]}
+```
+
+(emitted as one line.) Keys appear in that order; `results` has exactly one element.
+
+- **`session`**: the container's `sandy.session` label; with no container, or an empty label, the sandbox name sandy computes for the workspace; `null` only when the workspace does not exist and no container names it (unknown).
+- **`workspace`**: the canonical workspace path, or the argument as given (printable ASCII) when the directory is gone. Never `null`.
+- **`result`**, a closed list: `restarted`, `no_session` (no daemon container for the workspace), `refused` (a check before the stop failed; the session is still running), `failed` (`--stop` or `--start` exited non-zero). A consumer must treat an unknown `result` as `failed`-or-worse.
+- **`reason`**: the final stderr line without its `restart: ` prefix; non-empty printable ASCII for a person; **its wording is not a contract.**
+- **Exit status**: `0` `restarted`; `4` `no_session`; `6` `refused`; for `failed`, the exit status of the `--stop` or `--start` that failed (`--start`'s `1`, `6`, `7`, `8`, `9` as in "Daemon exit codes"). A failure before the command starts (an argument error, no reachable Docker) prints no document and no `restart:` line, and exits `1`.
+- **Stream rule**: under `--json` stdout is exactly one line, written last; without it stdout is empty.
+- **No busy check**: sandy does not ask whether the agent is working, and a stop loses whatever lives outside the bind mounts; a caller asks the agent to save first.
+
 ## In-container pane identity (stable, 2.4.0)
 
 Not a flag on this list — it is read from live tmux state **inside** the container, not from a fast-path handler that runs before Docker, so `--print-state` (a host-side, no-container-required probe) cannot report it and never will. It is documented here anyway because, as of 2.4.0, it is a **published, stable contract** an in-container consumer may depend on: full rationale and the 4-agent mapping table live in SPECIFICATION.md's "Pane-identity contract" (section 12).
@@ -1341,6 +1361,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 
 ## Schema versioning
 
+- **`2.16.0` (#730):** additive, so `schema_version` stays `4`. `sandy --restart --json` is a new output (see its section above), and `cli_flags` gains the entry `--restart` with `sub_options` `["--json","--workspace"]`; the `--workspace` description names `--restart` among the flags that honor it.
 - **`2.16.0` (#729):** additive, so `schema_version` stays `4`. `sandy --update-sessions --json` is a new output (see its section above), and the `cli_flags` entry `--update-sessions` gains `--json` in `sub_options` (and in its description).
 - **`2.16.0` (#728):** additive, so `schema_version` stays `4`. Every `cli_flags` entry gains `sub_options` (last key; see the `cli_flags[].sub_options` note above). The "Sub-options:" prose in descriptions is unchanged.
 - **`2.15.0` (#705):** additive, so `schema_version` stays `4`. `config.passive_keys` gains `SANDY_CLAUDE_DECIDE` (bool, default `1`), with its `keys[]` metadata row, and the `--no-update-check` and `SANDY_OFFLINE` descriptions name the decide-with-me lookup. No other field changes.

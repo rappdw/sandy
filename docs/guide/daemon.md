@@ -107,7 +107,7 @@ up (the container is left running; see
 `--attach`: `0` = the session ended while you were attached,
 `3` = you detached cleanly and the session is still running, `4` = no such
 session (`5` is a `--stop` code, unreachable on `--attach`). `--stop`: `0` = stopped, `4` = no such session,
-`5` = teardown failed. `--stop` waits up to 15s for the session's supervisor to finish its teardown (proxy, networks, lock). If the container is gone but the supervisor is still finishing, `--stop` warns and exits `0`, and a `--start` issued before it finishes finds the workspace locked; wait for the supervisor and retry. Starting several workspaces at once is safe: a launch never removes another launch's proxy while that launch is still starting (#498).
+`5` = teardown failed. `--restart` (2.16.0): `0` = restarted, `4` = no session, `6` = refused before stopping, otherwise the code of the `--stop` or `--start` that failed (see [Restarting a session](#restarting-a-session---restart-2160)). `--stop` waits up to 15s for the session's supervisor to finish its teardown (proxy, networks, lock). If the container is gone but the supervisor is still finishing, `--stop` warns and exits `0`, and a `--start` issued before it finishes finds the workspace locked; wait for the supervisor and retry. Starting several workspaces at once is safe: a launch never removes another launch's proxy while that launch is still starting (#498).
 
 **An unresponsive session** (2.10.1, #548). Sandy checks a session by asking
 its tmux server, and the agent can stop that server (it runs as the same
@@ -201,6 +201,30 @@ orthogonal to its isolation: sandy's network blocking applies to what the
 *agent* can reach from inside the container (the `--internal` sidecar and egress
 proxy), and a host-side `sshd`, `etserver` or tunnel is neither weakened by it
 nor governed by it. Securing the path to your host is the host's business.
+
+### Restarting a session (`--restart`, 2.16.0)
+
+`sandy --restart [--workspace PATH] [--json]` restarts one session with the agents it was started with, so a session you started with `--agent codex` in a workspace whose config says `claude` comes back as `codex`. In order, and all of it before anything is stopped except the last two steps: it finds the workspace's daemon container (none: exit `4`), refuses a workspace that is gone or that sandy now refuses, builds the images with one `sandy --build-only --agent <recorded>`, checks the stored approvals as the start will judge them, runs `sandy --stop`, waits (up to 30 s) while the supervisor still holds the workspace lock, and runs `sandy --start --agent <recorded>`. The conversation resumes, as with `--start`. A container from a sandy older than 2.14.0 recorded no selection; it is restarted with its workspace config's agent, and a warning says so.
+
+`--restart` never answers a prompt. A privileged workspace key, an escaping symlink or a `.sandy/Dockerfile` nobody approved refuses the restart **before** the stop, with exit `6` and the session still running; approve it from a terminal (`sandy --start --workspace PATH` asks, or see `sandy --approvals`), then restart.
+
+The last stderr line is always `restart: <reason>` and nothing is written after it (every other line is also on stderr; with `--json`, stdout carries one result document):
+
+| Exit | Last line | Meaning |
+|---|---|---|
+| `0` | `restart: restarted` | stopped and started |
+| `4` | `restart: no session for /home/u/web` | no daemon container for that workspace |
+| `6` | `restart: refused before stopping (approval pending: dockerfile)` | the session is still running; the cause also names a missing or refused workspace, a required image build that failed, or approvals that could not be checked |
+| `--stop`'s | `restart: stop failed (exit 5)` | `--start` was not run |
+| `--start`'s | `restart: start failed (exit 7): the container is crash-looping` | the session is stopped; a line before it gives the `--start` command (not for `9`, where the container is left running) |
+
+```json
+{"schema_version":4,"results":[{"session":"web-1a2b3c4d","workspace":"/home/u/web","result":"restarted","reason":"restarted"}]}
+```
+
+`result` is `restarted`, `no_session`, `refused` or `failed`; `reason` is for people. The full contract is in `SPEC_INTROSPECTION.md` (issue #730).
+
+**A restart does not check whether the agent is busy, and a stop loses work.** Everything outside the bind mounts is gone: the container's `/tmp`, anything in `$HOME` outside the mounted directories, running processes and unsaved buffers. Files in the workspace and the sandbox's agent home survive. A caller that wants the agent's work saved must ask the agent to save it before it calls `--restart`.
 
 ## Fleet updates (`--update-sessions`)
 
