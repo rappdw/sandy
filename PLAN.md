@@ -41,7 +41,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 21 | `--print-schema` `cli_flags` lists each command's sub-options | #728 | — | done |
 | 22 | `--update-sessions --json` reports each image's build result, and exits 1 when a required build failed | #729 | 20, 21 | done |
 | 23 | `sandy --restart --workspace P`: restart one daemon session with its recorded agent | #730 | 20, 21 | done |
-| 24 | `--stop-all` records the sessions it stopped | #731 | 21 | todo |
+| 24 | `--stop-all` records the sessions it stopped | #731 | 21 | done |
 | 25 | `sandy --restore-sessions`: start the recorded sessions again and take over unsupervised containers | #732 | 22, 23, 24 | todo |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so

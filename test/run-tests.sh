@@ -46537,6 +46537,266 @@ unset _S298_BOGUS _S298_CTL _S298_IN20 _S298_R19 _S298_R20 _S298_E19 _S298_D _S2
 unset -f _s298_reset _s298_row _s298_exec _s298_run _s298_j _s298_last _s298_ev _s298_evline _s298_slug
 echo ""
 
+section "§299: --stop-all records the sessions it stopped in \$SANDY_HOME/stopped-sessions (name, recorded agents, workspace; replaced with mktemp + mv after each successful stop, never by a run that stops nothing, a failed stop left out, --dry-run untouched) and --json prints one document of per-session results on stdout with every other line on stderr; --json with --dry-run is refused (#731)"
+# ============================================================
+# The REAL --stop-all block, the REAL record writer, the REAL recorded-agent reader
+# (against fixture marker copies) and the REAL document, behind a stub docker. The
+# shim is the run's $0: it records each --stop, snapshots the record at that moment,
+# and exits with the status a fixture file names. So --stop's exit status is a fake;
+# nothing here proves anything about a real Docker daemon or a real teardown.
+_fx_schema
+_S299_D="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$_S299_D/bin" "$_S299_D/stoprc"
+cat > "$_S299_D/bin/docker" <<'EOF2'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$S299_D/docker.log"
+case "$1" in
+    ps)
+        for _a in "$@"; do
+            if [ "$_a" = "label=sandy.daemon=true" ]; then cat "$S299_D/ps.txt" 2>/dev/null; exit 0; fi
+        done
+        exit 0 ;;
+    *) exit 0 ;;
+esac
+EOF2
+chmod +x "$_S299_D/bin/docker"
+cat > "$_S299_D/shim" <<'EOF2'
+#!/usr/bin/env bash
+case "${1:-}" in
+    --stop-all) . "$S299_REAL" "$@" ;;
+    --stop)
+        printf 'stop %s\n' "$*" >> "$S299_D/events.log"
+        _n=$(( $(ls "$S299_D"/snap.* 2>/dev/null | wc -l | tr -d ' ') + 1 ))
+        if [ -f "$SANDY_HOME/stopped-sessions" ]; then cp "$SANDY_HOME/stopped-sessions" "$S299_D/snap.$_n"; else : > "$S299_D/snap.$_n.none"; fi
+        echo LEAK >&3 2>/dev/null || true
+        exit "$(cat "$S299_D/stoprc/$(basename "$3")" 2>/dev/null || echo 0)" ;;
+    *) exit 0 ;;
+esac
+EOF2
+chmod +x "$_S299_D/shim"
+_S299_SH="$_S299_D/sh"; _S299_RC=0
+_S299_REC="$_S299_SH/stopped-sessions"
+_S299_OLD="$(printf '# sandy stopped-sessions v1\n# written by sandy --stop-all 0.0.0 at 2020-01-01T00:00:00Z; private to sandy, not a contract\nold-00000000\tclaude\t/old/ws\n')"
+_s299_reset() {
+    rm -rf "$_S299_SH" "$_S299_D"/snap.* "$_S299_D/stoprc" "$_S299_D/home"
+    mkdir -p "$_S299_SH" "$_S299_D/stoprc" "$_S299_D/home"
+    : > "$_S299_D/ps.txt"; : > "$_S299_D/docker.log"; : > "$_S299_D/events.log"
+}
+_s299_oldrec() { printf '%s\n' "$_S299_OLD" > "$_S299_REC"; chmod 600 "$_S299_REC"; _S299_OLDSUM="$(sha256sum "$_S299_REC" 2>/dev/null || shasum -a 256 "$_S299_REC")"; _S299_OLDSUM="${_S299_OLDSUM%% *}"; }
+_s299_sum() { local x; x="$(sha256sum "$1" 2>/dev/null || shasum -a 256 "$1")"; printf '%s' "${x%% *}"; }
+# _s299_row SESSION WORKSPACE LAUNCH-ID [AGENTS-JSON]
+_s299_row() {
+    printf '%s|%s|%s|cid%s000000\n' "$1" "$2" "$3" "$1" >> "$_S299_D/ps.txt"
+    if [ -n "$3" ] && [ -n "${4:-}" ]; then
+        mkdir -p "$_S299_SH/sandboxes/$1/launch/$3"
+        printf '{\n  "agents": %s\n}\n' "$4" > "$_S299_SH/sandboxes/$1/launch/$3/sandy-session.json"
+    fi
+}
+_s299_run() {   # $1 = TAG, then the arguments after --stop-all; stdin from $_S299_STDIN
+    local tag="$1"; shift
+    _S299_RC=0
+    : > "$_S299_D/events.log"; : > "$_S299_D/docker.log"; rm -f "$_S299_D"/snap.*
+    (
+        for _v in $(compgen -e); do
+            case "$_v" in
+                SANDY_*|ANTHROPIC_*|CLAUDE_*|OPENAI_*|GEMINI_*|GOOGLE_*|XAI_*|REFLECTION_*|CODEX_*|OPENCODE_*|GROK_*|MIRROR_*|CMUX_*|TELEGRAM_*|DISCORD_*|_SANDY_*) unset "$_v" ;;
+            esac
+        done
+        umask 022
+        cd "$_S299_D" && env PATH="$_S299_D/bin:$PATH" HOME="$_S299_D/home" SANDY_HOME="$_S299_SH" S299_D="$_S299_D" S299_REAL="$SANDY_SCRIPT" \
+            bash "$_S299_D/shim" --stop-all "$@" <"${_S299_STDIN:-/dev/null}" >"$_S299_D/$tag.out" 2>"$_S299_D/$tag.err"
+    ) || _S299_RC=$?
+    cat "$_S299_D/docker.log" >> "$_S299_D/docker.all"
+}
+_s299_j() {   # FILE EXPR: FILE is exactly one JSON line; EXPR (python, d and rs) holds
+    python3 -I - "$1" "$2" <<'PY'
+import json, sys
+raw = open(sys.argv[1]).read()
+if raw.count("\n") != 1 or not raw.endswith("\n"):
+    print("stdout is not exactly one line:", repr(raw[:200])); sys.exit(1)
+d = json.loads(raw)
+rs = d["results"]
+if not eval(sys.argv[2]):
+    print("false:", sys.argv[2], "document:", raw[:600]); sys.exit(1)
+PY
+}
+_s299_data() { grep -v '^#' "$_S299_REC" | grep -v '^$' || true; }   # the record's data lines
+_s299_ev() { awk '{printf "%s%s", (n++ ? "," : ""), $1}' "$_S299_D/events.log"; }
+: > "$_S299_D/docker.all"
+_S299_T="$(printf '\t')"
+
+# --- (1) recording ----------------------------------------------------------------------------------
+_s299_reset
+_s299_row sA "$_S299_D/wsA" lidA '["claude"]'
+_s299_row sB "$_S299_D/wsB" lidB '["claude","codex"]'
+_s299_row sC "$_S299_D/wsC" ""
+_s299_run t1 --yes --json
+_S299_R1="$_S299_RC"
+_S299_L2="$(sed -n 2p "$_S299_REC")"; _S299_MODE="$(python3 -I -c 'import os,stat,sys; st=os.stat(sys.argv[1]); print(oct(stat.S_IMODE(st.st_mode)), stat.S_ISREG(st.st_mode))' "$_S299_REC")"
+_S299_N1="$(grep -c '' "$_S299_REC")"
+_S299_TMP1="$(ls -A "$_S299_SH" | grep -c '^\.stopped-sessions\.' || true)"
+check "§299(1) all three sessions stop (rc=$_S299_R1, events=$(_s299_ev), record lines=$_S299_N1): the record is the v1 header, a UTC comment line, then exactly the three sessions in stop order with their recorded agents ('-' for the one with no launch id), a regular file of mode 0600, no temp left, and stderr names the session with no recorded selection and why" \
+    bash -c 'test "$1" = 0 && test "$(sed -n 1p "$2")" = "# sandy stopped-sessions v1" && printf "%s" "$3" | grep -Eq "^# written by sandy --stop-all [^ ]+ at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z; " && test "$(grep -v "^#" "$2")" = "$(printf "sA\tclaude\t%s\nsB\tclaude,codex\t%s\nsC\t-\t%s" "$5/wsA" "$5/wsB" "$5/wsC")" && test "$4" = "5" && test "$6" = "0o600 True" && test "$7" = 0 && grep -qF "No recorded agent selection for sC (no sandy.launch_id label)" "$8"' \
+    _ "$_S299_R1" "$_S299_REC" "$_S299_L2" "$_S299_N1" "$_S299_D" "$_S299_MODE" "$_S299_TMP1" "$_S299_D/t1.err"
+check "§299(1b) ...the document is one line, keys in order, three results in stop order, each stopped" \
+    _s299_j "$_S299_D/t1.out" 'list(d)==["schema_version","results"] and d["schema_version"]==4 and [list(r) for r in rs]==[["session","workspace","result","reason"]]*3 and [r["session"] for r in rs]==["sA","sB","sC"] and [r["workspace"] for r in rs]==["'"$_S299_D"'/wsA","'"$_S299_D"'/wsB","'"$_S299_D"'/wsC"] and all(r["result"]=="stopped" and r["reason"]=="stopped" for r in rs)'
+
+# --- (2) overwrite: replaced at the first successful stop, then after each -----------------------
+_s299_reset
+_s299_oldrec
+_s299_row sD "$_S299_D/wsD" lidD '["claude"]'
+_s299_row sE "$_S299_D/wsE" lidE '["codex"]'
+_s299_run t2 --yes
+_S299_R2="$_S299_RC"
+_S299_S1="$(_s299_sum "$_S299_D/snap.1")"
+check "§299(2) with an old record present (rc=$_S299_R2, events=$(_s299_ev)): the record is still the old one, byte for byte, while the first stop runs; it holds exactly the first session (not the old line, not the second) while the second stop runs; the final record holds exactly the two sessions and not the old line" \
+    bash -c 'test "$1" = 0 && test "$2" = "$3" && test "$(grep -v "^#" "$4")" = "$(printf "sD\tclaude\t%s" "$7/wsD")" && test "$(grep -v "^#" "$5")" = "$(printf "sD\tclaude\t%s\nsE\tcodex\t%s" "$7/wsD" "$7/wsE")" && ! grep -q "old-00000000" "$5" "$6" && ! grep -q "sE" "$4"' \
+    _ "$_S299_R2" "$_S299_S1" "$_S299_OLDSUM" "$_S299_D/snap.2" "$_S299_REC" "$_S299_REC" "$_S299_D"
+
+# --- (3) a failed stop is left out; failed results; exit 1 --------------------------------------------
+_s299_reset
+_s299_row sF "$_S299_D/wsF" lidF '["claude"]'
+_s299_row sG "$_S299_D/wsG" lidG '["claude"]'
+_s299_row sH "$_S299_D/wsH" lidH '["claude"]'
+echo 5 > "$_S299_D/stoprc/wsG"; echo 4 > "$_S299_D/stoprc/wsH"
+_s299_run t3 --yes --json
+_S299_R3="$_S299_RC"
+check "§299(3) a stop that exits 5 and one that exits 4 fail (rc=$_S299_R3, events=$(_s299_ev), record data lines=$(_s299_data | grep -c '')): exit 1, the record holds only the session that stopped, stderr names the failed session and its exit status" \
+    bash -c 'test "$1" = 1 && test "$(grep -v "^#" "$2")" = "$(printf "sF\tclaude\t%s" "$4/wsF")" && grep -q "failed to stop sG (exit 5)" "$3"' \
+    _ "$_S299_R3" "$_S299_REC" "$_S299_D/t3.err" "$_S299_D"
+check "§299(3b) ...the document marks them failed with the exit status in the reason" \
+    _s299_j "$_S299_D/t3.out" 'rs[0]["result"]=="stopped" and rs[1]=={"session":"sG","workspace":"'"$_S299_D"'/wsG","result":"failed","reason":"stop failed (exit 5)"} and rs[2]["result"]=="failed" and rs[2]["reason"]=="stop failed (exit 4)"'
+cp "$_S299_D/t3.out" "$_S299_D/t3.keep.out"; cp "$_S299_D/t3.err" "$_S299_D/t3.keep.err"
+
+# --- (4) every stop failed: the record is left alone ---------------------------------------------------
+_s299_reset
+_s299_oldrec
+_s299_row sI "$_S299_D/wsI" lidI '["claude"]'
+echo 5 > "$_S299_D/stoprc/wsI"
+_s299_run t4 --yes
+_S299_R4="$_S299_RC"
+check "§299(4) when the only stop fails (rc=$_S299_R4, events=$(_s299_ev)) exit is 1 and the old record is byte-identical" \
+    bash -c 'test "$1" = 1 && test "$(cat "$2" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d" " -f1)" = "$3"' _ "$_S299_R4" "$_S299_REC" "$_S299_OLDSUM"
+
+# --- (5) --dry-run writes nothing ----------------------------------------------------------------------
+_s299_reset
+_s299_oldrec
+_s299_row sJ "$_S299_D/wsJ" lidJ '["claude"]'
+_s299_row sK "$_S299_D/wsK" lidK '["claude"]'
+_s299_run t5a --dry-run
+_S299_R5A="$_S299_RC"; _S299_EV5A="$(_s299_ev)"
+_S299_TMP5="$(ls -A "$_S299_SH" | grep -c '^\.stopped-sessions\.' || true)"
+check "§299(5a) --dry-run with an old record (rc=$_S299_R5A, stop events='$_S299_EV5A'): exit 0, nothing stopped, the record byte-identical, no temp file" \
+    bash -c 'test "$1" = 0 && test -z "$2" && test "$3" = 0 && test "$(cat "$4" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d" " -f1)" = "$5"' _ "$_S299_R5A" "$_S299_EV5A" "$_S299_TMP5" "$_S299_REC" "$_S299_OLDSUM"
+_s299_reset
+_s299_row sJ "$_S299_D/wsJ" lidJ '["claude"]'
+_s299_run t5b --dry-run
+_S299_R5B="$_S299_RC"
+check "§299(5b) --dry-run with no record creates none (rc=$_S299_R5B, plan listed on stdout)" \
+    bash -c 'test "$1" = 0 && test ! -e "$2" && grep -q "sandy --stop-all: 1 daemon session" "$3"' _ "$_S299_R5B" "$_S299_REC" "$_S299_D/t5b.out"
+
+# --- (6) --dry-run --json refused ---------------------------------------------------------------------
+_s299_reset
+_s299_oldrec
+_s299_row sJ "$_S299_D/wsJ" lidJ '["claude"]'
+_s299_run t6 --dry-run --json
+_S299_R6="$_S299_RC"
+check "§299(6) --dry-run --json (rc=$_S299_R6, docker calls=$(wc -l < "$_S299_D/docker.log" | tr -d ' ')) exits 1 with a [sandy] error naming both flags, no document, no Docker call, no stop, the record untouched" \
+    bash -c 'test "$1" = 1 && test ! -s "$2" && grep -q "^\[sandy\].*--json.*--dry-run" "$3" && test ! -s "$4" && ! grep -q . "$5" && test "$(cat "$6" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d" " -f1)" = "$7"' \
+    _ "$_S299_R6" "$_S299_D/t6.out" "$_S299_D/t6.err" "$_S299_D/docker.log" "$_S299_D/events.log" "$_S299_REC" "$_S299_OLDSUM"
+
+# --- (7) empty fleet ------------------------------------------------------------------------------------------
+_s299_reset
+_s299_oldrec
+_s299_run t7 --yes --json
+_S299_R7="$_S299_RC"
+check "§299(7) with no daemon session (rc=$_S299_R7): exit 0, stdout is exactly the empty document, the record untouched" \
+    bash -c 'test "$1" = 0 && test "$(cat "$2")" = "{\"schema_version\":4,\"results\":[]}" && test "$(grep -c "" "$2")" = 1 && test "$(cat "$3" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d" " -f1)" = "$4"' \
+    _ "$_S299_R7" "$_S299_D/t7.out" "$_S299_REC" "$_S299_OLDSUM"
+cp "$_S299_D/t7.out" "$_S299_D/t7.keep.out"; cp "$_S299_D/t7.err" "$_S299_D/t7.keep.err"
+
+# --- (8) non-TTY without --yes -------------------------------------------------------------------------------
+_s299_reset
+_s299_oldrec
+_s299_row sJ "$_S299_D/wsJ" lidJ '["claude"]'
+_s299_run t8 --json
+_S299_R8="$_S299_RC"
+check "§299(8) off a terminal without --yes (rc=$_S299_R8, events='$(_s299_ev)'): exit 1, an error on stderr, no document, nothing stopped, the record untouched" \
+    bash -c 'test "$1" = 1 && test ! -s "$2" && grep -q "Non-interactive; pass --yes" "$3" && ! grep -q . "$4" && test "$(cat "$5" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d" " -f1)" = "$6"' \
+    _ "$_S299_R8" "$_S299_D/t8.out" "$_S299_D/t8.err" "$_S299_D/events.log" "$_S299_REC" "$_S299_OLDSUM"
+
+# --- (9) stream rule ----------------------------------------------------------------------------------------------
+check "§299(9) under --json stdout is exactly one line (the document) in the all-stopped, partly-failed and empty runs, and stderr holds the plan and the Stopping lines" \
+    bash -c 'for t in t1 t3.keep t7.keep; do test "$(grep -c "" "$1/$t.out")" = 1 || exit 1; done; grep -q "sandy --stop-all: 3 daemon session" "$1/t1.err" && grep -q "\[sandy\] Stopping sA" "$1/t1.err" && grep -q "sandy --stop-all: 3 daemon session" "$1/t3.keep.err" && grep -q "No daemon sessions to stop" "$1/t7.keep.err"' _ "$_S299_D"
+_s299_reset
+_s299_row sF "$_S299_D/wsF" lidF '["claude"]'
+_s299_row sG "$_S299_D/wsG" lidG '["claude"]'
+_s299_row sH "$_S299_D/wsH" lidH '["claude"]'
+echo 5 > "$_S299_D/stoprc/wsG"
+_s299_run t9plain --yes
+_S299_R9="$_S299_RC"
+check "§299(9b) without --json the text stays on stdout and no document is printed (rc=$_S299_R9)" \
+    bash -c 'test "$1" = 1 && grep -q "sandy --stop-all: 3 daemon session(s)" "$2" && grep -q "\[sandy\] Stopping sF" "$2" && ! grep -q "schema_version" "$2" && ! python3 -I -c "import json,sys; json.loads(sys.stdin.read())" < "$2" 2>/dev/null' _ "$_S299_R9" "$_S299_D/t9plain.out"
+
+# --- (10) the --stop child has no fd 3 ------------------------------------------------------------------------------
+check "§299(10) the --stop child is started with fd 3 closed: nothing it wrote to fd 3 reached the document stream in any --json run" \
+    bash -c '! grep -q LEAK "$1"/t1.out "$1"/t3.keep.out "$1"/t7.keep.out' _ "$_S299_D"
+
+# --- (11) a link and a directory at the record path ---------------------------------------------------------------------
+_s299_reset
+mkdir -p "$_S299_SH/linkdir"; ln -s "$_S299_SH/linkdir" "$_S299_REC"
+_s299_row sL "$_S299_D/wsL" lidL '["claude"]'
+_s299_run t11a --yes
+_S299_R11A="$_S299_RC"
+check "§299(11a) a link at the record path is replaced, not followed (rc=$_S299_R11A): the path is now a regular file holding the session and the link target directory is empty" \
+    bash -c 'test "$1" = 0 && test -f "$2" && test ! -L "$2" && grep -q "^sL	claude	" "$2" && test -z "$(ls -A "$3")"' _ "$_S299_R11A" "$_S299_REC" "$_S299_SH/linkdir"
+_s299_reset
+mkdir -p "$_S299_REC"
+_s299_row sM "$_S299_D/wsM" lidM '["claude"]'
+_s299_row sN "$_S299_D/wsN" lidN '["claude"]'
+_s299_run t11b --yes --json
+_S299_R11B="$_S299_RC"
+check "§299(11b) a directory at the record path (rc=$_S299_R11B): both sessions still stop and exit stays 0, the document says stopped, the warning appears exactly once, the directory is untouched" \
+    bash -c 'test "$1" = 0 && test -d "$2" && test ! -L "$2" && test "$(grep -c "Could not write the record of stopped sessions: " "$3")" = 1 && test "$(grep -c "stopped" "$4")" -ge 1 && python3 -I - "$4" <<PY
+import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if [r["result"] for r in d["results"]] == ["stopped", "stopped"] else 1)
+PY' _ "$_S299_R11B" "$_S299_REC" "$_S299_D/t11b.err" "$_S299_D/t11b.out"
+
+# --- (11c) a workspace label containing a pipe ---------------------------------------------------------------------
+_s299_reset
+_s299_row sP "$_S299_D/a|b/wsPipe" lidP '["claude"]'
+_s299_run t11c --yes --json
+_S299_R11C="$_S299_RC"
+check "§299(11c) a workspace path containing | reaches --stop whole (rc=$_S299_R11C, events=$(_s299_ev)), and the record and the document carry it whole with the session and its recorded agent" \
+    bash -c 'test "$1" = 0 && grep -qxF "stop --stop --workspace $2/a|b/wsPipe" "$3" && test "$(grep -v "^#" "$4")" = "$(printf "sP\tclaude\t%s" "$2/a|b/wsPipe")"' _ "$_S299_R11C" "$_S299_D" "$_S299_D/events.log" "$_S299_REC"
+check "§299(11c2) ...the document's workspace is the whole path" \
+    _s299_j "$_S299_D/t11c.out" 'rs==[{"session":"sP","workspace":"'"$_S299_D"'/a|b/wsPipe","result":"stopped","reason":"stopped"}]'
+
+# --- (12) no busy check -------------------------------------------------------------------------------------------------------
+check "§299(12) every Docker call any run made is a ps (no exec, no inspect: no idle or busy probe)" \
+    bash -c 'test -s "$1" && ! grep -v "^ps" "$1" | grep -q .' _ "$_S299_D/docker.all"
+
+# --- (13) listed ---------------------------------------------------------------------------------------------------------------
+_S299_HELP="$(bash "$SANDY_SCRIPT" --help 2>/dev/null | awk '/^  --stop-all/{on=1; print; next} on && /^  --/{exit} on{print}')"
+check "§299(13) --help's --stop-all entry names --json and the record, and the cli_flags entry lists exactly --dry-run, --json, --yes and names --json and stopped-sessions" \
+    bash -c 'printf "%s" "$1" | grep -q -e "--json" && printf "%s" "$1" | grep -q "stopped-sessions" && python3 -I - "$2" <<PY
+import json, sys
+d = json.load(open(sys.argv[1]))
+e = [x for x in d["cli_flags"] if x["name"] == "--stop-all"][0]
+sys.exit(0 if e["sub_options"] == ["--dry-run", "--json", "--yes"] and "--json" in e["description"] and "stopped-sessions" in e["description"] else 1)
+PY' _ "$_S299_HELP" "$_SCHEMA_CACHE"
+
+# --- (14) documents ---------------------------------------------------------------------------------------------------------------
+_S299_ROOT="$(cd "$(dirname "$SANDY_SCRIPT")" && pwd)"
+check "§299(14) SPEC_INTROSPECTION.md, SPECIFICATION.md, the daemon guide and the configuration guide describe --stop-all --json and the record (a presence check only; the behaviour is checked above)" \
+    bash -c 'grep -qF "### \`--stop-all --json\` (2.16.0, #731)" "$1/SPEC_INTROSPECTION.md" && grep -qF "(#731):** additive" "$1/SPEC_INTROSPECTION.md" && grep -qF "stopped-sessions" "$1/SPECIFICATION.md" && grep -qF "#731" "$1/SPECIFICATION.md" && grep -qF "stopped-sessions" "$1/docs/guide/daemon.md" && grep -qF "### Stopping every session (\`--stop-all\`)" "$1/docs/guide/daemon.md" && grep -qF -e "--json" "$1/docs/guide/daemon.md" && grep -F "| \`--stop-all\` |" "$1/docs/guide/configuration.md" | grep -qF "\`--json\`"' _ "$_S299_ROOT"
+
+rm -rf "$_S299_D"
+unset _S299_D _S299_SH _S299_RC _S299_REC _S299_OLD _S299_OLDSUM _S299_T _S299_ROOT _S299_HELP _S299_R1 _S299_R2 _S299_R3 _S299_R4 _S299_R5A _S299_R5B _S299_R6 _S299_R7 _S299_R8 _S299_R9 _S299_R11A _S299_R11B _S299_R11C _S299_L2 _S299_MODE _S299_N1 _S299_TMP1 _S299_TMP5 _S299_S1 _S299_EV5A
+unset -f _s299_reset _s299_oldrec _s299_sum _s299_row _s299_run _s299_j _s299_data _s299_ev
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary
