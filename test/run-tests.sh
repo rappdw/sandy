@@ -46797,6 +46797,639 @@ unset _S299_D _S299_SH _S299_RC _S299_REC _S299_OLD _S299_OLDSUM _S299_T _S299_R
 unset -f _s299_reset _s299_oldrec _s299_sum _s299_row _s299_run _s299_j _s299_data _s299_ev
 echo ""
 
+section "§300: --restore-sessions starts the sessions \$SANDY_HOME/stopped-sessions records with their recorded agents (images built first, stored approvals checked and never answered, a session leaves the record once it is running) and takes over every daemon container without a live supervisor through --restart; --dry-run (and --dry-run --json, with the planned results restore, take_over, already_running, skip) does nothing; an unreadable record gives failed results with null session and workspace and exit 1 (#732)"
+# ============================================================
+# The REAL --restore-sessions block, record reader and writer, supervisor test (against
+# real fake-supervisor processes), approval report pass, document, and (T6c) the REAL
+# --restart, (T8) the REAL --build-only child, and (T21) the REAL --stop-all writer,
+# behind a stub docker and curl. The shim is the run's $0, so every child comes back
+# to it; it records --start/--stop and (except T6c) --restart and exits with a status a
+# fixture file names. Those exit codes are fakes. Nothing here proves anything about a
+# real Docker daemon, a real restart policy or a real reboot.
+_fx_schema
+_S300_D="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$_S300_D/bin"
+cat > "$_S300_D/bin/docker" <<'EOF2'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$S300_D/docker.log"
+case "$1" in
+    ps)
+        _w=""; _f=""; _d=0
+        for _a in "$@"; do
+            case "$_a" in
+                label=sandy.workspace_path=*) _w="${_a#label=sandy.workspace_path=}" ;;
+                label=sandy.daemon=true) _d=1 ;;
+                *'{{.Label "sandy.session"}}'*) _f="$_a" ;;
+            esac
+        done
+        [ "$_d" = 1 ] && [ -f "$S300_D/ps.txt" ] || exit 0
+        while IFS= read -r _l; do
+            [ -n "$_l" ] || continue
+            _id="${_l%%|*}"; _r="${_l#*|}"; _s="${_r%%|*}"; _r="${_r#*|}"; _li="${_r%%|*}"; _r="${_r#*|}"; _p="${_r%%|*}"; _ws="${_r#*|}"
+            [ -z "$_w" ] || [ "$_ws" = "$_w" ] || continue
+            case "$_f" in
+                '{{.Label "sandy.session"}}|{{.Label "sandy.workspace_path"}}|'*) printf '%s|%s|%s|%s\n' "$_s" "$_ws" "$_li" "$_id" ;;
+                '{{.ID}}|{{.Label "sandy.session"}}|{{.Label "sandy.launch_id"}}|{{.Label "sandy.daemon_pid"}}|'*) printf '%s|%s|%s|%s|%s\n' "$_id" "$_s" "$_li" "$_p" "$_ws" ;;
+                *) printf '%s|%s|%s\n' "$_id" "$_s" "$_li" ;;
+            esac
+        done < "$S300_D/ps.txt"
+        exit 0 ;;
+    build)
+        _p=""; _t=""
+        for _a in "$@"; do [ "$_p" = -t ] && _t="$_a"; _p="$_a"; done
+        printf '%s\n' "$_t" >> "$S300_D/builds.log"
+        if grep -qx -- "$_t" "$S300_D/failimgs" 2>/dev/null; then
+            echo "stub: build of $_t fails on purpose" >&2
+            exit 17
+        fi
+        exit 0 ;;
+    image)
+        [ "$2" = inspect ] || exit 0
+        _f=""; _n=""; shift 2
+        while [ $# -gt 0 ]; do case "$1" in -f) shift; _f="$1" ;; *) _n="$1" ;; esac; shift; done
+        if grep -qx -- "$_n" "$S300_D/noimg" 2>/dev/null; then exit 1; fi
+        [ -z "$_f" ] || echo "sha256:new-$_n"
+        exit 0 ;;
+    inspect)
+        case "$*" in *"--type container"*) exit 1 ;; esac
+        exit 0 ;;
+    run)
+        case "$*" in *"--entrypoint cat "*) echo 1.0.0; exit 0 ;; esac
+        exit 0 ;;
+esac
+exit 0
+EOF2
+cat > "$_S300_D/bin/curl" <<'EOF2'
+#!/bin/sh
+case "$*" in
+    *googleapis.com*) echo 1.0.0 ;;
+    *) echo '{"version":"1.0.0"}' ;;
+esac
+exit 0
+EOF2
+chmod +x "$_S300_D/bin/docker" "$_S300_D/bin/curl"
+_sleep_stub "$_S300_D/bin" "$_S300_D/sleep.log" 0.05
+cat > "$_S300_D/shim" <<'EOF2'
+#!/usr/bin/env bash
+# What this child's stdin is, what SANDY_AUTO_APPROVE_PRIVILEGED is, and whether the
+# caller's fd 3 reached it.
+_probe() {
+    if IFS= read -r -t 2 _l; then echo "$1 stdin=got"; else echo "$1 stdin=none"; fi >> "$S300_D/stdin.log"
+    echo "$1 aap=${SANDY_AUTO_APPROVE_PRIVILEGED-unset}" >> "$S300_D/aap.log"
+    # (the real --restart of case 6f keeps its own fd 3, its caller's pipe, for its document)
+    if [ ! -f "$S300_D/restart.real" ]; then { echo LEAK >&3; } 2>/dev/null || true; fi
+}
+_b="$(basename "${3:-x}")"
+case "${1:-}" in
+    --restore-sessions|--stop-all) . "$S300_REAL" "$@" ;;
+    --build-only)
+        _probe build; printf 'build %s @%s\n' "$*" "$(pwd -P)" >> "$S300_D/events.log"
+        if [ -f "$S300_D/build.real" ]; then exec bash "$S300_REAL" "$@"; fi
+        exit 0 ;;
+    --start)
+        _probe start; printf 'start %s\n' "$*" >> "$S300_D/events.log"
+        _n=$(( $(ls "$S300_D"/snap.* 2>/dev/null | wc -l | tr -d ' ') + 1 ))
+        if [ -f "$SANDY_HOME/stopped-sessions" ]; then cp "$SANDY_HOME/stopped-sessions" "$S300_D/snap.$_n"; else : > "$S300_D/snap.$_n.none"; fi
+        if [ -f "$S300_D/start.rewrite" ]; then cp "$S300_D/start.rewrite" "$SANDY_HOME/stopped-sessions"; rm -f "$S300_D/start.rewrite"; fi
+        exit "$(cat "$S300_D/startrc/$_b" 2>/dev/null || echo 0)" ;;
+    --restart)
+        _probe restart; printf 'restart %s\n' "$*" >> "$S300_D/events.log"
+        if [ -f "$S300_D/restart.real" ]; then . "$S300_REAL" "$@"; fi
+        if [ -f "$S300_D/restartraw/$_b" ]; then cat "$S300_D/restartraw/$_b"
+        else
+            _res=restarted; _why=restarted
+            if [ -f "$S300_D/restartres/$_b" ]; then IFS=$'\t' read -r _res _why < "$S300_D/restartres/$_b"; fi
+            printf '{"schema_version":4,"results":[{"session":"x","workspace":"%s","result":"%s","reason":"%s"}]}\n' "$3" "$_res" "$_why"
+        fi
+        exit "$(cat "$S300_D/restartrc/$_b" 2>/dev/null || echo 0)" ;;
+    --stop)
+        _probe stop; printf 'stop %s\n' "$*" >> "$S300_D/events.log"
+        exit "$(cat "$S300_D/stop.rc" 2>/dev/null || echo 0)" ;;
+    *)
+        _probe approve; printf 'approve%s\n' "${*:+ $*}" >> "$S300_D/events.log"
+        exec bash "$S300_REAL" "$@" ;;
+esac
+EOF2
+chmod +x "$_S300_D/shim"
+_S300_SH="$_S300_D/sh"; _S300_HOME="$_S300_D/home"; _S300_WS="$_S300_D/ws"; _S300_REC="$_S300_SH/stopped-sessions"
+_S300_RC=0; _S300_ENV=(); _S300_REALRUN=0; _S300_PIDS=(); _S300_REALSLEEP="$(command -v sleep)"
+: > "$_S300_D/docker.fake"; : > "$_S300_D/aap.all"; : > "$_S300_D/stdin.all"
+_s300_kill() {
+    local p
+    for p in ${_S300_PIDS[@]+"${_S300_PIDS[@]}"}; do kill -KILL "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done
+    _S300_PIDS=()
+}
+_s300_reset() {
+    _s300_kill
+    rm -rf "$_S300_SH" "$_S300_HOME" "$_S300_WS" "$_S300_D/startrc" "$_S300_D/restartres" "$_S300_D/restartraw" "$_S300_D/restartrc" "$_S300_D"/snap.*
+    mkdir -p "$_S300_SH" "$_S300_HOME" "$_S300_WS" "$_S300_D/startrc" "$_S300_D/restartres" "$_S300_D/restartraw" "$_S300_D/restartrc"
+    : > "$_S300_D/ps.txt"; : > "$_S300_D/docker.log"; : > "$_S300_D/events.log"; : > "$_S300_D/builds.log"
+    : > "$_S300_D/failimgs"; : > "$_S300_D/noimg"
+    rm -f "$_S300_D/build.real" "$_S300_D/restart.real" "$_S300_D/start.rewrite" "$_S300_D/stop.rc" "$_S300_D/stdin.log" "$_S300_D/aap.log"
+    _S300_ENV=(); _S300_REALRUN=0; _S300_STDIN=""
+}
+_s300_ws() { local w; for w in "$@"; do mkdir -p "$_S300_WS/$w"; done; }
+# The record: header, a comment line, then data lines (_s300_rl SESSION AGENTS WORKSPACE, or raw text).
+_s300_rhdr() { printf '# sandy stopped-sessions v1\n# written by sandy --stop-all 0.0.0 at 2020-01-01T00:00:00Z; private to sandy, not a contract\n' > "$_S300_REC"; chmod 600 "$_S300_REC"; }
+_s300_rl() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$_S300_REC"; }
+_s300_raw() { printf '%s\n' "$1" >> "$_S300_REC"; }
+_s300_data() { grep -v '^#' "$_S300_REC" | grep -v '^$' || true; }
+# _s300_row ID SESSION LAUNCH PID WORKSPACE [AGENTS-JSON]
+_s300_row() {
+    printf '%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" "$5" >> "$_S300_D/ps.txt"
+    if [ -n "$3" ] && [ -n "${6:-}" ]; then
+        mkdir -p "$_S300_SH/sandboxes/$2/launch/$3"
+        printf '{\n  "agents": %s\n}\n' "$6" > "$_S300_SH/sandboxes/$2/launch/$3/sandy-session.json"
+    fi
+}
+# A pid that is gone, and a live fake supervisor for a workspace (its command line is a sandy --start for it).
+_s300_deadpid() { bash -c ':' & local p=$!; wait "$p" 2>/dev/null || true; printf '%s' "$p"; }
+# A process whose pid is a sleep (exec, so killing the pid kills it, no child is left behind) and whose
+# command line is the given text: _sandy_daemon_supervised reads it as a sandy --start for a workspace.
+_s300_spawn() {   # $1 = argv[0]; sets _S300_LP
+    bash -c 'exec -a "$1" "$2" 60.31' _ "$1" "$_S300_REALSLEEP" </dev/null >/dev/null 2>&1 &
+    _S300_LP=$!; _S300_PIDS+=("$_S300_LP")
+}
+_s300_livepid() {   # $1 = workspace; sets _S300_LP
+    _s300_spawn "sandy-fake --start --workspace $1"
+}
+_s300_run() {   # $1 = TAG, then the arguments after --restore-sessions
+    local tag="$1"; shift
+    _S300_RC=0
+    : > "$_S300_D/events.log"; : > "$_S300_D/docker.log"; : > "$_S300_D/stdin.log"; : > "$_S300_D/aap.log"; rm -f "$_S300_D"/snap.*
+    (
+        for _v in $(compgen -e); do
+            case "$_v" in
+                SANDY_*|ANTHROPIC_*|CLAUDE_*|OPENAI_*|GEMINI_*|GOOGLE_*|XAI_*|REFLECTION_*|CODEX_*|OPENCODE_*|GROK_*|MIRROR_*|CMUX_*|TELEGRAM_*|DISCORD_*|_SANDY_*) unset "$_v" ;;
+            esac
+        done
+        umask 022
+        cd "$_S300_D" && env PATH="$_S300_D/bin:$PATH" HOME="$_S300_HOME" SANDY_HOME="$_S300_SH" S300_D="$_S300_D" S300_REAL="$SANDY_SCRIPT" \
+            SANDY_EGRESS=off SANDY_OFFLINE=1 ${_S300_ENV[@]+"${_S300_ENV[@]}"} \
+            bash "$_S300_D/shim" --restore-sessions "$@" <"${_S300_STDIN:-/dev/null}" >"$_S300_D/$tag.out" 2>"$_S300_D/$tag.err"
+    ) || _S300_RC=$?
+    cat "$_S300_D/aap.log" >> "$_S300_D/aap.all"; cat "$_S300_D/stdin.log" >> "$_S300_D/stdin.all"
+    if [ "$_S300_REALRUN" = 0 ]; then cat "$_S300_D/docker.log" >> "$_S300_D/docker.fake"; fi
+}
+_s300_j() {   # FILE EXPR: FILE is exactly one JSON line; EXPR (python, d and rs) holds
+    python3 -I - "$1" "$2" <<'PY'
+import json, sys
+raw = open(sys.argv[1]).read()
+if raw.count("\n") != 1 or not raw.endswith("\n"):
+    print("stdout is not exactly one line:", repr(raw[:200])); sys.exit(1)
+d = json.loads(raw)
+rs = d["results"]
+if not eval(sys.argv[2]):
+    print("false:", sys.argv[2], "document:", raw[:900]); sys.exit(1)
+PY
+}
+_s300_ev() { awk '{printf "%s%s", (n++ ? "," : ""), $1}' "$_S300_D/events.log"; }
+_s300_slug() {
+    local h
+    h="$(printf '%s' "$1" | { shasum -a 256 2>/dev/null || sha256sum; })"; h="${h%% *}"
+    printf '%s-%s' "$(basename "$1" | tr -cd 'a-zA-Z0-9._-')" "${h:0:8}"
+}
+_s300_sum() { local x; x="$(sha256sum "$1" 2>/dev/null || shasum -a 256 "$1")"; printf '%s' "${x%% *}"; }
+_s300_t1rec() {   # the three-session record of case (1) over workspaces A, B, C
+    _s300_ws A B C; _s300_rhdr
+    _s300_rl sA claude "$_S300_WS/A"; _s300_rl sB claude,codex "$_S300_WS/B"; _s300_rl - - "$_S300_WS/C"
+}
+_s300_noevent() { ! grep -q "$1" "$_S300_D/events.log"; }
+_s300_only_header() { [ "$(sed -n 1p "$_S300_REC")" = "# sandy stopped-sessions v1" ] && [ -z "$(_s300_data)" ]; }
+
+# --- (1) restore from the record: order, recorded agent, build first --------------------------------------------
+_s300_reset
+_s300_t1rec
+_s300_run t1 --yes --json
+_S300_R1="$_S300_RC"; _S300_E1="$(_s300_ev)"; _S300_CSLUG="$(_s300_slug "$_S300_WS/C")"
+_s300_c1() {
+    [ "$_S300_R1" = 0 ] && [ "$_S300_E1" = build,build,build,approve,start,approve,start,approve,start ] &&
+    grep -qx "build --build-only --agent claude @$_S300_WS/A" "$_S300_D/events.log" &&
+    grep -qx "build --build-only --agent claude,codex @$_S300_WS/B" "$_S300_D/events.log" &&
+    grep -qx "build --build-only @$_S300_WS/C" "$_S300_D/events.log" &&
+    [ "$(grep -v '^build' "$_S300_D/events.log")" = "$(printf 'approve --agent claude\nstart --start --workspace %s --agent claude\napprove --agent claude,codex\nstart --start --workspace %s --agent claude,codex\napprove\nstart --start --workspace %s' "$_S300_WS/A" "$_S300_WS/B" "$_S300_WS/C")" ] &&
+    grep -qF "No recorded agent selection for $_S300_CSLUG; starting it with its workspace config's agent." "$_S300_D/t1.err" &&
+    grep -qF "restore (agents: claude)" "$_S300_D/t1.err" && grep -qF "restore (agents: workspace config)" "$_S300_D/t1.err"
+}
+check "§300(1) three recorded sessions are restored (rc=$_S300_R1, events=$_S300_E1): every build runs before any approval check or start, each build carries the sorted agent set (none for the unknown one), each approval check and --start carries the recorded agent (none for the session with no recorded selection, which is warned about), in record order" _s300_c1
+check "§300(1b) ...the document: one line on stdout, keys in order, three restored results in record order, session names from the record and the sandbox name for the session recorded as -" \
+    _s300_j "$_S300_D/t1.out" 'list(d)==["schema_version","results"] and d["schema_version"]==4 and [list(r) for r in rs]==[["session","workspace","result","reason"]]*3 and [r["session"] for r in rs]==["sA","sB","'"$_S300_CSLUG"'"] and [r["workspace"] for r in rs]==["'"$_S300_WS"'/A","'"$_S300_WS"'/B","'"$_S300_WS"'/C"] and all(r["result"]=="restored" and r["reason"]=="restored" for r in rs)'
+_S300_DOC1="$_S300_D/t1.out"
+_s300_c2() {
+    [ "$(grep -c "^sA" "$_S300_D/snap.1")" = 1 ] && grep -q "^sB" "$_S300_D/snap.1" &&
+    ! grep -q "^sA" "$_S300_D/snap.2" && grep -q "^sB" "$_S300_D/snap.2" &&
+    ! grep -q "^sB" "$_S300_D/snap.3" && grep -q "^$(printf -- '-\t-')" "$_S300_D/snap.3" &&
+    _s300_only_header
+}
+# the snapshots are those of the (1) run: re-run once more with the same fixture so they are fresh
+_s300_reset; _s300_t1rec; _s300_run t2 --yes
+_S300_R2="$_S300_RC"
+check "§300(2) a session leaves the record once it is started, one at a time (rc=$_S300_R2): A's line is still there while A starts, gone while B starts (B still there), B gone while C starts, and the final record is the header lines only" _s300_c2
+
+# --- (3) a failed start; the exit code ------------------------------------------------------------------------------
+_s300_reset; _s300_t1rec
+printf '8\n' > "$_S300_D/startrc/B"
+_s300_run t3 --yes --json
+_S300_R3="$_S300_RC"
+_s300_c3() { [ "$_S300_R3" = 1 ] && [ "$(_s300_data)" = "$(printf 'sB\tclaude,codex\t%s' "$_S300_WS/B")" ]; }
+check "§300(3) --start of B exits 8 (rc=$_S300_R3): exit 1, B's line is the only one left in the record" _s300_c3
+check "§300(3b) ...B is failed with the cause of exit 8, A and C are restored" \
+    _s300_j "$_S300_D/t3.out" 'rs[1]=={"session":"sB","workspace":"'"$_S300_WS"'/B","result":"failed","reason":"start failed (exit 8): the session did not become attachable in time"} and rs[0]["result"]=="restored" and rs[2]["result"]=="restored"'
+_s300_reset; _s300_t1rec; printf '8\n' > "$_S300_D/startrc/B"
+_s300_run t3t --yes
+_S300_R3T="$_S300_RC"
+check "§300(11) without --json stdout is empty and stderr carries the plan and the summary (rc=$_S300_R3T)" \
+    bash -c 'test ! -s "$1" && grep -qF "Restored 2, took over 0, already running 0, skipped 0, failed 1." "$2" && grep -q "sandy --restore-sessions: 3 session" "$2"' _ "$_S300_D/t3t.out" "$_S300_D/t3t.err"
+
+# --- (4) a missing and a refused workspace are skipped and named ----------------------------------------------------
+_s300_reset; _s300_ws A; _s300_rhdr
+_s300_rl sD claude "$_S300_WS/gone"; _s300_rl sH claude "$_S300_HOME"; _s300_rl sA claude "$_S300_WS/A"
+_s300_run t4 --yes --json
+_S300_R4="$_S300_RC"
+_s300_c4() {
+    [ "$_S300_R4" = 1 ] && ! grep -q "gone\|home" "$_S300_D/events.log" &&
+    [ "$(_s300_ev)" = build,approve,start ] &&
+    [ "$(_s300_data | wc -l | tr -d ' ')" = 2 ] && _s300_data | grep -q "^sD" && _s300_data | grep -q "^sH" &&
+    [ "$(grep -c 'skip (' "$_S300_D/t4.err")" = 2 ]
+}
+check "§300(4) a missing and a refused workspace (rc=$_S300_R4, events=$(_s300_ev)): neither is built, checked or started, both are planned as skip, both stay in the record" _s300_c4
+check "§300(4b) ...skipped, named" \
+    _s300_j "$_S300_D/t4.out" '[r["result"] for r in rs]==["skipped","skipped","restored"] and rs[0]["reason"]=="workspace missing" and rs[1]["reason"].startswith("workspace refused: it is your home directory")'
+
+# --- (5) a pending approval is skipped, never answered ---------------------------------------------------------------
+_s300_reset; _s300_ws P; _s300_rhdr; _s300_rl sP claude "$_S300_WS/P"
+mkdir -p "$_S300_WS/P/.sandy"; printf 'FROM sandy-claude-code\n' > "$_S300_WS/P/.sandy/Dockerfile"
+_s300_run t5 --yes --json
+_S300_R5="$_S300_RC"
+_s300_c5() { [ "$_S300_R5" = 1 ] && [ "$(_s300_ev)" = build,approve ] && [ "$(_s300_data | wc -l | tr -d ' ')" = 1 ]; }
+check "§300(5) a .sandy/Dockerfile nobody approved (rc=$_S300_R5, events=$(_s300_ev)): the approvals are checked after the build, nothing is started, P stays in the record" _s300_c5
+check "§300(5b) ...skipped with exactly 'approval pending: dockerfile'" \
+    _s300_j "$_S300_D/t5.out" 'rs==[{"session":"sP","workspace":"'"$_S300_WS"'/P","result":"skipped","reason":"approval pending: dockerfile"}]'
+
+# --- (6) take-over, listed or not, through --restart; no busy check -------------------------------------------------
+_s300_reset; _s300_ws E F; _s300_rhdr; _s300_rl sessF claude "$_S300_WS/F"
+_s300_row cE sessE lidE "$(_s300_deadpid)" "$_S300_WS/E"
+_s300_row cF sessF lidF "$(_s300_deadpid)" "$_S300_WS/F"
+_s300_run t6 --yes --json
+_S300_R6="$_S300_RC"
+_s300_c6() {
+    [ "$_S300_R6" = 0 ] && grep -qx "restart --restart --workspace $_S300_WS/F --json" "$_S300_D/events.log" &&
+    grep -qx "restart --restart --workspace $_S300_WS/E --json" "$_S300_D/events.log" &&
+    _s300_noevent '^start' && _s300_noevent '^approve' && _s300_only_header
+}
+check "§300(6) an unsupervised container the record lists (F) and one it does not (E) are both taken over through --restart --json (rc=$_S300_R6, events=$(_s300_ev)), no start and no approval check of its own, F leaves the record" _s300_c6
+check "§300(6b) ...F first (record order), then E, both taken_over" \
+    _s300_j "$_S300_D/t6.out" '[(r["session"],r["result"],r["reason"]) for r in rs]==[("sessF","taken_over","taken over"),("sessE","taken_over","taken over")]'
+
+# --- (6b) a live supervisor: already running; unlisted supervised sessions are left alone ---------------------------
+_s300_reset; _s300_ws G I; _s300_rhdr; _s300_rl sessG claude "$_S300_WS/G"
+_s300_livepid "$_S300_WS/G"; _S300_LPG="$_S300_LP"
+_s300_livepid "$_S300_WS/I"; _S300_LPI="$_S300_LP"
+_s300_row cG sessG lidG "$_S300_LPG" "$_S300_WS/G"
+_s300_row cI sessI lidI "$_S300_LPI" "$_S300_WS/I"
+_s300_run t6b --yes --json
+_S300_R6B="$_S300_RC"
+_s300_c6b() { [ "$_S300_R6B" = 0 ] && [ -z "$(_s300_ev)" ] && _s300_only_header && ! grep -q sessI "$_S300_D/t6b.out"; }
+check "§300(6c) a recorded session whose container has a live supervisor (rc=$_S300_R6B, events='$(_s300_ev)'): nothing is built, started or restarted, its line leaves the record, and the unlisted supervised session is in no result" _s300_c6b
+check "§300(6d) ...exactly one result, already_running" \
+    _s300_j "$_S300_D/t6b.out" 'rs==[{"session":"sessG","workspace":"'"$_S300_WS"'/G","result":"already_running","reason":"already running"}]'
+# a dead pid is not supervised even when it is a number: the same container with a dead pid is taken over
+_s300_reset; _s300_ws G; _s300_rhdr; _s300_rl sessG claude "$_S300_WS/G"
+_s300_row cG sessG lidG "$(_s300_deadpid)" "$_S300_WS/G"
+_s300_run t6e --yes --json
+_S300_R6E="$_S300_RC"
+check "§300(6e) the container of the same workspace with a dead supervisor pid is taken over, not reported as running (rc=$_S300_R6E)" \
+    _s300_j "$_S300_D/t6e.out" '[r["result"] for r in rs]==["taken_over"]'
+# a live pid is not enough either: a process that is not a sandy --start for this workspace does not supervise it
+_s300_reset; _s300_ws G J; _s300_rhdr; _s300_rl sessG claude "$_S300_WS/G"; _s300_rl sessJ claude "$_S300_WS/J"
+_s300_spawn "sandy-fake unrelated"; _S300_LPX="$_S300_LP"
+_s300_spawn "sandy-fake --start --workspace $_S300_WS/other"; _S300_LPY="$_S300_LP"
+_s300_row cG sessG lidG "$_S300_LPX" "$_S300_WS/G"
+_s300_row cJ sessJ lidJ "$_S300_LPY" "$_S300_WS/J"
+_s300_run t6h --yes --json
+_S300_R6H="$_S300_RC"
+check "§300(6h) a live pid whose command line is not a sandy --start, and one that supervises another workspace, do not supervise these containers (rc=$_S300_R6H): both are taken over" \
+    _s300_j "$_S300_D/t6h.out" '[r["result"] for r in rs]==["taken_over","taken_over"]'
+_s300_kill
+
+# --- (6f) the take-over end to end through the REAL --restart ------------------------------------------------------
+_s300_reset; _s300_ws R; touch "$_S300_D/restart.real" "$_S300_D/build.real"; _S300_REALRUN=1
+_s300_row cR sessR lidR "$(_s300_deadpid)" "$_S300_WS/R" '["claude"]'
+_s300_run t6f --yes --json
+_S300_R6F="$_S300_RC"
+_s300_c6f() {
+    [ "$_S300_R6F" = 0 ] && [ "$(_s300_ev)" = build,restart,build,approve,stop,start ] &&
+    grep -qx "start --start --workspace $_S300_WS/R --agent claude" "$_S300_D/events.log" &&
+    grep -qx "approve --agent claude" "$_S300_D/events.log"
+}
+check "§300(6f) the real --restart runs the take-over (rc=$_S300_R6F, events=$(_s300_ev)): this command's build, then --restart's own build, approval check with the recorded agent, stop, and --start --agent claude" _s300_c6f
+check "§300(6g) ...taken_over" _s300_j "$_S300_D/t6f.out" '[r["result"] for r in rs]==["taken_over"]'
+
+# --- (7) take-over outcomes -----------------------------------------------------------------------------------------------
+_s300_reset; _s300_ws w1 w2 w3 w4
+for _n in 1 2 3 4; do _s300_row "c$_n" "s$_n" "l$_n" "$(_s300_deadpid)" "$_S300_WS/w$_n"; done
+printf 'refused\trefused before stopping (approval pending: dockerfile)\n' > "$_S300_D/restartres/w1"; printf '6\n' > "$_S300_D/restartrc/w1"
+printf 'failed\tstop failed (exit 5)\n' > "$_S300_D/restartres/w2"; printf '5\n' > "$_S300_D/restartrc/w2"
+printf 'no_session\tno session for x\n' > "$_S300_D/restartres/w3"; printf '4\n' > "$_S300_D/restartrc/w3"
+printf 'garbage\n' > "$_S300_D/restartraw/w4"; printf '3\n' > "$_S300_D/restartrc/w4"
+_s300_run t7 --yes --json
+_S300_R7="$_S300_RC"
+check "§300(7) four take-overs, four outcomes (rc=$_S300_R7): a --restart refusal is skipped and says the container is still running without its supervisor, a failed stop is failed with its reason, a vanished container and an unreadable answer are failed; exit 1" \
+    _s300_j "$_S300_D/t7.out" '"'"$_S300_R7"'"=="1" and [(r["result"],r["reason"]) for r in rs]==[("skipped","approval pending: dockerfile; still running without its supervisor"),("failed","stop failed (exit 5)"),("failed","the container ended before it could be taken over"),("failed","sandy --restart exited 3 without a result")]'
+
+# --- (8) a failed build: required -> skipped, held back -> goes on and says so -----------------------------------
+_s300_reset; _s300_ws A X; touch "$_S300_D/build.real"; _S300_REALRUN=1
+_s300_rhdr; _s300_rl sA claude "$_S300_WS/A"; _s300_rl sX codex "$_S300_WS/X"
+printf 'sandy-claude-code\n' > "$_S300_D/noimg"; printf 'sandy-claude-code\n' > "$_S300_D/failimgs"
+_s300_run t8a --yes --json
+_S300_R8A="$_S300_RC"
+_s300_c8a() { [ "$_S300_R8A" = 1 ] && ! grep -q "^start .*/A " "$_S300_D/events.log" && grep -q "^start .*/X --agent codex" "$_S300_D/events.log" && ! grep -q "^approve --agent claude$" "$_S300_D/events.log"; }
+check "§300(8) the agent image of A cannot be built and has no predecessor (rc=$_S300_R8A): A is neither checked nor started, X is restored" _s300_c8a
+check "§300(8b) ...A skipped with the build cause, X restored" \
+    _s300_j "$_S300_D/t8a.out" 'rs[0]["result"]=="skipped" and rs[0]["reason"].startswith("image build failed: sandy-claude-code: ") and rs[1]["result"]=="restored"'
+_s300_reset; _s300_ws A; touch "$_S300_D/build.real"; _S300_REALRUN=1
+_s300_rhdr; _s300_rl sA claude "$_S300_WS/A"
+printf 'sandy-claude-code\n' > "$_S300_D/failimgs"
+_s300_run t8b --yes --json
+_S300_R8B="$_S300_RC"
+check "§300(8c) an image that is there but whose rebuild fails is kept with a warning and the restore goes on (rc=$_S300_R8B): restored, the reason names the kept image, stderr says so" \
+    bash -c 'test "$1" = 0 && grep -qF "Kept the existing image: sandy-claude-code:" "$2" && python3 -I - "$3" <<PY
+import json, sys
+d = json.load(open(sys.argv[1]))
+r = d["results"][0]
+sys.exit(0 if r["result"] == "restored" and r["reason"].startswith("restored (kept the existing image: sandy-claude-code: ") else 1)
+PY' _ "$_S300_R8B" "$_S300_D/t8b.err" "$_S300_D/t8b.out"
+
+# --- (8d) a --restart that says restarted but exits non-zero is failed: its exit status is authoritative ---------------
+_s300_reset; _s300_ws w1; _s300_row c1 s1 l1 "$(_s300_deadpid)" "$_S300_WS/w1"
+printf 'restarted\trestarted\n' > "$_S300_D/restartres/w1"; printf '3\n' > "$_S300_D/restartrc/w1"
+_s300_run t8d --yes --json
+_S300_R8D="$_S300_RC"
+check "§300(8d) the --restart child's document says restarted but it exits 3 (rc=$_S300_R8D): the take-over is failed with the exit code in its reason, not taken_over; exit 1" \
+    _s300_j "$_S300_D/t8d.out" '"'"$_S300_R8D"'"=="1" and [(r["result"],r["reason"]) for r in rs]==[("failed","sandy --restart exited 3 although its document says restarted")]'
+
+# --- (9) --dry-run stops at the plan; --dry-run --json prints the planned results -------------------------------------
+_s300_reset; _s300_t1rec; _s300_ws E G H
+_s300_row cE sessE lidE "$(_s300_deadpid)" "$_S300_WS/E"
+_s300_livepid "$_S300_WS/G"; _s300_row cG sessG lidG "$_S300_LP" "$_S300_WS/G"; _s300_rl sessG claude "$_S300_WS/G"
+_s300_rl sH claude "$_S300_WS/gone"
+_S300_SUM9="$(_s300_sum "$_S300_REC")"
+_s300_run t9 --dry-run
+_S300_R9="$_S300_RC"
+_s300_c9() {
+    [ "$_S300_R9" = 0 ] && [ ! -s "$_S300_D/t9.out" ] && [ ! -s "$_S300_D/events.log" ] &&
+    [ "$(_s300_sum "$_S300_REC")" = "$_S300_SUM9" ] &&
+    grep -qF "restore (agents: claude)" "$_S300_D/t9.err" && grep -qF "take over" "$_S300_D/t9.err" && grep -qF "already running" "$_S300_D/t9.err" &&
+    grep -qF "skip (workspace missing)" "$_S300_D/t9.err" && ! grep -qv '^ps\|^inspect' "$_S300_D/docker.log"
+}
+check "§300(9) --dry-run (rc=$_S300_R9, events='$(_s300_ev)'): the plan lists restore, take over, already running and skip, nothing is built, started or restarted, the record is byte-identical, stdout is empty, Docker is asked only to list" _s300_c9
+_s300_run t9j --dry-run --json
+_S300_R9J="$_S300_RC"
+_s300_c9j() { [ "$_S300_R9J" = 0 ] && [ ! -s "$_S300_D/events.log" ] && [ "$(_s300_sum "$_S300_REC")" = "$_S300_SUM9" ]; }
+check "§300(9b) --dry-run --json (rc=$_S300_R9J) prints the envelope with the planned values only, in plan order, and changes nothing" _s300_c9j
+check "§300(9c) ...restore x3, already_running, skip, take_over" \
+    _s300_j "$_S300_D/t9j.out" 'list(d)==["schema_version","results"] and [list(r) for r in rs]==[["session","workspace","result","reason"]]*len(rs) and [r["result"] for r in rs]==["restore","restore","restore","already_running","skip","take_over"] and rs[0]["reason"]=="agents: claude" and rs[2]["reason"]=="agents: workspace config" and rs[4]["reason"]=="workspace missing"'
+_s300_kill
+
+# --- (9d) --dry-run with a malformed record line exits 1, with and without --json -------------------------------------
+_s300_reset; _s300_ws A; _s300_rhdr; _s300_rl sA claude "$_S300_WS/A"; _s300_raw "bad"
+_S300_SUM9D="$(_s300_sum "$_S300_REC")"
+_s300_run t9d --dry-run --json
+_S300_R9D="$_S300_RC"
+_s300_run t9e --dry-run
+_S300_R9E="$_S300_RC"
+_s300_c9d() {
+    [ "$_S300_R9D" = 1 ] && [ "$_S300_R9E" = 1 ] && [ ! -s "$_S300_D/events.log" ] && [ "$(_s300_sum "$_S300_REC")" = "$_S300_SUM9D" ] &&
+    [ ! -s "$_S300_D/t9e.out" ] && grep -qF "Ignoring line 4 of" "$_S300_D/t9e.err" && grep -qF "restore (agents: claude)" "$_S300_D/t9e.err"
+}
+check "§300(9d) --dry-run and --dry-run --json on a record with a malformed line both exit 1 (rc=$_S300_R9D, $_S300_R9E): nothing built, checked, started or stopped, the record unchanged, plain --dry-run prints no stdout" _s300_c9d
+check "§300(9e) ...the --json document holds the exact failed object for the bad line, then the planned restore of the readable session" \
+    _s300_j "$_S300_D/t9d.out" 'rs==[{"session":None,"workspace":None,"result":"failed","reason":"unreadable record line 4"},{"session":"sA","workspace":"'"$_S300_WS"'/A","result":"restore","reason":"agents: claude"}]'
+
+# --- (10) off a TTY it needs --yes; a TTY asks -----------------------------------------------------------------------------------
+_s300_reset; _s300_t1rec
+_S300_SUM10="$(_s300_sum "$_S300_REC")"
+_s300_run t10 --json
+_S300_R10="$_S300_RC"
+_s300_c10() { [ "$_S300_R10" = 1 ] && [ ! -s "$_S300_D/t10.out" ] && [ ! -s "$_S300_D/events.log" ] && [ "$(_s300_sum "$_S300_REC")" = "$_S300_SUM10" ] && grep -qF "Non-interactive; pass --yes to restore sessions without a prompt." "$_S300_D/t10.err"; }
+check "§300(10) without --yes and without a terminal (rc=$_S300_R10): exit 1, no document, nothing built or started, the record is unchanged" _s300_c10
+cat > "$_S300_D/pty.py" <<'PY'
+import os, pty, select, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1], "--restore-sessions"] + sys.argv[3:])
+buf = b""; sent = False; deadline = time.time() + 30
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 1)
+    if r:
+        try:
+            d = os.read(fd, 4096)
+        except OSError:
+            break
+        if not d:
+            break
+        buf += d
+        if not sent and b"[y/N]" in buf:
+            os.write(fd, b"n\n"); sent = True
+else:
+    os.kill(pid, 9)
+_, st = os.waitpid(pid, 0)
+open(sys.argv[2], "wb").write(buf)
+print(os.waitstatus_to_exitcode(st))
+PY
+_S300_PRC=0
+: > "$_S300_D/events.log"
+_S300_PTY="$(
+    for _v in $(compgen -e); do
+        case "$_v" in SANDY_*|_SANDY_*|ANTHROPIC_*|CLAUDE_*|OPENAI_*|GEMINI_*) unset "$_v" ;; esac
+    done
+    cd "$_S300_D" && env PATH="$_S300_D/bin:$PATH" HOME="$_S300_HOME" SANDY_HOME="$_S300_SH" S300_D="$_S300_D" S300_REAL="$SANDY_SCRIPT" SANDY_EGRESS=off SANDY_OFFLINE=1 \
+        python3 -I "$_S300_D/pty.py" "$_S300_D/shim" "$_S300_D/pty.out" </dev/null 2>/dev/null || echo "runner-failed"
+)"
+_s300_c10b() { [ "$_S300_PTY" = 0 ] && grep -q "Aborted" "$_S300_D/pty.out" && grep -q "\[y/N\]" "$_S300_D/pty.out" && [ ! -s "$_S300_D/events.log" ] && [ "$(_s300_sum "$_S300_REC")" = "$_S300_SUM10" ]; }
+check "§300(10b) on a terminal it asks '[y/N]'; answering n exits 0 with 'Aborted', nothing is built or started, the record is unchanged (runner status '$_S300_PTY')" _s300_c10b
+
+# --- (10c) a declined prompt with a malformed record line still exits 1 and keeps the failed object -------------------
+_s300_reset; _s300_ws A; _s300_rhdr; _s300_rl sA claude "$_S300_WS/A"; _s300_raw "bad"
+_S300_SUM10C="$(_s300_sum "$_S300_REC")"
+: > "$_S300_D/events.log"
+_S300_PTY2="$(
+    for _v in $(compgen -e); do
+        case "$_v" in SANDY_*|_SANDY_*|ANTHROPIC_*|CLAUDE_*|OPENAI_*|GEMINI_*) unset "$_v" ;; esac
+    done
+    cd "$_S300_D" && env PATH="$_S300_D/bin:$PATH" HOME="$_S300_HOME" SANDY_HOME="$_S300_SH" S300_D="$_S300_D" S300_REAL="$SANDY_SCRIPT" SANDY_EGRESS=off SANDY_OFFLINE=1 \
+        python3 -I "$_S300_D/pty.py" "$_S300_D/shim" "$_S300_D/pty2.out" --json </dev/null 2>/dev/null || echo "runner-failed"
+)"
+_s300_c10c() {
+    [ "$_S300_PTY2" = 1 ] && grep -q "Aborted" "$_S300_D/pty2.out" && [ ! -s "$_S300_D/events.log" ] && [ "$(_s300_sum "$_S300_REC")" = "$_S300_SUM10C" ] &&
+    grep -qF '{"schema_version":4,"results":[{"session":null,"workspace":null,"result":"failed","reason":"unreadable record line 4"}]}' "$_S300_D/pty2.out"
+}
+check "§300(10c) on a terminal, answering n with a malformed record line exits 1 (runner status '$_S300_PTY2'), not 0: 'Aborted', nothing built or started, the record unchanged, and the document holds only the failed object of the bad line" _s300_c10c
+
+# --- (12) no busy check: Docker is asked only to list (every run without a real child) ---------------------------------
+check "§300(12) every Docker call the restore itself made is a ps or a typed inspect: no exec, so no idle or busy probe" \
+    bash -c 'test -s "$1" && ! grep -qv "^ps\|^inspect --type container" "$1"' _ "$_S300_D/docker.fake"
+
+# --- (13) an unreadable record, malformed lines ---------------------------------------------------------------------------------
+_s300_reset; _s300_ws E; _s300_row cE sessE lidE "$(_s300_deadpid)" "$_S300_WS/E"
+printf '# sandy stopped-sessions v0\nsA\tclaude\t%s\n' "$_S300_WS/A" > "$_S300_REC"
+_S300_SUM13="$(_s300_sum "$_S300_REC")"
+_s300_run t13a --yes --json
+_S300_R13A="$_S300_RC"
+_s300_c13a() { [ "$_S300_R13A" = 1 ] && [ "$(_s300_sum "$_S300_REC")" = "$_S300_SUM13" ] && grep -qF 'its first line is not "# sandy stopped-sessions v1"' "$_S300_D/t13a.err" && grep -q '^restart ' "$_S300_D/events.log"; }
+check "§300(13a) a record whose first line is not the v1 line (rc=$_S300_R13A): warned, the record is untouched, the unsupervised container is still taken over, exit 1" _s300_c13a
+check "§300(13b) ...a failed result with null session and workspace comes first, then the take-over" \
+    _s300_j "$_S300_D/t13a.out" 'rs[0]=={"session":None,"workspace":None,"result":"failed","reason":"stopped-sessions could not be read: its first line is not \"# sandy stopped-sessions v1\""} and rs[1]["result"]=="taken_over" and len(rs)==2'
+_s300_reset; _s300_ws A; _s300_rhdr; _s300_rl sA claude "$_S300_WS/A"; _s300_raw "bad"; _s300_rl sZ nope "$_S300_WS/Z"
+_s300_run t13c --yes --json
+_S300_R13C="$_S300_RC"
+_s300_c13c() {
+    [ "$_S300_R13C" = 1 ] && grep -qF "Ignoring line 4 of" "$_S300_D/t13c.err" && grep -qF "Ignoring line 5 of" "$_S300_D/t13c.err" && grep -qF "unusable agent list" "$_S300_D/t13c.err" &&
+    [ "$(_s300_data)" = "$(printf 'bad\nsZ\tnope\t%s' "$_S300_WS/Z")" ]
+}
+check "§300(13c) a record with a line that is not three fields and a line with an unusable agent list (rc=$_S300_R13C): both named with their line numbers, A is restored and leaves the record, both bad lines stay, exit 1" _s300_c13c
+check "§300(13d) ...a failed result for each bad line (session and workspace null), and A restored" \
+    _s300_j "$_S300_D/t13c.out" 'rs[:2]==[{"session":None,"workspace":None,"result":"failed","reason":"unreadable record line 4"},{"session":None,"workspace":None,"result":"failed","reason":"unreadable record line 5"}] and rs[2]["result"]=="restored" and len(rs)==3'
+_s300_reset; _s300_ws A; printf '# sandy stopped-sessions v1\nsA\tclaude\t%s\n' "$_S300_WS/A" > "$_S300_D/target"; ln -s "$_S300_D/target" "$_S300_REC"
+_S300_SUM13E="$(_s300_sum "$_S300_D/target")"
+_s300_run t13e --yes --json
+_S300_R13E="$_S300_RC"
+_s300_c13e() { [ "$_S300_R13E" = 1 ] && [ "$(_s300_sum "$_S300_D/target")" = "$_S300_SUM13E" ] && grep -qF "it is a link" "$_S300_D/t13e.err" && [ ! -s "$_S300_D/events.log" ]; }
+check "§300(13e) the record is a link (rc=$_S300_R13E): not read and not followed, its target untouched, nothing started, exit 1" _s300_c13e
+check "§300(13f) ...the one failed result names the cause" _s300_j "$_S300_D/t13e.out" 'rs==[{"session":None,"workspace":None,"result":"failed","reason":"stopped-sessions could not be read: it is a link"}]'
+_s300_reset; _s300_ws E; _s300_row cE sessE lidE "$(_s300_deadpid)" "$_S300_WS/E"
+_s300_run t13g --yes --json
+_S300_R13G="$_S300_RC"
+check "§300(13g) no record at all and one unsupervised container (rc=$_S300_R13G): taken over, exit 0, 'No record of stopped sessions.' on stderr" \
+    bash -c 'test "$1" = 0 && grep -qF "No record of stopped sessions." "$2"' _ "$_S300_R13G" "$_S300_D/t13g.err"
+
+# --- (13h) two daemon containers for one workspace: the second is named, not dropped silently ----------------------------
+_s300_reset; _s300_ws E
+_s300_row cE1xxxxxxxxxxxxx sessE lidE "$(_s300_deadpid)" "$_S300_WS/E"; _s300_row cE2yyyyyyyyyyyyy sessE2 lidE2 "$(_s300_deadpid)" "$_S300_WS/E"
+_s300_run t13h --yes --json
+_S300_R13H="$_S300_RC"
+_s300_c13h() {
+    [ "$_S300_R13H" = 0 ] && grep -qF "Daemon containers cE1xxxxxxxxx and cE2yyyyyyyyy both carry the workspace $_S300_WS/E; acting on cE1xxxxxxxxx only and leaving cE2yyyyyyyyy alone." "$_S300_D/t13h.err" &&
+    [ "$(grep -c '^restart ' "$_S300_D/events.log")" = 1 ]
+}
+check "§300(13h) two containers carrying one workspace (rc=$_S300_R13H): a warning names both and the workspace and says which is acted on, and exactly one take-over runs" _s300_c13h
+
+# --- (13k) a container with no workspace label is named and left alone, in no result ------------------------------------
+_s300_reset; _s300_row cNoLabelxxxxxxxx sNL lNL 1 ""
+_s300_run t13k --yes --json
+_S300_R13K="$_S300_RC"
+_s300_c13k() { [ "$_S300_R13K" = 0 ] && grep -qF "Daemon container cNoLabelxxxx has no sandy.workspace_path label; leaving it alone." "$_S300_D/t13k.err" && [ -z "$(_s300_ev)" ]; }
+check "§300(13k) a daemon container without a sandy.workspace_path label (rc=$_S300_R13K): a warning names it and says it is left alone, nothing is run for it" _s300_c13k
+check "§300(13l) ...and it is in no result" _s300_j "$_S300_D/t13k.out" 'rs==[]'
+
+# --- (13i) the extracted helpers, called directly (extracted from sandy by name) ----------------------------------------
+_s300_fn() { awk -v n="$1" 'index($0, n "() {")==1{p=1} p{print} p&&/^}/{exit}' "$SANDY_SCRIPT"; }
+_S300_FNS="$(_s300_fn _sandy_agents_valid; _s300_fn _sandy_approvals_pending_list)"
+_s300_c13i() {
+    bash -c 'eval "$1"
+        v() { _sandy_agents_valid "$1" r; printf "%s" "$r"; }
+        [ "$(v claude)" = claude ] && [ "$(v claude,codex)" = claude,codex ] && [ "$(v claude,gemini,codex,opencode)" = claude,gemini,codex,opencode ] &&
+        [ -z "$(v claude,claude)" ] && [ -z "$(v claude,codex,claude)" ] && [ -z "$(v claude,gemini,codex,opencode,grok)" ] &&
+        [ -z "$(v bogus)" ] && [ -z "$(v claude,bogus)" ] && [ -z "$(v "")" ] && [ -z "$(v claude,,codex)" ] &&
+        _SANDY_APV_UNRES_ST="$(printf "dockerfile pending\nsymlinks changed\nconfig refused\n")" && _sandy_approvals_pending_list L && [ "$L" = "dockerfile, symlinks (changed), config (refused)" ] &&
+        _SANDY_APV_UNRES_ST="dockerfile pending" && _sandy_approvals_pending_list L && [ "$L" = dockerfile ] &&
+        _SANDY_APV_UNRES_ST="symlinks changed" && _sandy_approvals_pending_list L && [ "$L" = "symlinks (changed)" ]' _ "$_S300_FNS"
+}
+check "§300(13i) _sandy_agents_valid accepts 1 to 4 distinct agents and nothing else (a duplicate, a fifth agent, an unknown name, an empty element or nothing give ''), and _sandy_approvals_pending_list joins with ', ' and shows a status other than pending in parentheses" _s300_c13i
+# and through the record: a duplicate and a fifth agent are malformed lines, four agents are fine
+_s300_reset; _s300_ws A B D; _s300_rhdr; _s300_rl sA claude,gemini,codex,opencode "$_S300_WS/A"; _s300_rl sB claude,claude "$_S300_WS/B"; _s300_rl sD claude,gemini,codex,opencode,grok "$_S300_WS/D"
+_s300_run t13j --yes --json
+_S300_R13J="$_S300_RC"
+check "§300(13j) in a record, four distinct agents are restored and a duplicated or a five-agent list is an unreadable line (rc=$_S300_R13J)" \
+    _s300_j "$_S300_D/t13j.out" '[r["result"] for r in rs]==["failed","failed","restored"] and [r["reason"] for r in rs][:2]==["unreadable record line 4","unreadable record line 5"]'
+
+# --- (14) never sets SANDY_AUTO_APPROVE_PRIVILEGED; (15) children read nothing and get no fd 3 -------------------------
+check "§300(14) in every run the children saw SANDY_AUTO_APPROVE_PRIVILEGED unset (the suite exports it as 1; the run unsets it and the command must not set it): $(wc -l < "$_S300_D/aap.all" | tr -d ' ') probes" \
+    bash -c 'test -s "$1" && ! grep -qv "aap=unset$" "$1"' _ "$_S300_D/aap.all"
+_s300_reset; _s300_t1rec; printf 'leaked line\n' > "$_S300_D/stdin.in"; _S300_STDIN="$_S300_D/stdin.in"
+_s300_ws E; _s300_row cE sessE lidE "$(_s300_deadpid)" "$_S300_WS/E"
+_s300_run t15 --yes --json
+_S300_R15="$_S300_RC"; _S300_STDIN=""
+_S300_CTRL="none"; if IFS= read -r -t 2 _l < "$_S300_D/stdin.in"; then _S300_CTRL=got; fi
+_s300_c15() {
+    [ "$_S300_R15" = 0 ] && [ "$_S300_CTRL" = got ] && [ "$(wc -l < "$_S300_D/stdin.log" | tr -d ' ')" -ge 7 ] && grep -q '^restart stdin=none$' "$_S300_D/stdin.log" && ! grep -qv 'stdin=none$' "$_S300_D/stdin.log" &&
+    ! grep -q LEAK "$_S300_D"/*.out &&
+    _s300_j "$_S300_D/t15.out" 'len(rs)==4'
+}
+check "§300(15) with a readable stdin and --json (rc=$_S300_R15): no child read a line of it (the control read got one), no child could write to the caller's stdout, and stdout is just the document" _s300_c15
+
+# --- (16) listed ----------------------------------------------------------------------------------------------------------------------
+_S300_HELP="$(bash "$SANDY_SCRIPT" --help 2>/dev/null | awk '/^  --restore-sessions/{on=1; print; next} on && /^  --/{exit} on{print}')"
+check "§300(16) --help's --restore-sessions entry names --dry-run, --yes, --json and the record, and the cli_flags entry lists exactly --dry-run, --json, --yes and names stopped-sessions, --restart and --json" \
+    bash -c 'printf "%s" "$1" | grep -q -e "--dry-run" && printf "%s" "$1" | grep -q -e "--yes" && printf "%s" "$1" | grep -q -e "--json" && printf "%s" "$1" | grep -q "stopped-sessions" && python3 -I - "$2" <<PY
+import json, sys
+d = json.load(open(sys.argv[1]))
+e = [x for x in d["cli_flags"] if x["name"] == "--restore-sessions"][0]
+ok = e["sub_options"] == ["--dry-run", "--json", "--yes"] and all(t in e["description"] for t in ("stopped-sessions", "--restart", "--json"))
+sys.exit(0 if ok else 1)
+PY' _ "$_S300_HELP" "$_SCHEMA_CACHE"
+
+# --- (18) a refusal of an unknown argument ---------------------------------------------------------------------------------------
+_s300_reset
+_s300_run t18 --bogus
+_S300_R18="$_S300_RC"
+check "§300(18) an unknown argument (rc=$_S300_R18): exit 1, named, nothing on stdout, Docker never asked" \
+    bash -c 'test "$1" = 1 && grep -qF -e "--restore-sessions: unrecognized argument: --bogus" "$2" && test ! -s "$3" && test ! -s "$4"' _ "$_S300_R18" "$_S300_D/t18.err" "$_S300_D/t18.out" "$_S300_D/docker.log"
+
+# --- (19) the record is edited, not replaced -------------------------------------------------------------------------------------------
+_s300_reset; _s300_t1rec; _s300_ws N
+printf '# sandy stopped-sessions v1\n# rewritten meanwhile\nsNew\tclaude\t%s\nsB\tclaude,codex\t%s\n' "$_S300_WS/N" "$_S300_WS/B" > "$_S300_D/start.rewrite"
+_s300_run t19 --yes
+_S300_R19="$_S300_RC"
+_s300_c19() { [ "$_S300_R19" = 0 ] && [ "$(_s300_data)" = "$(printf 'sNew\tclaude\t%s' "$_S300_WS/N")" ]; }
+check "§300(19) a --stop-all that rewrote the record while A started (rc=$_S300_R19): the line it added is kept, B (restored later) is removed from the new content" _s300_c19
+
+# --- (20) unlisted take-overs come after the record, sorted -------------------------------------------------------------------------
+_s300_reset; _s300_ws A zz aa; _s300_rhdr; _s300_rl sA claude "$_S300_WS/A"
+_s300_row czz zz lzz "$(_s300_deadpid)" "$_S300_WS/zz"; _s300_row caa aa laa "$(_s300_deadpid)" "$_S300_WS/aa"
+_s300_run t20 --yes --json
+_S300_R20="$_S300_RC"
+check "§300(20) results in order: the record first, then the unlisted take-overs sorted by session (rc=$_S300_R20)" \
+    _s300_j "$_S300_D/t20.out" '[r["session"] for r in rs]==["sA","aa","zz"]'
+
+# --- (21) round trip with the real --stop-all writer ---------------------------------------------------------------------------------
+_s300_reset; _s300_ws p q
+_s300_row cp sp lp "$(_s300_deadpid)" "$_S300_WS/p" '["codex"]'
+_s300_row cq sq lq "$(_s300_deadpid)" "$_S300_WS/q" '["claude","gemini"]'
+_S300_RCSA=0
+(
+    for _v in $(compgen -e); do case "$_v" in SANDY_*|_SANDY_*) unset "$_v" ;; esac; done
+    cd "$_S300_D" && env PATH="$_S300_D/bin:$PATH" HOME="$_S300_HOME" SANDY_HOME="$_S300_SH" S300_D="$_S300_D" S300_REAL="$SANDY_SCRIPT" \
+        bash "$_S300_D/shim" --stop-all --yes </dev/null >/dev/null 2>&1
+) || _S300_RCSA=$?
+: > "$_S300_D/ps.txt"; rm -f "$_S300_D/events.log"
+_S300_REC21="$(_s300_data)"
+_s300_run t21 --yes --json
+_S300_R21="$_S300_RC"
+_s300_c21() {
+    [ "$_S300_RCSA" = 0 ] && [ "$(printf '%s' "$_S300_REC21" | wc -l | tr -d ' ')" = 1 ] && [ "$_S300_R21" = 0 ] &&
+    grep -qx "start --start --workspace $_S300_WS/p --agent codex" "$_S300_D/events.log" &&
+    grep -qx "start --start --workspace $_S300_WS/q --agent claude,gemini" "$_S300_D/events.log" && _s300_only_header
+}
+check "§300(21) what the real --stop-all recorded (rc=$_S300_RCSA) is what --restore-sessions restores (rc=$_S300_R21): each session started with the agent set it was stopped with, the record left with its header only" _s300_c21
+_s300_kill
+
+# --- (17) documents ----------------------------------------------------------------------------------------------------------------------------
+_S300_ROOT="$(cd "$(dirname "$SANDY_SCRIPT")" && pwd)"
+check "§300(17) SPEC_INTROSPECTION.md, SPECIFICATION.md, the daemon guide, the configuration guide and the testing plan describe --restore-sessions (a presence check only; the behaviour is checked above)" \
+    bash -c 'grep -qF "### \`--restore-sessions --json\` (2.16.0, #732)" "$1/SPEC_INTROSPECTION.md" && grep -qF "(#732):** additive" "$1/SPEC_INTROSPECTION.md" && grep -qF -e "--restore-sessions" "$1/SPECIFICATION.md" && grep -qF "#732" "$1/SPECIFICATION.md" && grep -qF "### Restoring sessions after a reboot (\`--restore-sessions\`, 2.16.0)" "$1/docs/guide/daemon.md" && grep -qF "sandy --restore-sessions --yes" "$1/docs/guide/daemon.md" && grep -qF "sandy --stop-all --yes" "$1/docs/guide/daemon.md" && grep -F "| \`--restore-sessions\` |" "$1/docs/guide/configuration.md" | grep -qF "\`--json\`" && grep -qF -e "--restore-sessions" "$1/docs/TESTING_PLAN.md" && grep -qF "sandy-cred" "$1/docs/TESTING_PLAN.md"' _ "$_S300_ROOT"
+
+_s300_kill
+# nothing this section started is still running (a fake supervisor, a pty runner, a stub sleep)
+_S300_LEFT="$(ps -axo command 2>/dev/null | D="$_S300_D" P="60.31" awk 'index($0, ENVIRON["D"]) || index($0, "sleep " ENVIRON["P"])' | wc -l | tr -d ' ')"
+check "§300(22) no process of this section's fixtures is left running (found $_S300_LEFT)" test "$_S300_LEFT" = 0
+rm -rf "$_S300_D"
+unset _S300_D _S300_SH _S300_HOME _S300_WS _S300_REC _S300_RC _S300_ENV _S300_REALRUN _S300_PIDS _S300_REALSLEEP _S300_ROOT _S300_HELP _S300_LP _S300_LPG _S300_LPI _S300_LPX _S300_LPY _S300_R6H _S300_PTY _S300_PRC _S300_PTY2 _S300_SUM10C _S300_R13H _S300_R13J _S300_R13K _S300_R8D _S300_R9D _S300_R9E _S300_SUM9D _S300_FNS _S300_LEFT _S300_STDIN _S300_CTRL _S300_CSLUG _S300_DOC1 _S300_REC21 _S300_RCSA
+unset _S300_R1 _S300_R2 _S300_R3 _S300_R3T _S300_R4 _S300_R5 _S300_R6 _S300_R6B _S300_R6E _S300_R6F _S300_R7 _S300_R8A _S300_R8B _S300_R9 _S300_R9J _S300_R10 _S300_R13A _S300_R13C _S300_R13E _S300_R13G _S300_R15 _S300_R18 _S300_R19 _S300_R20 _S300_R21
+unset _S300_E1 _S300_SUM9 _S300_SUM10 _S300_SUM13 _S300_SUM13E
+unset -f _s300_c9d _s300_c13k _s300_spawn _s300_fn _s300_c10c _s300_c13h _s300_c13i _s300_kill _s300_reset _s300_ws _s300_rhdr _s300_rl _s300_raw _s300_data _s300_row _s300_deadpid _s300_livepid _s300_run _s300_j _s300_ev _s300_slug _s300_sum _s300_t1rec _s300_noevent _s300_only_header _s300_c1 _s300_c2 _s300_c3 _s300_c4 _s300_c5 _s300_c6 _s300_c6b _s300_c6f _s300_c8a _s300_c9 _s300_c9j _s300_c10 _s300_c10b _s300_c13a _s300_c13c _s300_c13e _s300_c15 _s300_c19 _s300_c21
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary

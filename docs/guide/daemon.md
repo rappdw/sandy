@@ -240,7 +240,41 @@ Also since 2.16.0, `--json` prints one document of per-session results on stdout
 
 `result` is `stopped` or `failed`; `reason` is for people. The full contract is in `SPEC_INTROSPECTION.md` (issue #731). Exit `0` when every session stopped (or there was none), `1` when any stop failed.
 
-Like `--restart`, it does not check whether an agent is busy, and a stop loses whatever lives outside the bind mounts (see the paragraph above).
+Like `--restart`, it does not check whether an agent is busy, and a stop loses whatever lives outside the bind mounts (see the paragraph above). [`--restore-sessions`](#restoring-sessions-after-a-reboot---restore-sessions-2160) reads the record and starts those sessions again.
+
+### Restoring sessions after a reboot (`--restore-sessions`, 2.16.0)
+
+`sandy --restore-sessions [--dry-run] [--yes] [--json]` starts the sessions `sandy --stop-all` recorded in `$SANDY_HOME/stopped-sessions` again, each with the agents it was started with, and takes over every daemon container that is running without its supervisor. It sorts every session into one class:
+
+- **restore**: a recorded session with no daemon container. It runs `sandy --start --agent <recorded>` (the workspace config's agent when the record has none, with a warning).
+- **take over**: a daemon container whose supervisor is gone (what Docker leaves after a reboot or a Docker restart, see above), listed in the record or not. It runs `sandy --restart --workspace PATH`, so the session is stopped through the normal teardown and started again.
+- **already running**: a recorded session whose container has a live supervisor. Nothing is done.
+- **skip**: a workspace that no longer exists or that sandy now refuses, named. It stays in the record.
+
+A supervised session the record does not list is left alone. If two containers carry the same workspace, the first is acted on and a warning names both (`Daemon containers <id12> and <id12> both carry the workspace <path>; acting on <first> only and leaving <second> alone.`); a container with no `sandy.workspace_path` label is left alone with `Daemon container <id12> has no sandy.workspace_path label; leaving it alone.` and appears in no result.
+
+It prints the plan on stderr first. `--dry-run` stops there: nothing is built, started, stopped or rewritten. On a terminal it then asks `[y/N]`; without a terminal it needs `--yes`. Then it builds each agent set's images once, before any session is started or stopped (a session whose required image cannot be built is skipped, a rebuild that is only held back goes on), and then works on one session at a time.
+
+**It never answers an approval.** A restore checks the stored approvals with the recorded agent first; a privileged workspace key, an escaping symlink or a `.sandy/Dockerfile` nobody approved skips that session (`approval pending: dockerfile`). Approve it from a terminal (`sandy --start --workspace PATH` asks, or see `sandy --approvals`) and run `--restore-sessions` again. A session leaves the record once it is running (restored, taken over, or found already running); a skipped or failed one stays, so the next run tries it again. The record is edited line by line, never replaced, so a `--stop-all` that ran in the meantime keeps its lines.
+
+**A take-over is a stop.** Like `--restart` it does not ask whether the agent is busy: whatever the container held outside the bind mounts (its `/tmp`, processes, unsaved buffers) is lost. After a reboot that is only what the agent did since Docker brought the container back.
+
+An unreadable record (a link, not a regular file, or no `# sandy stopped-sessions v1` first line) restores nothing from it; a malformed line is skipped. Each is named in a warning and gives a `failed` result with a null `session` and `workspace`; unsupervised containers are still taken over.
+
+`--json` prints one document of per-session results on stdout, every text line staying on stderr:
+
+```json
+{"schema_version":4,"results":[{"session":"web-1a2b3c4d","workspace":"/home/u/web","result":"restored","reason":"restored"}]}
+```
+
+`result` is `restored`, `taken_over`, `already_running`, `skipped` or `failed`. With `--dry-run --json` it is the planned `restore`, `take_over`, `already_running` or `skip`, and nothing is done. `reason` is for people. The full contract is in `SPEC_INTROSPECTION.md` (issue #732). Exit `0` when every session ended running (or there was none), `1` when any was skipped or failed, the record could not be read, or the run needed `--yes` and had none. Declining the prompt exits `0` with `results` `[]`, unless the record could not be read in full: those `failed` results are kept and the exit is `1`.
+
+**Rebooting the machine:**
+
+1. Planned: `sandy --stop-all --yes`, reboot, then `sandy --restore-sessions --yes`. Every session comes back with its agent and conversation.
+2. Unplanned (power loss, an update that rebooted): Docker may have restarted the agent containers, but their supervisors are gone. After boot, `sandy --restore-sessions --yes` takes over each one.
+
+Sandy does not ship an on-boot unit. If you wire `sandy --restore-sessions --yes` into one, it runs with no terminal, so any session with an approval pending is skipped and reported, not answered.
 
 ## Fleet updates (`--update-sessions`)
 

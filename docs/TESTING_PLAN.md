@@ -102,6 +102,7 @@ credential/platform). Detail lives in each section below.
 - [ ] 6.2 Egress — strict mode
 - [ ] 6.3 Egress — off, warning
 - [ ] 6.4 Egress — SSH-agent interaction (if `SANDY_SSH=agent`)
+- [ ] Host reboot — `--stop-all` then `--restore-sessions`, planned and unplanned (#702)
 
 ---
 
@@ -643,6 +644,15 @@ Additional acceptance in a disposable, fresh Codex workspace:
 The bare Codex 0.164.0 PTY/exec probes have already established event order and user-layer feature-off/wrapper behavior. The checks above establish the managed mount and its effective configuration; their results must be recorded separately.
 
 ---
+
+# Host reboot: `--stop-all` and `--restore-sessions` (2.16.0, #702)
+
+Run on a Linux Docker host, and once on macOS. Never inside sandy.
+
+1. Start three scratch workspaces with `sandy --start`: one plain, one with `--agent codex` whose config names `claude`, one with `SANDY_EGRESS` on.
+2. **Planned.** `sandy --stop-all --yes --json`; read `$SANDY_HOME/stopped-sessions` (three lines, `codex` on the second). Reboot. `sandy --restore-sessions --dry-run` (three `restore` lines), then `sandy --restore-sessions --yes --json`: exit `0`, three `restored`; `sandy --print-state` shows the second running codex; `--attach` shows each conversation resumed; the record has only its header.
+3. **Unplanned.** Start them again, reboot without `--stop-all`. Before running sandy: `ls -ld ${TMPDIR:-/tmp}/sandy-cred.*` (was `/tmp` cleared?), `docker ps` (did Docker restart the agent containers, and the proxies?), and for each agent container `docker inspect -f '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}'` then `ls -ld` each credential source (a directory where a file was means Docker recreated a missing source). Record what the agent pane shows (`sandy --print-state` activity, or `docker logs`). Then `sandy --restore-sessions --yes --json`: three `taken_over`, each usable after `--attach`, and the session-end report of each printed by its take-over.
+4. Record the answers to "is `/tmp` cleared at boot" and "what a resurrected agent showed" on the release's tracking issue (#702's open question).
 
 # Cleanup
 

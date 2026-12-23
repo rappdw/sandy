@@ -73,6 +73,8 @@ Consumers should **reconcile against `--print-state`**, or simply re-run `--atta
 
 **`--restart` exit codes** (2.16.0, #730) are `0` restarted, `4` no daemon session for the workspace, `6` refused before stopping (a check that runs ahead of the stop failed, so the session is still running), and otherwise the exit status of the `--stop` or `--start` that failed, passed through (`--stop`'s `5`; `--start`'s `1`, `6`, `7`, `8`, `9`, with the meanings above). `1` also means a failure before the command started (an unknown argument, `--workspace` with no value, no reachable Docker), where there is no `restart:` line and no document. The last stderr line otherwise names the outcome (`restart: <reason>`); see `### \`--restart --json\``.
 
+**`--restore-sessions` exit codes** (2.16.0, #732) are `0` when every session ended running (restored, taken over or already running) or there was none, and `1` otherwise: any session skipped or failed, an unreadable record or malformed line (also when the prompt was declined: a declined prompt exits `0` with `results` `[]` only when the record had no such `failed` object), an unknown argument, no reachable Docker, or a run off a terminal without `--yes` that has something to start; see `### \`--restore-sessions --json\``.
+
 - Only the **usage-error** cases depart from the JSON contract: stdout is exactly 0 bytes, stderr is non-empty and carries a `[sandy] ERROR: ...` line, and the exit code is 1. There are two. `--validate-config` invoked with no PATH argument at all: there is no path to validate, so there is nothing to build a JSON body around. `--print-state light --sizes` (2.9.0, in either order): light mode never walks the sandboxes, so the invocation asks for a document sandy will not produce; it is refused rather than answered with a light document that silently drops the flag. The same refusal covers any other argument after `--print-state` that starts with `--` (`--sizes=1`, `--size`), which would otherwise be read as the mode or dropped.
 - Consumers may therefore pipe the stdout of any of these four invocations directly into a strict JSON parser (`json.load`, `jq -e`) without pre-filtering: a parse failure signals a genuine sandy bug, not an expected log line sharing the stream.
 
@@ -1334,6 +1336,27 @@ Which account each agent in each sandbox is signed in to. Filesystem only (no Do
 - **The record**: the run also keeps `$SANDY_HOME/stopped-sessions`, which is private to sandy and **not** part of this contract.
 - **No busy check**: sandy does not ask whether an agent is working, and a stop loses whatever lives outside the bind mounts.
 
+### `--restore-sessions --json` (2.16.0, #732)
+
+`sandy --restore-sessions [--dry-run] [--yes] --json` starts the sessions `$SANDY_HOME/stopped-sessions` records again and takes over every daemon container without a live supervisor (the order of work is in SPECIFICATION.md, section 1). It prints **one JSON document on stdout, and nothing else**; every other line is on stderr, with or without `--json`.
+
+```json
+{"schema_version":4,"results":[{"session":"web-1a2b3c4d","workspace":"/home/u/web","result":"restored","reason":"restored"},{"session":"api-5e6f7a8b","workspace":"/home/u/api","result":"taken_over","reason":"taken over"},{"session":"old-3a4b5c6d","workspace":"/home/u/old","result":"skipped","reason":"workspace missing"}]}
+```
+
+(emitted as one line.) The envelope is the one of `--restart --json` and `--stop-all --json`; each element has the keys `session`, `workspace`, `result`, `reason`, in that order. `results` has one element per session, in processing order: the record's sessions in record order, then the unsupervised containers the record does not name, sorted by session label (byte order); it is `[]` when there was nothing to do or the prompt was declined (the `failed` objects of an unreadable record, below, are kept).
+
+- **`session`**: for a recorded session, its name in the record; when the record has `-`, the sandbox name sandy computes for the workspace, or `null` when the workspace directory does not exist. For a container, its `sandy.session` label, else the first 12 characters of its id. `null` means unknown.
+- **`workspace`**: the record's workspace, or the container's `sandy.workspace_path` label. `null` only for the `failed` result of an unreadable record.
+- **`result`**, a closed list: `restored` (started again), `taken_over` (an unsupervised container was restarted), `already_running` (a recorded session whose container has a live supervisor), `skipped` (sandy decided not to act, before acting: workspace missing or refused, a required image build failed, approvals pending or not checkable, or a take-over that `--restart` refused, whose container is still running without its supervisor), `failed` (a start or a restart failed, a container ended before it could be taken over, or the record could not be read). A consumer must treat an unknown `result` as `failed`-or-worse.
+- **The record**: an unreadable `stopped-sessions` (a link, not a regular file, not readable, or a first line other than `# sandy stopped-sessions v1`) gives one `{"session":null,"workspace":null,"result":"failed","reason":"stopped-sessions could not be read: <cause>"}` and no recorded session is restored; a malformed line gives `{"session":null,"workspace":null,"result":"failed","reason":"unreadable record line N"}` and the readable lines still run. These objects come first. Unsupervised containers are taken over either way.
+- **`reason`**: printable ASCII for a person; **its wording is not a contract.**
+- **`--dry-run --json`**: the same envelope, built from the plan, with nothing built, started, stopped or rewritten. `result` is then one of the **planned** values `restore`, `take_over`, `already_running`, `skip`, disjoint from the values above, so a plan is never read as an outcome; an unreadable record is still a `failed` object. A consumer must treat an unknown `result` as `failed`-or-worse here too.
+- **Exit status**: `0` when every session ended running (`restored`, `taken_over`, `already_running`), or there was nothing to do; `1` when any `skipped` or `failed` result is present. A declined prompt exits `0` with `results` `[]`, unless the record was unreadable or had a malformed line: those `failed` objects are kept and the exit is `1`. Under `--dry-run`, `0`, or `1` when a `failed` object is present. A refusal (an unknown argument, no reachable Docker, a run off a terminal without `--yes` that has a session to start or take over) prints no document and exits `1`.
+- **Stream rule**: under `--json` stdout is exactly one line, written last; without it stdout is empty.
+- **No busy check, no answered prompt**: sandy does not ask whether an agent is working (a take-over is a stop and loses whatever lives outside the bind mounts), and it never answers an approval: a pending one skips that session.
+- **The record** is private to sandy and **not** part of this contract.
+
 ## In-container pane identity (stable, 2.4.0)
 
 Not a flag on this list — it is read from live tmux state **inside** the container, not from a fast-path handler that runs before Docker, so `--print-state` (a host-side, no-container-required probe) cannot report it and never will. It is documented here anyway because, as of 2.4.0, it is a **published, stable contract** an in-container consumer may depend on: full rationale and the 4-agent mapping table live in SPECIFICATION.md's "Pane-identity contract" (section 12).
@@ -1379,6 +1402,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 
 ## Schema versioning
 
+- **`2.16.0` (#732):** additive, so `schema_version` stays `4`. `sandy --restore-sessions --json` is a new output (see its section above), and `cli_flags` gains the entry `--restore-sessions` with `sub_options` `["--dry-run","--json","--yes"]`.
 - **`2.16.0` (#731):** additive, so `schema_version` stays `4`. `sandy --stop-all --json` is a new output (see its section above), and the `cli_flags` entry `--stop-all` gains `--json` in `sub_options` (and in its description).
 - **`2.16.0` (#730):** additive, so `schema_version` stays `4`. `sandy --restart --json` is a new output (see its section above), and `cli_flags` gains the entry `--restart` with `sub_options` `["--json","--workspace"]`; the `--workspace` description names `--restart` among the flags that honor it.
 - **`2.16.0` (#729):** additive, so `schema_version` stays `4`. `sandy --update-sessions --json` is a new output (see its section above), and the `cli_flags` entry `--update-sessions` gains `--json` in `sub_options` (and in its description).
