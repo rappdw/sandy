@@ -6995,7 +6995,7 @@ for nm in set(reexec) | set(dispatch) | set(none):
 
 # 17
 us = flags.get("--update-sessions")
-if us != ["--dry-run", "--idle-for", "--rebuild", "--workspace", "--yes"]:
+if us != ["--dry-run", "--idle-for", "--json", "--rebuild", "--workspace", "--yes"]:
     emit(17, "--update-sessions sub_options is %r" % (us,))
 allsub = {x for v in flags.values() if isinstance(v, list) for x in v}
 for t in sys.argv[6].split():
@@ -7022,7 +7022,7 @@ check "§91(15) --attach/--stop/--update-sessions sub_options equal the launcher
     bash -c '[ -z "$1" ]' -- "$(_s91_sub 15)"
 check "§91(16) every cli_flags entry is in exactly one class (fast-path, re-exec, dispatcher, none), and every none entry has []" \
     bash -c '[ -z "$1" ]' -- "$(_s91_sub 16)"
-check "§91(17) --update-sessions sub_options is [--dry-run,--idle-for,--rebuild,--workspace,--yes] and every SUBOPT token is in some sub_options array" \
+check "§91(17) --update-sessions sub_options is [--dry-run,--idle-for,--json,--rebuild,--workspace,--yes] and every SUBOPT token is in some sub_options array" \
     bash -c '[ -z "$1" ]' -- "$(_s91_sub 17)"
 check "§91(18) schema_version stays 4" \
     bash -c '[ -z "$1" ]' -- "$(_s91_sub 18)"
@@ -33551,8 +33551,8 @@ _s254_run() {
     wait "$_pid" 2>/dev/null || true
 }
 _s254_run fixed "$_S254_SANDY" 4
-check "§254(1) a failing refresh child ends the run: it exits 0 (the documented contract: a failed build is reported and skipped), names the session in \"Build failed for\", plans it as skip (build failed), and the done-marker path reported it (no \"ended without reporting\") (mutations: drop || _upd_rc=\$?; also drop the bound and the run hangs)" \
-    bash -c '[ ! -e "$1.timeout" ] && [ "$(cat "$1.rc")" = 0 ] && grep -q "Build failed for s254-session" "$1.out" && grep "^s254-session " "$1.out" | grep -q "skip (build failed)" && ! grep -q "ended without reporting" "$1.out" || { ls "$1".*; cat "$1.rc" "$1.out" 2>/dev/null; exit 1; }' _ "$_S254_D/fixed"
+check "§254(1) a failing refresh child ends the run: it exits 1 (D29: a required build failed; the session is still reported and skipped), names the session in \"Build failed for\", plans it as skip (build failed), and the done-marker path reported it (no \"ended without reporting\") (mutations: drop || _upd_rc=\$?; also drop the bound and the run hangs)" \
+    bash -c '[ ! -e "$1.timeout" ] && [ "$(cat "$1.rc")" = 1 ] && grep -q "Build failed for s254-session" "$1.out" && grep "^s254-session " "$1.out" | grep -q "skip (build failed)" && ! grep -q "ended without reporting" "$1.out" || { ls "$1".*; cat "$1.rc" "$1.out" 2>/dev/null; exit 1; }' _ "$_S254_D/fixed"
 check "§254(2) the heartbeat prints the build-log line it read, reduced to printable ASCII: the output has no ESC or C1 byte, and the payload text is there with its literal backslash sequence intact (mutation: print the phase without _sandy_term_text)" \
     bash -c 'grep -q "still refreshing s254-session (.*PWNED" "$1.out" && grep -qF "lit:\\033]0;X\\007" "$1.out" && [ "$(LC_ALL=C tr -dc "\\033\\233" < "$1.out" | wc -c | tr -d " ")" = 0 ] || { cat -v "$1.out"; exit 1; }' _ "$_S254_D/fixed"
 check "§254(6) the repeated \"Skipping the agent image rebuild\" note (B8 G7) is printed with the session name and reduced to printable ASCII: no ESC or C1 byte on that line (mutation: print it without _sandy_term_text)" \
@@ -33564,7 +33564,7 @@ chmod +x "$_S254_D/sandy-nocap"
 _S254_CAPDIFF="$(diff "$_S254_SANDY" "$_S254_D/sandy-nocap" 2>/dev/null | grep -c '^>' || true)"
 _s254_run nocap "$_S254_D/sandy-nocap" 0
 check "§254(3) with the rc capture removed (the copy differs by exactly one line: $_S254_CAPDIFF), the poll bound still ends the run, says the refresh ended without reporting a result, and reports the build as failed (mutation: remove the bound)" \
-    bash -c '[ "$2" = 1 ] && [ ! -e "$1.timeout" ] && [ "$(cat "$1.rc")" = 0 ] && grep -q "The image refresh for s254-session ended without reporting a result" "$1.out" && grep -q "Build failed for s254-session" "$1.out" || { ls "$1".*; cat "$1.out" 2>/dev/null; exit 1; }' _ "$_S254_D/nocap" "$_S254_CAPDIFF"
+    bash -c '[ "$2" = 1 ] && [ ! -e "$1.timeout" ] && [ "$(cat "$1.rc")" = 1 ] && grep -q "The image refresh for s254-session ended without reporting a result" "$1.out" && grep -q "Build failed for s254-session" "$1.out" || { ls "$1".*; cat "$1.out" 2>/dev/null; exit 1; }' _ "$_S254_D/nocap" "$_S254_CAPDIFF"
 # (4)/(5) The helpers themselves, cut out of sandy (info() through
 # _sandy_term_lines), with the colours on and off.
 awk '/^info\(\)  \{/{on=1} on{print} /^_sandy_term_lines\(\)/{t=1} t&&/^}$/{exit}' "$_S254_SANDY" > "$_S254_D/helpers.sh"
@@ -45781,6 +45781,370 @@ check "§296(9) SPECIFICATION.md describes single-flight builds and the build-lo
 for _S296_SL in ${_S296_SLEEPS[@]+"${_S296_SLEEPS[@]}"}; do kill -KILL "$_S296_SL" 2>/dev/null || true; done
 rm -rf "$_S296_D"
 unset _S296_D _S296_SH _S296_BL _S296_LK _S296_P _S296_RC _S296_SLEEPS _S296_ROOT _s296_bg _s296_join _s296_fg _s296_poll _s296_past _s296_started _s296_said _s296_nb _s296_locks _s296_reset _s296_unstick _s296_owner1
+echo ""
+
+section "§297: --update-sessions refreshes images once per recorded agent set and --json reports each image's build result (built, current, held_back, failed, skipped) as the one document on stdout; a required build that failed exits 1 with or without --json; a restart starts the session with its recorded agent (#729)"
+# ============================================================
+# The REAL --update-sessions dispatcher and its REAL --build-only children (and
+# the real build lock) behind a stub docker and curl: `ps` prints a fixture
+# list of five fields, `build -t IMG` is logged and fails with 17 for the
+# images listed in failimgs, `image inspect` fails for the images in noimg,
+# and `run --rm --entrypoint cat IMG` (the version probe) is logged and prints
+# 1.0.0. Launch markers are fixtures under $SANDY_HOME/sandboxes/<session>/
+# launch/<id>/. Nothing here proves anything about a real Docker daemon. (9)
+# swaps --stop for a recorder (the shim) and runs the REAL --start supervisor
+# behind the launch harness's docker stub, so what it proves is the agent the
+# restart asks for and the image the real start path then runs, not that a
+# real daemon replaces a real container.
+_fx_a6
+_fx_schema
+_S297_D="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$_S297_D/bin" "$_S297_D/ws"
+cat > "$_S297_D/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+    ps) [ ! -f "$S297_D/ps.txt" ] || cat "$S297_D/ps.txt"; exit 0 ;;
+    build)
+        _p=""; _t=""
+        for _a in "$@"; do [ "$_p" = -t ] && _t="$_a"; _p="$_a"; done
+        printf '%s\n' "$_t" >> "$S297_D/builds.log"
+        if grep -qx -- "$_t" "$S297_D/failimgs" 2>/dev/null; then
+            echo "stub: build of $_t fails on purpose" >&2
+            exit 17
+        fi
+        exit 0 ;;
+    image)
+        [ "$2" = inspect ] || exit 0
+        _f=""; _n=""; shift 2
+        while [ $# -gt 0 ]; do case "$1" in -f) shift; _f="$1" ;; *) _n="$1" ;; esac; shift; done
+        if grep -qx -- "$_n" "$S297_D/noimg" 2>/dev/null; then exit 1; fi
+        [ -z "$_f" ] || echo "sha256:new-$_n"
+        exit 0 ;;
+    inspect)
+        case "$*" in *"--type container"*) exit 1 ;; esac
+        _c="${!#}"
+        if grep -qx -- "$_c" "$S297_D/stale" 2>/dev/null; then echo "sha256:old|sandy-claude-code"; fi
+        exit 0 ;;
+    run)
+        case "$*" in
+            *"--entrypoint cat "*) printf '%s\n' "$*" >> "$S297_D/probes.log"; echo 1.0.0; exit 0 ;;
+        esac
+        exit 0 ;;
+esac
+exit 0
+EOF
+cat > "$_S297_D/bin/curl" <<'EOF'
+#!/bin/sh
+case "$*" in
+    *googleapis.com*) echo 1.0.0 ;;
+    *) echo '{"version":"1.0.0"}' ;;
+esac
+exit 0
+EOF
+chmod +x "$_S297_D/bin/docker" "$_S297_D/bin/curl"
+_sleep_stub "$_S297_D/bin" "$_S297_D/sleep.log" 0.05
+_S297_SH="$_S297_D/sh"
+_S297_ENV=()
+# Between cases: a fresh SANDY_HOME, an empty fleet and empty logs.
+_s297_reset() {
+    rm -rf "$_S297_SH" "$_S297_D/ws"
+    mkdir -p "$_S297_SH" "$_S297_D/ws"
+    : > "$_S297_D/ps.txt"; : > "$_S297_D/builds.log"; : > "$_S297_D/probes.log"
+    : > "$_S297_D/failimgs"; : > "$_S297_D/noimg"; : > "$_S297_D/stale"
+    _S297_ENV=(SANDY_OFFLINE=1)
+}
+# _s297_sess NAME AGENTS-JSON LAUNCH-ID [WORKSPACE]: one more daemon session in
+# the fleet. AGENTS-JSON "" writes no launch marker; LAUNCH-ID "" prints the
+# four-field row an older sandy's container gives.
+_s297_sess() {
+    local n="$1" a="$2" l="$3" w="${4:-$_S297_D/ws/$1}"
+    case "$w" in "$_S297_D/ws/"*) mkdir -p "$w" ;; esac
+    if [ -n "$l" ]; then
+        printf 'cid%s|%s|%s|sandy-claude-code|%s\n' "$n" "$n" "$w" "$l" >> "$_S297_D/ps.txt"
+        if [ -n "$a" ]; then
+            mkdir -p "$_S297_SH/sandboxes/$n/launch/$l"
+            printf '{\n  "sandy_version": "2.16.0-dev",\n  "agents": %s\n}\n' "$a" > "$_S297_SH/sandboxes/$n/launch/$l/sandy-session.json"
+        fi
+    else
+        printf 'cid%s|%s|%s|sandy-claude-code\n' "$n" "$n" "$w" >> "$_S297_D/ps.txt"
+    fi
+}
+# _s297_run TAG [sandy args after --update-sessions]: stdout to TAG.out, stderr
+# to TAG.err, status in _S297_RC. No inherited SANDY_*/credential variable.
+_s297_run() {
+    local tag="$1"; shift
+    _S297_RC=0
+    (
+        for _v in $(compgen -e); do
+            case "$_v" in
+                SANDY_*|ANTHROPIC_*|CLAUDE_*|OPENAI_*|GEMINI_*|GOOGLE_*|XAI_*|REFLECTION_*|CODEX_*|OPENCODE_*|GROK_*|MIRROR_*|CMUX_*|TELEGRAM_*|DISCORD_*|_SANDY_*) unset "$_v" ;;
+            esac
+        done
+        cd "$_S297_D" && env PATH="$_S297_D/bin:$PATH" HOME="$_S297_D" SANDY_HOME="$_S297_SH" S297_D="$_S297_D" \
+            SANDY_AUTO_APPROVE_PRIVILEGED=1 SANDY_EGRESS=off ${_S297_ENV[@]+"${_S297_ENV[@]}"} \
+            bash "${_S297_SELF:-$SANDY_SCRIPT}" --update-sessions "$@" </dev/null >"$_S297_D/$tag.out" 2>"$_S297_D/$tag.err"
+    ) || _S297_RC=$?
+}
+# _s297_j FILE EXPR: FILE is exactly one JSON document on one line; EXPR (python,
+# with d, R = results, ent(image[, result]) and sess(entry)) must hold.
+_s297_j() {
+    python3 -I - "$1" "$2" <<'PY'
+import json, sys
+raw = open(sys.argv[1]).read()
+if raw.count("\n") != 1 or not raw.endswith("\n"):
+    print("stdout is not exactly one line:", repr(raw[:200])); sys.exit(1)
+d = json.loads(raw)
+R = d["results"]
+def ent(img, res=None):
+    return [e for e in R if e["image"] == img and (res is None or e["result"] == res)]
+def sess(e):
+    return [(s["session"], s["workspace"]) for s in e["sessions"]]
+if not eval(sys.argv[2]):
+    print("false:", sys.argv[2], "document:", raw[:600]); sys.exit(1)
+PY
+}
+_s297_n() { grep -cx -- "$1" "$_S297_D/builds.log" || true; }
+_s297_refreshing() { grep -c 'Refreshing images for' "$_S297_D/$1.err" || true; }
+_S297_WA="$_S297_D/ws/sessA"; _S297_WB="$_S297_D/ws/sessB"
+
+# --- (1) built, (2) current ---------------------------------------------------------
+_s297_reset
+_s297_sess sessA '["claude"]' lidA1
+_s297_sess sessB '["claude"]' lidB1
+_s297_run t1 --dry-run --json
+_S297_R1="$_S297_RC"; _S297_B1="$(_s297_n sandy-base)/$(_s297_n sandy-claude-code)"
+check "§297(1) a fresh fleet of two claude sessions: sandy-base and sandy-claude-code are each reported built once, naming both sessions as {session, workspace} objects sorted by session, and each image is built once (mutation: report current in place of built, or drop the built line; rc $_S297_R1, base/claude builds $_S297_B1)" \
+    bash -c 'test "$1" = 0 && test "$2" = 1/1' _ "$_S297_R1" "$_S297_B1"
+check "§297(1b) ...the document: base and claude built, sessions [sessA, sessB] with both keys, in that order, and a workspace each" \
+    _s297_j "$_S297_D/t1.out" 'len(R)==2 and len(ent("sandy-base","built"))==1 and len(ent("sandy-claude-code","built"))==1 and sess(ent("sandy-base")[0])==[("sessA","'"$_S297_WA"'"),("sessB","'"$_S297_WB"'")] and sess(ent("sandy-claude-code")[0])==[("sessA","'"$_S297_WA"'"),("sessB","'"$_S297_WB"'")] and all(list(s.keys())==["session","workspace"] for e in R for s in e["sessions"]) and all(list(e.keys())==["image","sessions","result","reason"] for e in R) and d["schema_version"]==4 and all(e["reason"] for e in R)'
+: > "$_S297_D/builds.log"
+_s297_run t2 --dry-run --json
+_S297_R2="$_S297_RC"; _S297_B2="$(_s297_n sandy-base)/$(_s297_n sandy-claude-code)"
+check "§297(2) the same run again: both images current, reason up to date, nothing built (mutation: report built for a current image; rc $_S297_R2, builds $_S297_B2)" \
+    bash -c 'test "$1" = 0 && test "$2" = 0/0' _ "$_S297_R2" "$_S297_B2"
+check "§297(2b) ...the document" \
+    _s297_j "$_S297_D/t2.out" 'len(R)==2 and len(ent("sandy-base","current"))==1 and len(ent("sandy-claude-code","current"))==1 and all(e["reason"]=="up to date" for e in R)'
+
+# --- (3) held_back keeps exit 0 ---------------------------------------------------------
+rm -f "$_S297_SH/.build_hash"
+printf 'sandy-claude-code\n' > "$_S297_D/failimgs"
+: > "$_S297_D/builds.log"
+_s297_run t3a --dry-run --json
+_S297_R3A="$_S297_RC"
+_s297_run t3b --dry-run --json
+_S297_R3B="$_S297_RC"
+check "§297(3) an optional rebuild that fails with an image in place is held_back and the run exits 0: the reason names docker exit 17; the next run is held back by the failed-rebuild record and says so, without building again (mutation: treat held_back as failed in the exit; rc $_S297_R3A/$_S297_R3B, claude builds $(_s297_n sandy-claude-code))" \
+    bash -c 'test "$1" = 0 && test "$2" = 0 && test "$3" = 1' _ "$_S297_R3A" "$_S297_R3B" "$(_s297_n sandy-claude-code)"
+check "§297(3b) ...first run's document" \
+    _s297_j "$_S297_D/t3a.out" 'len(ent("sandy-claude-code","held_back"))==1 and "exit 17" in ent("sandy-claude-code")[0]["reason"] and ent("sandy-claude-code","failed")==[]'
+check "§297(3c) ...second run's document" \
+    _s297_j "$_S297_D/t3b.out" 'len(ent("sandy-claude-code","held_back"))==1 and ent("sandy-claude-code")[0]["reason"].startswith("The sandy-claude-code rebuild failed")'
+
+# --- (4) failed exits 1, with and without --json, on every path -------------------------
+_s297_reset
+_s297_sess sessX '["claude"]' lidX1
+_s297_sess sessC '["codex"]' lidC1
+printf 'sandy-codex\n' > "$_S297_D/noimg"
+printf 'sandy-codex\n' > "$_S297_D/failimgs"
+_s297_run t4a --dry-run --json
+_S297_R4A="$_S297_RC"
+_s297_run t4b --dry-run
+_S297_R4B="$_S297_RC"
+_s297_run t4c --yes --json
+_S297_R4C="$_S297_RC"
+check "§297(4) a required build that failed (no codex image, its build exits 17) exits 1 under --dry-run --json, under --dry-run alone (naming sandy-codex on stderr) and under --yes with nothing to restart (mutation: _upd_finish without the fold into 1; rc $_S297_R4A/$_S297_R4B/$_S297_R4C)" \
+    bash -c 'test "$1/$2/$3" = 1/1/1 && grep -q "sandy-codex" "$4" && grep -q "Nothing to restart" "$5"' _ "$_S297_R4A" "$_S297_R4B" "$_S297_R4C" "$_S297_D/t4b.err" "$_S297_D/t4c.err"
+check "§297(4b) ...the document: sandy-codex failed with docker's exit in the reason, the claude image beside it is not failed (the pass went on), sessions name the codex session" \
+    _s297_j "$_S297_D/t4a.out" 'len(ent("sandy-codex","failed"))==1 and ent("sandy-codex")[0]["reason"]=="build failed (docker build exit 17) and no previous image exists" and sess(ent("sandy-codex")[0])==[("sessC","'"$_S297_D/ws/sessC"'")] and ent("sandy-claude-code","failed")==[] and len(ent("sandy-claude-code"))==1'
+
+# --- (5) once per recorded agent set ----------------------------------------------------
+_s297_reset
+mkdir -p "$_S297_D/ws/sessB/.sandy"
+printf 'SANDY_AGENT=codex\n' > "$_S297_D/ws/sessB/.sandy/config"
+_s297_sess sessB '["claude"]' lidB5
+_s297_sess sessA '["claude"]' lidA5
+_s297_sess sessC '["codex"]' lidC5
+_S297_ENV=()
+_s297_run t5 --dry-run --json
+_S297_R5="$_S297_RC"
+_S297_PC="$(grep -c 'sandy-claude-code' "$_S297_D/probes.log" || true)"; _S297_PX="$(grep -c 'sandy-codex' "$_S297_D/probes.log" || true)"
+check "§297(5) three sessions, B recorded as claude beside a config naming codex: two refreshes, one version probe per image, one build per image (mutation: group by session, or drop --agent from the child; rc $_S297_R5, refreshes $(_s297_refreshing t5), probes claude/codex $_S297_PC/$_S297_PX, builds claude/codex $(_s297_n sandy-claude-code)/$(_s297_n sandy-codex))" \
+    bash -c 'test "$1" = 0 && test "$2" = 2 && test "$3/$4" = 1/1 && test "$5/$6" = 1/1' _ "$_S297_R5" "$(_s297_refreshing t5)" "$_S297_PC" "$_S297_PX" "$(_s297_n sandy-claude-code)" "$(_s297_n sandy-codex)"
+check "§297(5b) ...the document: claude image lists [sessA, sessB], codex image lists [sessC]" \
+    _s297_j "$_S297_D/t5.out" 'sess(ent("sandy-claude-code")[0])==[("sessA","'"$_S297_WA"'"),("sessB","'"$_S297_WB"'")] and sess(ent("sandy-codex")[0])==[("sessC","'"$_S297_D/ws/sessC"'")] and len(ent("sandy-base"))==1 and len(sess(ent("sandy-base")[0]))==3'
+
+# --- (16) combos: the set, not the image name, is the key ----------------------------------
+_s297_reset
+_s297_sess sessA '["claude","codex"]' lidA16
+_s297_sess sessB '["codex","claude"]' lidB16
+_s297_sess sessD '["claude","gemini"]' lidD16
+_s297_run t16 --dry-run --json
+_S297_R16="$_S297_RC"
+check "§297(16) sessions recording the same set in a different order share one refresh, a different set under the same image (sandy-full) gets its own, and sandy-full is built once (rc $_S297_R16, refreshes $(_s297_refreshing t16), full builds $(_s297_n sandy-full))" \
+    bash -c 'test "$1" = 0 && test "$2" = 2 && test "$3" = 1' _ "$_S297_R16" "$(_s297_refreshing t16)" "$(_s297_n sandy-full)"
+check "§297(16b) ...the document: sandy-full lists all three sessions" \
+    _s297_j "$_S297_D/t16.out" 'len(ent("sandy-full"))==1 and [s[0] for s in sess(ent("sandy-full")[0])]==["sessA","sessB","sessD"]'
+
+# --- (6) through step 20's lock -----------------------------------------------------------
+_s297_reset
+_s297_sess sessX '["claude"]' lidX6
+_s297_sess sessC '["codex"]' lidC6
+mkdir -m 700 -p "$_S297_SH/build-locks/.sandy-codex.lock"
+sleep 60 & _S297_SL=$!
+eval "$(sed -n '/^_sandy_pid_start() {/,/^}$/p' "$SANDY_SCRIPT")"
+_sandy_pid_start "$_S297_SL" _S297_SLST
+printf '%s\n%s\n' "$_S297_SL" "$_S297_SLST" > "$_S297_SH/build-locks/.sandy-codex.lock/owner"
+_S297_ENV=(SANDY_OFFLINE=1 _SANDY_BUILD_LOCK_WAIT_S=2)
+_s297_run t6 --dry-run --json
+_S297_R6="$_S297_RC"
+_S297_LK="$(ls -A "$_S297_SH/build-locks/.sandy-codex.lock" 2>/dev/null | tr '\n' ' ')"
+kill -KILL "$_S297_SL" 2>/dev/null || true
+wait "$_S297_SL" 2>/dev/null || true
+rm -rf "$_S297_SH/build-locks/.sandy-codex.lock"
+check "§297(6) an image another sandy holds the build lock of, past the wait: the codex image is failed, naming the holder's pid, it is not built alongside, the claude image is not failed, the run exits 1 and the holder's lock is left in place (mutation: no failed line in the lock timeout; rc $_S297_R6, codex builds $(_s297_n sandy-codex), lock '$_S297_LK')" \
+    bash -c 'test "$1" = 1 && test "$2" = 0 && test "$3" = "owner "' _ "$_S297_R6" "$(_s297_n sandy-codex)" "$_S297_LK"
+check "§297(6b) ...the document" \
+    _s297_j "$_S297_D/t6.out" 'len(ent("sandy-codex","failed"))==1 and "gave up waiting for sandy (pid '"$_S297_SL"')" in ent("sandy-codex")[0]["reason"] and ent("sandy-claude-code","failed")==[] and len(ent("sandy-claude-code"))==1'
+
+# --- (8) an empty fleet ----------------------------------------------------------------------
+_s297_reset
+_s297_run t8 --json
+_S297_R8="$_S297_RC"
+_s297_run t8b
+_S297_R8B="$_S297_RC"
+check "§297(8) no daemon session: --json prints exactly {\"schema_version\":4,\"results\":[]} and exits 0; without --json no document is printed (rc $_S297_R8/$_S297_R8B)" \
+    bash -c 'test "$1/$2" = 0/0 && test "$(cat "$3")" = "{\"schema_version\":4,\"results\":[]}" && ! grep -q schema_version "$4"' _ "$_S297_R8" "$_S297_R8B" "$_S297_D/t8.out" "$_S297_D/t8b.out"
+
+# --- (13) skipped: a missing workspace, (14) a refused one, (15) beside a built image -----------
+_s297_reset
+_s297_sess sessA '["claude"]' lidA13
+_s297_sess sessM '["claude"]' lidM13 "$_S297_D/nowhere/gone-away"
+_s297_sess sessN '' '' "$_S297_D/nowhere/gone-too"
+_s297_sess sessH '["claude"]' lidH13 "$_S297_D"
+_s297_run t13 --dry-run --json
+_S297_R13="$_S297_RC"
+check "§297(13) a session whose workspace is missing is reported skipped (reason workspace missing, its image from its recorded agent, null when none is recorded), one whose workspace sandy now refuses is reported skipped (workspace refused (#636)), neither changes the exit code, and neither is a refresh's representative (rc $_S297_R13, refreshes $(_s297_refreshing t13))" \
+    bash -c 'test "$1" = 0 && test "$2" = 1' _ "$_S297_R13" "$(_s297_refreshing t13)"
+check "§297(13b) ...the document: the missing one on the claude image and the unrecorded one on null, apart (different image), the refused one on the claude image with its own reason, and every entry's sessions carry both keys" \
+    _s297_j "$_S297_D/t13.out" 'len([e for e in R if e["result"]=="skipped" and e["reason"]=="workspace missing" and e["image"]=="sandy-claude-code" and sess(e)==[("sessM","'"$_S297_D/nowhere/gone-away"'")]])==1 and len([e for e in R if e["result"]=="skipped" and e["reason"]=="workspace missing" and e["image"] is None and sess(e)==[("sessN","'"$_S297_D/nowhere/gone-too"'")]])==1 and len([e for e in R if e["result"]=="skipped" and e["reason"]=="workspace refused (#636)" and e["image"]=="sandy-claude-code" and sess(e)==[("sessH","'"$_S297_D"'")]])==1 and all(list(s.keys())==["session","workspace"] for e in R for s in e["sessions"])'
+check "§297(15) one image appears twice in one run, built for the healthy session and skipped for the missing one and the refused one: consumers must not key results on image alone (entries for sandy-claude-code: $(grep -o '"image":"sandy-claude-code"' "$_S297_D/t13.out" | wc -l | tr -d ' '))" \
+    _s297_j "$_S297_D/t13.out" 'len(ent("sandy-claude-code"))==3 and len(ent("sandy-claude-code","built"))==1 and len(ent("sandy-claude-code","skipped"))==2 and sess(ent("sandy-claude-code","built")[0])==[("sessA","'"$_S297_WA"'")]'
+
+# --- (10) no recorded agent: today's behaviour, with a warning ----------------------------------
+_s297_reset
+_s297_sess sessOld '' ''
+_s297_run t10 --dry-run --json
+_S297_R10="$_S297_RC"
+check "§297(10) a session with no sandy.launch_id label is refreshed on its own, without --agent, and the warning names it and the cause (rc $_S297_R10, refreshes $(_s297_refreshing t10))" \
+    bash -c 'test "$1" = 0 && test "$2" = 1 && grep -q "sessOld: no recorded agent selection (no sandy.launch_id label)" "$3"' _ "$_S297_R10" "$(_s297_refreshing t10)" "$_S297_D/t10.err"
+check "§297(10b) ...the document: it lands on the image its workspace config chose (claude)" \
+    _s297_j "$_S297_D/t10.out" 'len(ent("sandy-claude-code","built"))==1 and sess(ent("sandy-claude-code")[0])==[("sessOld","'"$_S297_D/ws/sessOld"'")]'
+
+# --- (7) stdout is the document alone --------------------------------------------------------------
+_S297_N7=0; _S297_BAD7=""
+for _S297_T in t1 t2 t3a t3b t4a t4c t5 t6 t8 t10 t13 t16; do
+    _S297_N7=$((_S297_N7 + 1))
+    _s297_j "$_S297_D/$_S297_T.out" 'True' >/dev/null 2>&1 || _S297_BAD7="$_S297_BAD7 $_S297_T"
+done
+check "§297(7) under --json stdout of every run above is exactly one document (one line, one JSON object, schema_version 4, every result in the closed list, every reason non-empty), and the plan table goes to stderr (mutation: no stream redirect; $_S297_N7 runs, bad:${_S297_BAD7:- none})" \
+    bash -c 'test -z "$1" && grep -q "^SESSION" "$2" && ! grep -q "^SESSION" "$3"' _ "$_S297_BAD7" "$_S297_D/t1.err" "$_S297_D/t1.out"
+_S297_RES_OK="$(python3 -I - "$_S297_D" <<'PY'
+import json, sys, glob
+ok = True
+for f in glob.glob(sys.argv[1] + "/t*.out"):
+    raw = open(f).read()
+    if not raw.startswith("{"): continue
+    for e in json.loads(raw)["results"]:
+        if e["result"] not in ("built", "current", "held_back", "failed", "skipped"): ok = False
+        if not e["reason"] or not all(32 <= ord(c) < 127 for c in e["reason"]): ok = False
+print("yes" if ok else "no")
+PY
+)"
+check "§297(7b) every result is one of built, current, held_back, failed, skipped and every reason is non-empty printable ASCII (all runs: $_S297_RES_OK)" \
+    test "$_S297_RES_OK" = yes
+
+# --- (9) a restart starts the session with its recorded agent --------------------------------------
+# One stale session recorded as claude whose workspace config names codex. The
+# shim is the dispatcher's own $0: --stop is recorded, --start is recorded and
+# then run for real (the supervisor pass, behind the launch harness's docker
+# stub, which ends it at the agent's detached run), everything else is sandy.
+_S297_C="$_A6_DIR/s297-restart"
+rm -rf "$_S297_C"; mkdir -p "$_S297_C/ws/.sandy" "$_S297_C/sh" "$_S297_C/runs"
+: > "$_S297_C/events.log"
+printf 'SANDY_AGENT=codex\n' > "$_S297_C/ws/.sandy/config"
+mkdir -p "$_S297_C/sh/sandboxes/sessR/launch/lidR9"
+printf '{\n  "agents": ["claude"]\n}\n' > "$_S297_C/sh/sandboxes/sessR/launch/lidR9/sandy-session.json"
+printf 'cidR|sessR|%s|sandy-claude-code|lidR9\n' "$_S297_C/ws" > "$_S297_D/ps.txt"
+printf 'cidR\n' > "$_S297_D/stale"
+: > "$_S297_D/builds.log"; : > "$_S297_D/failimgs"; : > "$_S297_D/noimg"; : > "$_S297_D/restarts.log"
+cat > "$_S297_D/shim" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+    --stop) printf 'stop %s\n' "$*" >> "$S297_D/restarts.log"; exit 0 ;;
+    --start)
+        printf 'start %s\n' "$*" >> "$S297_D/restarts.log"
+        env PATH="$S297_A6BIN:$PATH" A6_LOG="$S297_C" A6_WS="$S297_C/ws" A6_CWS=/home/sandy/ws A6_OS=Linux \
+            A6_TERM_ON_DETACH=1 SANDY_DAEMON_SUPERVISOR=1 bash "$S297_REAL" "$@" >"$S297_D/start.out" 2>&1 || true
+        exit 0 ;;
+    --update-sessions) . "$S297_REAL" "$@" ;;
+    *) exec bash "$S297_REAL" "$@" ;;
+esac
+EOF
+chmod +x "$_S297_D/shim"
+_S297_SELF="$_S297_D/shim"
+_S297_SH_SAVE="$_S297_SH"; _S297_SH="$_S297_C/sh"
+_S297_ENV=(HOME="$_S297_C" S297_C="$_S297_C" S297_A6BIN="$_A6_DIR/bin" S297_REAL="$SANDY_SCRIPT" SANDY_OFFLINE=1 ANTHROPIC_API_KEY=sk-fixture-a6)
+_s297_run t9 --yes --json
+_S297_R9="$_S297_RC"
+_S297_SH="$_S297_SH_SAVE"; unset _S297_SELF
+_S297_RUNF="$(grep -l '^sandy-claude-code$' "$_S297_C"/runs/*.args 2>/dev/null | tail -n 1 || true)"
+_S297_ARGS_X="$({ grep -lx 'sandy-codex' "$_S297_C"/runs/*.args 2>/dev/null || true; } | wc -l | tr -d ' ')"
+check "§297(9) a stale session recorded as claude whose workspace config names codex is restarted with --start --agent claude, and the real start path then runs the claude image, never the codex one (mutation: drop --agent from the restart; rc $_S297_R9; restarts: $(tr '\n' '|' < "$_S297_D/restarts.log"); run file '${_S297_RUNF:-none}', codex runs $_S297_ARGS_X)" \
+    bash -c 'test "$1" = 0 && grep -q "^stop --stop --workspace $2\$" "$3" && grep -q "^start --start --workspace $2 --agent claude\$" "$3" && test -n "$4" && test "$5" = 0' _ "$_S297_R9" "$_S297_C/ws" "$_S297_D/restarts.log" "$_S297_RUNF" "$_S297_ARGS_X"
+check "§297(9b) ...and the document of that run is still the one document" \
+    _s297_j "$_S297_D/t9.out" 'len(ent("sandy-claude-code"))==1'
+
+# --- (11) --json still reaches an agent outside --update-sessions ------------------------------------
+_a6_launch s297-fw SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-a6 -- -p fixture --json
+_S297_FW="$(_a6_agent_args s297-fw)"
+check "§297(11) --json outside --update-sessions is still forwarded to the agent (mutation: the --json arm does not forward it; rc ${_A6_RC:-none}, agent run ${_S297_FW:+found})" \
+    bash -c 'test -n "$1" && grep -q -e "--json" "$1"' _ "$_S297_FW"
+_a6_done
+
+# --- (18) the helper maps an agent set to the image the launch path selects -----------------------------
+_S297_MAP="$(eval "$(sed -n '/^_sandy_agents_image() {/,/^}$/p' "$SANDY_SCRIPT")"
+    _s297_bad=""; _s297_n=0
+    for _s297_a in claude gemini codex opencode grok mirror antigravity; do
+        _s297_want="$(sed -n "s/^        $_s297_a) *IMAGE_NAME=\"\\([a-z-]*\\)\" ;;\$/\\1/p" "$SANDY_SCRIPT" | head -n 1)"
+        _sandy_agents_image "$_s297_a" _s297_got; _s297_n=$((_s297_n + 1))
+        [ -n "$_s297_want" ] && [ "$_s297_got" = "$_s297_want" ] || _s297_bad="$_s297_bad $_s297_a(want '$_s297_want' got '$_s297_got')"
+    done
+    _sandy_agents_image "claude,codex" _s297_got; [ "$_s297_got" = sandy-full ] || _s297_bad="$_s297_bad combo($_s297_got)"
+    _sandy_agents_image "claude,," _s297_got; [ -z "$_s297_got" ] || _s297_bad="$_s297_bad malformed($_s297_got)"
+    _sandy_agents_image "nonesuch" _s297_got; [ -z "$_s297_got" ] || _s297_bad="$_s297_bad unknown($_s297_got)"
+    printf '%s agents%s' "$_s297_n" "$_s297_bad")"
+check "§297(18) _sandy_agents_image maps every agent to the image the launch path's own case selects, any two or more to sandy-full, and anything malformed or unknown to nothing (mutation: change one image name in either place; $_S297_MAP)" \
+    bash -c 'case "$1" in "7 agents") ;; *) exit 1 ;; esac' _ "$_S297_MAP"
+
+# --- (12) listed (D24) ------------------------------------------------------------------------------------
+_S297_HELP="$(bash "$SANDY_SCRIPT" --help 2>/dev/null | awk '/^  --update-sessions/{on=1; print; next} on && /^  --/{exit} on{print}')"
+check "§297(12) --help's --update-sessions entry names --json, and the cli_flags entry's description and sub_options do (mutation: drop either)" \
+    bash -c 'printf "%s" "$1" | grep -q -e "--json" && python3 -I - "$2" <<PY
+import json, sys
+d = json.load(open(sys.argv[1]))
+fl = d["cli_flags"]
+e = [x for x in fl if x["name"] == "--update-sessions"][0]
+sys.exit(0 if "--json" in e["sub_options"] and "--json" in e["description"] else 1)
+PY' _ "$_S297_HELP" "$_SCHEMA_CACHE"
+
+# --- (17) documents -------------------------------------------------------------------------------------------
+_S297_ROOT="$(cd "$(dirname "$SANDY_SCRIPT")" && pwd)"
+check "§297(17) SPEC_INTROSPECTION.md, SPECIFICATION.md and the daemon guide describe --update-sessions --json (a presence check only; the behaviour is checked above)" \
+    bash -c 'grep -qF "\"results\":[" "$1/SPEC_INTROSPECTION.md" && grep -qF "(2.16.0, #729)" "$1/SPEC_INTROSPECTION.md" && grep -qF "(#729):** additive" "$1/SPEC_INTROSPECTION.md" && grep -qF "#729" "$1/SPECIFICATION.md" && grep -qF -e "--json" "$1/docs/guide/daemon.md" && grep -qF -e "--json" "$1/docs/guide/configuration.md"' _ "$_S297_ROOT"
+
+rm -rf "$_S297_D" "$_S297_C"
+unset _S297_D _S297_SH _S297_SH_SAVE _S297_ENV _S297_RC _S297_C _S297_SL _S297_SLST _S297_ROOT _S297_HELP _S297_FW _S297_SELF
+unset -f _s297_reset _s297_sess _s297_run _s297_j _s297_n _s297_refreshing
 echo ""
 
 # BEGIN SUMMARY

@@ -6685,6 +6685,73 @@ _sandy_ps_marker_read_cmd() {
     return 0
 }
 
+# --- Recorded agent selection and the agent image it maps to (2.16.0, #729) ---
+# Sets VAR to the session's recorded agent set, comma-joined in spawn order
+# ("claude" or "claude,codex"), or "" when it cannot be read, and sets
+# _SANDY_RA_WHY to the cause when "". The source is the per-launch marker copy
+# of the container the session runs (label sandy.launch_id), never the
+# sandbox-level marker, which is the LAST launch's. Never prints, always 0.
+_sandy_session_recorded_agents() {   # $1 = session  $2 = launch id  $3 = variable
+    local _ra_s="$1" _ra_l="$2" _ra_d _ra_f _ra_t _ra_n=0 _ra_list="" _ra_seen=","
+    printf -v "$3" '%s' ""
+    _SANDY_RA_WHY=""
+    case "$_ra_l" in
+        "") _SANDY_RA_WHY="no sandy.launch_id label"; return 0 ;;
+        *[!A-Za-z0-9]*) _SANDY_RA_WHY="unusable launch label"; return 0 ;;
+    esac
+    [ "${#_ra_l}" -le 64 ] || { _SANDY_RA_WHY="unusable launch label"; return 0; }
+    case "$_ra_s" in
+        ""|.|..|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) _SANDY_RA_WHY="unusable session label"; return 0 ;;
+    esac
+    _ra_d="$SANDY_HOME/sandboxes/$_ra_s/launch/$_ra_l"
+    _ra_f="$_ra_d/sandy-session.json"
+    if ! _sandy_ps_act_reg "$_ra_f" "$SANDY_HOME/sandboxes" "$SANDY_HOME/sandboxes/$_ra_s" "$SANDY_HOME/sandboxes/$_ra_s/launch" "$_ra_d"; then
+        _SANDY_RA_WHY="no marker copy for launch $_ra_l"
+        return 0
+    fi
+    _sandy_ps_marker_read "$_ra_d"
+    _ra_t="${_SANDY_MK_AGENTS//\[/}"; _ra_t="${_ra_t//\]/}"; _ra_t="${_ra_t//\"/}"; _ra_t="${_ra_t// /}"
+    if [ -n "$_ra_t" ]; then
+        local _ra_a _ra_IFS="$IFS"
+        IFS=','
+        for _ra_a in $_ra_t; do
+            case "$_ra_a" in
+                claude|gemini|codex|opencode|grok|mirror|antigravity) ;;
+                *) _ra_n=99; break ;;
+            esac
+            case "$_ra_seen" in *",$_ra_a,"*) _ra_n=99; break ;; esac
+            _ra_seen="$_ra_seen$_ra_a,"
+            _ra_list="${_ra_list:+$_ra_list,}$_ra_a"
+            _ra_n=$((_ra_n + 1))
+        done
+        IFS="$_ra_IFS"
+    fi
+    if [ "$_ra_n" -lt 1 ] || [ "$_ra_n" -gt 4 ]; then
+        _SANDY_RA_WHY="the marker records no valid agent list"
+        return 0
+    fi
+    printf -v "$3" '%s' "$_ra_list"
+    return 0
+}
+
+# Sets VAR to the agent image for a validated agent set: sandy-full for two or
+# more agents, else the agent's own image. "" for anything else. No fork.
+_sandy_agents_image() {   # $1 = comma-joined agents  $2 = variable
+    local _ai=""
+    case "$1" in
+        ""|*,,*|,*|*,) ;;
+        *,*) _ai="sandy-full" ;;
+        claude)   _ai="sandy-claude-code" ;;
+        gemini)   _ai="sandy-gemini-cli" ;;
+        codex)    _ai="sandy-codex" ;;
+        opencode) _ai="sandy-opencode" ;;
+        grok)     _ai="sandy-grok" ;;
+        mirror)   _ai="sandy-mirror" ;;
+        antigravity) _ai="sandy-antigravity" ;;
+    esac
+    printf -v "$2" '%s' "$_ai"
+}
+
 # workspace_path from a WORKSPACE.json, into _SANDY_WSP: what
 #   grep -m1 '"workspace_path"' F | sed 's/.*"workspace_path"[[:space:]]*:[[:space:]]*"//; s/".*//'
 # prints, without the two forks, for a file _sandy_slurp_v reads whole and
@@ -7520,7 +7587,7 @@ _sandy_emit_schema() {
     printf ','
     printf '{'; _json_kv name '"--gc"';            printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"One-shot global reclaim: dead-owner containers, orphaned sandy_* networks, orphaned per-project/skill images, and dangling sandy images. Sub-options: --dry-run, --yes."'; printf ','; _json_kv sub_options '["--dry-run","--yes"]'; printf '}'
     printf ','
-    printf '{'; _json_kv name '"--update-sessions"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"Fleet image refresh + rolling restart across every daemon session on the host; scope to one session with --workspace PATH. Sub-options: --dry-run, --yes, --idle-for <minutes>, --rebuild, --workspace."'; printf ','; _json_kv sub_options '["--dry-run","--idle-for","--rebuild","--workspace","--yes"]'; printf '}'
+    printf '{'; _json_kv name '"--update-sessions"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"Fleet image refresh + rolling restart across every daemon session on the host; scope to one session with --workspace PATH. Sub-options: --dry-run, --yes, --idle-for <minutes>, --rebuild, --workspace, --json (one JSON document of per-image build results on stdout)."'; printf ','; _json_kv sub_options '["--dry-run","--idle-for","--json","--rebuild","--workspace","--yes"]'; printf '}'
     printf ','
     printf '{'; _json_kv name '"--reset-sandbox"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"Rebuild one project sandbox from a known-good skeleton: destroy its persistent package/agent state (preserving WORKSPACE.json lineage), refusing while a live session holds it. Sub-options: --workspace PATH, --all (every known sandbox, composing the per-workspace form verbatim; the one command for a major upgrade), --keep-history / --purge-history (keep or wipe claude/projects/ — Claude session transcripts and auto-memory — and NOTHING else: the plan names every other non-regenerable entry the reset destroys even with --keep-history; asked interactively, REQUIRED non-interactively, deliberately NOT answered by --yes, and never asked at all under --dry-run, which reports the question as unanswered), --keep-approvals, --dry-run, --yes."'; printf ','; _json_kv sub_options '["--all","--dry-run","--keep-approvals","--keep-history","--purge-history","--workspace","--yes"]'; printf '}'
     printf ','
@@ -14225,7 +14292,8 @@ that started it, so a closed tab/dropped SSH/IDE quit does not end it):
   --update-sessions  Fleet image refresh + rolling restart across every
                      daemon session on the host; scope to one session with
                      --workspace PATH. Sub-options: --dry-run, --yes,
-                     --idle-for <minutes>, --rebuild, --workspace PATH
+                     --idle-for <minutes>, --rebuild, --workspace PATH,
+                     --json (per-image build results as one JSON document)
   --stop-all         Fleet emergency stop: enumerate every daemon session on the
                      host and stop each via the hardened per-session teardown.
                      Needs only a reachable Docker daemon (no config, mutex
@@ -14384,6 +14452,7 @@ SANDY_WORKSPACE_ARG=""
 SANDY_UPDATE_SESSIONS=false
 SANDY_UPDATE_DRY_RUN=false
 SANDY_UPDATE_YES=false
+SANDY_UPDATE_JSON=false
 SANDY_UPDATE_IDLE_FOR=""
 # Capture whether SANDY_VERBOSE came from the real env BEFORE defaulting it: the
 # env snapshot below can't otherwise distinguish a defaulted 0 from an env-set 0,
@@ -14420,6 +14489,8 @@ while [ $# -gt 0 ]; do
         --update-sessions) SANDY_UPDATE_SESSIONS=true ;;
         --dry-run)    SANDY_UPDATE_DRY_RUN=true ;;
         --yes)        SANDY_UPDATE_YES=true ;;
+        # (2.16.0, #729) Also forwarded: --json is a real flag of some agents.
+        --json)       SANDY_UPDATE_JSON=true; REMAINING_ARGS+=("$1") ;;
         --idle-for)
             if [ $# -lt 2 ] || [[ "$2" == -* ]]; then
                 echo "[sandy] ERROR: --idle-for requires a value in minutes (e.g. --idle-for 30)" >&2
@@ -14464,6 +14535,13 @@ while [ $# -gt 0 ]; do
     shift
 done
 set -- ${REMAINING_ARGS[@]+"${REMAINING_ARGS[@]}"}
+
+# (2.16.0, #729) `--update-sessions --json`: stdout carries the one JSON
+# document and nothing else. fd 3 keeps the real stdout for it and everything
+# else, including what the build-file generation and the preflight below print
+# (info and warn go to stdout), goes to stderr from here on. The dispatcher
+# starts its long-lived children with 3>&- so none holds a consumer's pipe open.
+if [ "$SANDY_UPDATE_SESSIONS" = true ] && [ "$SANDY_UPDATE_JSON" = true ]; then exec 3>&1 1>&2; fi
 
 # Host-side headless detection — -p/--print/--prompt among the forwarded args.
 # Consumed by the --start dispatcher's H3 reject (a one-shot under --restart
@@ -20039,12 +20117,13 @@ _sandy_build_fail_remove() {
 
 # Enumerate every daemon session on the host in one `docker ps` call (DEC-U7:
 # global, cwd-independent — filters on label=sandy.daemon=true only, no
-# workspace filter). One line per container: cid|session|workspace_path|image.
+# workspace filter). One line per container: cid|session|workspace_path|image|launch_id (the launch id is
+# last, so a four-field reader still works).
 # `.Image` is the tag/name docker ps reports (matches what _sandy_image_stale
 # expects as its second arg — same convention _sandy_emit_state already uses).
 _sandy_update_enum_sessions() {
     docker ps --filter "label=sandy.daemon=true" \
-        --format '{{.ID}}|{{.Label "sandy.session"}}|{{.Label "sandy.workspace_path"}}|{{.Image}}' \
+        --format '{{.ID}}|{{.Label "sandy.session"}}|{{.Label "sandy.workspace_path"}}|{{.Image}}|{{.Label "sandy.launch_id"}}' \
         2>/dev/null || true
 }
 
@@ -20097,20 +20176,28 @@ _sandy_update_idle_age_seconds() {
 # `.Config.Image` rather than `.Image`/`docker ps` for the reason spelled out
 # at _sandy_image_stale: once the tag moves, the running image is reported by
 # raw sha, which would hide exactly the stale sidecars this exists to find.
-_sandy_update_proxy_stale() {
+# Sets VAR ($2) to the session's proxy sidecar container id, "" when it has
+# none: exactly the gates described above (typed inspect, image reference).
+_sandy_update_proxy_cid() {
     local _sess="$1" _pair _pid _pref
-    if [ -z "$_sess" ]; then
-        printf 'none'
-        return 0
-    fi
+    printf -v "$2" '%s' ""
+    [ -n "$_sess" ] || return 0
     _pair="$(trap - ERR; docker inspect --type container -f '{{.Id}}|{{.Config.Image}}' "sandy-proxy-$_sess" 2>/dev/null)" || _pair=""
     _pid="${_pair%%|*}"
     _pref="${_pair#*|}"
     if [ -z "$_pair" ] || [ -z "$_pid" ] || [ "${_pref%%:*}" != "sandy-proxy" ]; then
+        return 0
+    fi
+    printf -v "$2" '%s' "$_pid"
+}
+_sandy_update_proxy_stale() {
+    local _sess="$1" _pcid
+    _sandy_update_proxy_cid "$_sess" _pcid
+    if [ -z "$_pcid" ]; then
         printf 'none'
         return 0
     fi
-    _sandy_image_stale "$_pid"
+    _sandy_image_stale "$_pcid"
 }
 
 if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
@@ -20122,15 +20209,124 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
     # exactly as it does for a normal interactive invocation.
     #
     # Step 2 below does `cd "$workspace" && "$_sandy_self" --build-only` per
-    # session, so this must already be cwd-independent. $SANDY_SELF was resolved
-    # at script top, before any cd — see the note there for why resolving at the
-    # point of use is too late.
+    # group of sessions, so this must already be cwd-independent. $SANDY_SELF
+    # was resolved at script top, before any cd — see the note there for why
+    # resolving at the point of use is too late.
     _sandy_self="$SANDY_SELF"
+
+    # (2.16.0, #729) Under --json fd 3 is the real stdout (see where the
+    # arguments are parsed) and stdout is stderr; the document goes to fd 3.
+    _upd_tmp=""
+    _upd_json="{\"schema_version\":$SANDY_SCHEMA_VERSION,\"results\":[]}"
+    _upd_group_failed=0
+    _upd_failed_imgs=()
+    # Every exit goes through here: a required image build that failed makes the
+    # run exit 1 on every path (D29), with or without --json, and --json prints
+    # its document (a held-back optional rebuild and a skipped session do not
+    # change the exit code).
+    _upd_finish() {
+        local _rc="$1" _fi _fl=""
+        if [ "$_upd_group_failed" = 1 ]; then
+            for _fi in ${_upd_failed_imgs[@]+"${_upd_failed_imgs[@]}"}; do _fl="${_fl:+$_fl, }$_fi"; done
+            error "Required image build(s) failed${_fl:+: $_fl}; exiting 1."
+            _rc=1
+        fi
+        if [ "$SANDY_UPDATE_JSON" = true ]; then printf '%s\n' "$_upd_json" >&3; fi
+        if [ -n "$_upd_tmp" ]; then rm -rf "$_upd_tmp" 2>/dev/null || true; fi
+        exit "$_rc"
+    }
+    # $1 = text; sets _upd_cl to it reduced to printable ASCII, at most 300
+    # bytes, never empty (a result's reason).
+    _upd_clean() {
+        local _t
+        _t="$(_sandy_term_text "$1")"
+        _upd_cl="${_t:0:300}"
+        [ -n "$_upd_cl" ] || _upd_cl="no detail"
+    }
+
+    # Reads one child's report and fills this group's results. $1 = group,
+    # $2 = the child's exit status, $3 = its log, $4 = its report file,
+    # $5 = the agent image the group's set maps to ("" when unknown). Per role
+    # (base, proxy, agent) the LAST valid line counts; a last line of "checking"
+    # means the child died inside that phase. Results are stored per group as
+    # "state<TAB>image<TAB>reason" (image "-" when unknown); a group failed when
+    # the child exited non-zero or its agent image came out failed.
+    _upd_derive() {
+        local _g="$1" _rc="$2" _log="$3" _rep="$4" _exp="$5"
+        local _role _img _state _reason _bad=0 _any=0 _last _v _role2 _first_img="" _first_why="" _anyfail=0
+        local _b="" _p="" _a="" _r_base="" _r_proxy="" _r_agent="" _m _t=$'\t'
+        if [ -f "$_rep" ] && [ ! -L "$_rep" ]; then
+            while IFS=$'\t' read -r _role _img _state _reason || [ -n "$_role" ]; do
+                case "$_role" in base|proxy|agent) ;; *) _bad=$((_bad + 1)); continue ;; esac
+                case "$_img" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) _bad=$((_bad + 1)); continue ;; esac
+                case "$_state" in checking|built|current|held_back|failed) ;; *) _bad=$((_bad + 1)); continue ;; esac
+                _any=1
+                case "$_role" in
+                    base)  _b="$_state$_t$_img$_t$_reason" ;;
+                    proxy) _p="$_state$_t$_img$_t$_reason" ;;
+                    agent) _a="$_state$_t$_img$_t$_reason" ;;
+                esac
+            done < "$_rep"
+        fi
+        [ "$_bad" -eq 0 ] || warn "  Ignored $_bad malformed line(s) in the build report $_rep."
+        _last="$(grep -E '^\[sandy\] ' "$_log" 2>/dev/null | tail -n 1 | sed -E 's/^\[sandy\] +//' || true)"
+        for _role2 in base proxy agent; do
+            case "$_role2" in base) _v="$_b" ;; proxy) _v="$_p" ;; agent) _v="$_a" ;; esac
+            [ -n "$_v" ] || continue
+            IFS=$'\t' read -r _state _img _reason <<< "$_v"
+            if [ "$_state" = checking ]; then
+                _state=failed
+                if [ "$_rc" != 0 ]; then
+                    _reason="build failed: sandy --build-only exited $_rc${_last:+: $_last}"
+                else
+                    _reason="the refresh reported no result"
+                fi
+            fi
+            _upd_clean "$_reason"
+            _m="$_state$_t$_img$_t$_upd_cl"
+            case "$_role2" in base) _r_base="$_m" ;; proxy) _r_proxy="$_m" ;; agent) _r_agent="$_m" ;; esac
+            if [ "$_state" = failed ] && [ "$_role2" != agent ] && [ -z "$_first_img" ]; then
+                _first_img="$_img"; _first_why="$_upd_cl"
+            fi
+        done
+        # A child that exited non-zero fails the group's agent image unless the
+        # agent image already says failed (its own reason is the better one).
+        if [ "$_rc" != 0 ] && [ "${_r_agent%%"$_t"*}" != failed ]; then
+            if [ -z "$_r_agent" ]; then
+                if [ -n "$_first_img" ]; then
+                    _reason="not checked: the refresh stopped at $_first_img ($_first_why)"
+                elif [ "$_any" = 0 ]; then
+                    _reason="sandy --build-only exited $_rc before checking any image${_last:+: $_last}"
+                else
+                    _reason="sandy --build-only exited $_rc after reporting its images"
+                fi
+                _img="${_exp:--}"
+            else
+                IFS=$'\t' read -r _state _img _reason <<< "$_r_agent"
+                _reason="sandy --build-only exited $_rc after reporting its images"
+            fi
+            _upd_clean "$_reason"
+            _r_agent="failed$_t$_img$_t$_upd_cl"
+        fi
+        _upd_gres_base[$_g]="$_r_base"; _upd_gres_proxy[$_g]="$_r_proxy"; _upd_gres_agent[$_g]="$_r_agent"
+        for _v in "$_r_base" "$_r_proxy" "$_r_agent"; do
+            [ -n "$_v" ] || continue
+            IFS=$'\t' read -r _state _img _reason <<< "$_v"
+            [ "$_state" = failed ] || continue
+            _anyfail=1
+            [ "$_img" != "-" ] || _img="(unknown image)"
+            case " ${_upd_failed_imgs[*]:-} " in *" $_img "*) ;; *) _upd_failed_imgs+=("$_img") ;; esac
+        done
+        if [ "$_rc" != 0 ] || [ "$_anyfail" = 1 ]; then
+            _upd_group_failed=1
+            for _m in ${_upd_gmem[$_g]}; do _upd_build_failed[$_m]=1; done
+        fi
+    }
 
     _sandy_upd_raw="$(_sandy_update_enum_sessions)"
     if [ -z "$_sandy_upd_raw" ]; then
         info "No daemon sessions found on this host."
-        exit 0
+        _upd_finish 0
     fi
 
     # Optional scope: `--update-sessions --workspace PATH` limits the fleet
@@ -20141,8 +20337,8 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
     # acceptance run would have force-rebuilt and bounced 7 live sessions).
     # WORK_DIR is already the canonical (pwd -P) form of --workspace here, so
     # this compares canonically against the sandy.workspace_path label.
-    _upd_cids=() _upd_sessions=() _upd_wspaths=() _upd_images=()
-    while IFS='|' read -r _upd_c _upd_s _upd_w _upd_i; do
+    _upd_cids=() _upd_sessions=() _upd_wspaths=() _upd_images=() _upd_lids=()
+    while IFS='|' read -r _upd_c _upd_s _upd_w _upd_i _upd_l; do
         [ -z "$_upd_c" ] && continue
         if [ -n "$SANDY_WORKSPACE_ARG" ] && [ "$_upd_w" != "$WORK_DIR" ]; then
             continue
@@ -20151,24 +20347,30 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
         _upd_sessions+=("$_upd_s")
         _upd_wspaths+=("$_upd_w")
         _upd_images+=("$_upd_i")
+        _upd_lids+=("$_upd_l")
     done <<< "$_sandy_upd_raw"
     _upd_n="${#_upd_cids[@]}"
     if [ "$_upd_n" -eq 0 ]; then
         info "No daemon session for $WORK_DIR."
-        exit 0
+        _upd_finish 0
     fi
     info "Found $_upd_n daemon session(s)$( [ -n "$SANDY_WORKSPACE_ARG" ] && printf ' (scoped to %s)' "$WORK_DIR" )."
+    _upd_tmp="$(mktemp -d)"
+    chmod 700 "$_upd_tmp"
 
-    # Step 2 (DEC-U1) — per-workspace child build. Each session's own
-    # `"$0" --build-only` resolves that workspace's image stack (agent
-    # selection, skills, project image) from ITS OWN .sandy/config; the
-    # orchestrator never guesses the union. Cheap when fresh (hash checks +
-    # one curl per agent). DEC-U4: this ALWAYS runs, even under --dry-run —
-    # builds are side-effect-free for a running session (they don't touch the
-    # running container), so dry-run output reflects the real plan rather
-    # than a stale guess. Distinct workspaces sharing an image converge via
-    # the on-disk hash files: the first child to reach a given image builds
-    # it, the rest see "up to date" and no-op.
+    # Step 2 (DEC-U1) — child builds, once per recorded agent set (#729). The
+    # agent image is a function of the agent set alone, so sessions are grouped
+    # by the set their container recorded at launch (the marker copy under
+    # launch/<sandy.launch_id>/), and ONE `"$0" --build-only --agent <set>`
+    # runs per group, from one representative session's workspace. A session
+    # whose set cannot be read (an older sandy, or an unreadable copy) is its
+    # own group with no --agent, so its workspace config decides, as before.
+    # DEC-U4: this ALWAYS runs, even under --dry-run — builds are side-effect-
+    # free for a running session (they don't touch the running container), so
+    # dry-run output reflects the real plan rather than a stale guess. Groups
+    # sharing an image converge via the on-disk hash files and the per-image
+    # build lock: the first child to reach an image builds it, the rest see
+    # "up to date" and no-op.
     #
     # --rebuild is applied HERE, once, never per child (B8 G5): a child's
     # --rebuild only clears the build cache, so N children with it rebuilt the
@@ -20180,13 +20382,19 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
         _sandy_clear_build_cache
         info "Build cache cleared. Each image is rebuilt once, by the first session that uses it."
     fi
-    _upd_build_failed=(); _upd_refused=()
+    _upd_build_failed=(); _upd_refused=(); _upd_skipwhy=()
+    _upd_agents=(); _upd_ra_why=(); _upd_nm=(); _upd_pcid=()
     for ((_upd_i = 0; _upd_i < _upd_n; _upd_i++)); do
         _upd_ws="${_upd_wspaths[$_upd_i]}"
         _upd_sess="${_upd_sessions[$_upd_i]:-${_upd_cids[$_upd_i]:0:12}}"
+        _upd_nm[$_upd_i]="$_upd_sess"
+        _sandy_session_recorded_agents "${_upd_sessions[$_upd_i]}" "${_upd_lids[$_upd_i]}" _upd_ra
+        _upd_agents[$_upd_i]="$_upd_ra"
+        _upd_ra_why[$_upd_i]="$_SANDY_RA_WHY"
         if [ -z "$_upd_ws" ] || [ ! -d "$_upd_ws" ]; then
             warn "  $_upd_sess: workspace path missing/unreadable (${_upd_ws:-<empty>}) — skipping image refresh."
             _upd_build_failed[$_upd_i]=1
+            _upd_skipwhy[$_upd_i]="workspace missing"
             continue
         fi
         # #636: a session an older sandy started in a workspace a launch now
@@ -20197,8 +20405,67 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
             _upd_build_failed[$_upd_i]=1; _upd_refused[$_upd_i]=1
             continue
         fi
+    done
+
+    # Groups, in first-seen order. Key: the agent set sorted and comma-joined;
+    # an unknown set is its own group (key ?<index>). Skipped sessions (missing
+    # or refused workspace) belong to no group and are reported as skipped.
+    _upd_gkeys=(); _upd_gmem=(); _upd_grep=(); _upd_gset=(); _upd_gprox=()
+    _upd_gres_base=(); _upd_gres_proxy=(); _upd_gres_agent=()
+    for ((_upd_i = 0; _upd_i < _upd_n; _upd_i++)); do
+        _upd_sess="${_upd_nm[$_upd_i]}"
+        if [ "${_upd_build_failed[$_upd_i]:-0}" = "1" ]; then
+            [ -z "${_upd_refused[$_upd_i]:-}" ] || _upd_skipwhy[$_upd_i]="workspace refused (#636)"
+            continue
+        fi
+        if [ -n "${_upd_agents[$_upd_i]}" ]; then
+            _upd_key="$(printf '%s\n' "${_upd_agents[$_upd_i]//,/$'\n'}" | LC_ALL=C sort | tr '\n' ',')"
+        else
+            warn "  $_upd_sess: no recorded agent selection (${_upd_ra_why[$_upd_i]}); refreshing and restarting it with its workspace config's agent."
+            _upd_key="?$_upd_i"
+        fi
+        _sandy_update_proxy_cid "${_upd_sessions[$_upd_i]}" _upd_pc
+        _upd_pcid[$_upd_i]="$_upd_pc"
+        _upd_g=-1
+        for ((_upd_k = 0; _upd_k < ${#_upd_gkeys[@]}; _upd_k++)); do
+            if [ "${_upd_gkeys[$_upd_k]}" = "$_upd_key" ]; then _upd_g=$_upd_k; break; fi
+        done
+        if [ "$_upd_g" -lt 0 ]; then
+            _upd_g=${#_upd_gkeys[@]}
+            _upd_gkeys[$_upd_g]="$_upd_key"
+            _upd_gmem[$_upd_g]=""
+            _upd_grep[$_upd_g]="$_upd_i"
+            _upd_gset[$_upd_g]="${_upd_agents[$_upd_i]}"
+        fi
+        _upd_gmem[$_upd_g]="${_upd_gmem[$_upd_g]:+${_upd_gmem[$_upd_g]} }$_upd_i"
+        # The representative is the first member with an egress sidecar (its
+        # workspace config runs the proxy build phase), else the first member.
+        if [ -n "$_upd_pc" ] && [ -z "${_upd_gprox[$_upd_g]:-}" ]; then
+            _upd_gprox[$_upd_g]=1
+            _upd_grep[$_upd_g]="$_upd_i"
+        fi
+    done
+
+    _upd_ngroups="${#_upd_gkeys[@]}"
+    for ((_upd_g = 0; _upd_g < _upd_ngroups; _upd_g++)); do
+        _upd_i="${_upd_grep[$_upd_g]}"
+        _upd_ws="${_upd_wspaths[$_upd_i]}"
+        _upd_sess="${_upd_nm[$_upd_i]}"
         info "Refreshing images for $_upd_sess ($_upd_ws)..."
+        _upd_img=""
+        _sandy_agents_image "${_upd_gset[$_upd_g]}" _upd_img
+        read -r -a _upd_gm <<< "${_upd_gmem[$_upd_g]}"
+        if [ "${#_upd_gm[@]}" -gt 1 ]; then
+            _upd_also=""
+            for _upd_k in "${_upd_gm[@]}"; do
+                [ "$_upd_k" = "$_upd_i" ] || _upd_also="${_upd_also:+$_upd_also, }${_upd_nm[$_upd_k]}"
+            done
+            info "  (image ${_upd_img:-?}, also used by: $_upd_also)"
+        fi
         _upd_build_args=(--build-only)
+        [ -z "${_upd_gset[$_upd_g]}" ] || _upd_build_args+=(--agent "${_upd_gset[$_upd_g]}")
+        _upd_rep="$_upd_tmp/g$_upd_g.report"
+        : > "$_upd_rep"
         _upd_build_log="$(mktemp)"
         _upd_done="$_upd_build_log.done"   # unique, absent until the child finishes
         # Run the child build in the background and emit a progress heartbeat. The
@@ -20226,7 +20493,7 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
           _upd_sigmark() { _upd_rc="$1"; printf '%s\n' "$_upd_rc" > "$_upd_done.tmp"; mv -f "$_upd_done.tmp" "$_upd_done"; exit "$_upd_rc"; }
           trap '_upd_sigmark 143' TERM
           trap '_upd_sigmark 129' HUP
-          ( cd "$_upd_ws" && "$_sandy_self" "${_upd_build_args[@]}" ) </dev/null >"$_upd_build_log" 2>&1 || _upd_rc=$?
+          ( cd "$_upd_ws" && _SANDY_UPD_BUILD_REPORT="$_upd_rep" "$_sandy_self" "${_upd_build_args[@]}" 3>&- ) </dev/null >"$_upd_build_log" 2>&1 || _upd_rc=$?
           printf '%s\n' "$_upd_rc" > "$_upd_done.tmp"
           mv -f "$_upd_done.tmp" "$_upd_done"; } &
         _upd_build_pid=$!
@@ -20274,14 +20541,117 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
         if [ -n "$_upd_note" ]; then
             warn "$(_sandy_term_text "  $_upd_sess: $_upd_note")"
         fi
-        if [ "$(cat "$_upd_done" 2>/dev/null || echo 1)" != "0" ]; then
+        _upd_child_rc="$(cat "$_upd_done" 2>/dev/null || echo 1)"
+        case "$_upd_child_rc" in ''|*[!0-9]*) _upd_child_rc=1 ;; esac
+        if [ "$_upd_child_rc" != "0" ]; then
             error "  Build failed for $_upd_sess — tail of output:"
             # Build output, printable ASCII per line (#547).
             tail -n 20 "$_upd_build_log" | _sandy_term_lines | sed 's/^/[sandy]   /' >&2
             _upd_build_failed[$_upd_i]=1
         fi
-        rm -f "$_upd_build_log" "$_upd_done" "$_upd_done.tmp" 2>/dev/null || true
+        _upd_derive "$_upd_g" "$_upd_child_rc" "$_upd_build_log" "$_upd_rep" "$_upd_img"
+        rm -f "$_upd_build_log" "$_upd_done" "$_upd_done.tmp" "$_upd_rep" 2>/dev/null || true
     done
+
+    # Step 2e (#729) — merge every group's results into one list of images, in
+    # first-appearance order. An image's sessions: sandy-base, every session of
+    # each group that reported it; sandy-proxy, those with a sidecar; an agent
+    # image (or the unknown image, null), the group's sessions. A failure of an
+    # agent image sticks; otherwise the last result other than "current" wins,
+    # and its reason travels with it. Sessions whose workspace was missing or
+    # refused are listed apart, as "skipped", one entry per image and reason.
+    _upd_mn=(); _upd_mres=(); _upd_mreason=(); _upd_msess=(); _upd_mrole=()
+    for ((_upd_g = 0; _upd_g < _upd_ngroups; _upd_g++)); do
+        for _upd_role in base proxy agent; do
+            case "$_upd_role" in
+                base)  _upd_v="${_upd_gres_base[$_upd_g]:-}" ;;
+                proxy) _upd_v="${_upd_gres_proxy[$_upd_g]:-}" ;;
+                agent) _upd_v="${_upd_gres_agent[$_upd_g]:-}" ;;
+            esac
+            [ -n "$_upd_v" ] || continue
+            IFS=$'\t' read -r _upd_rs _upd_rimg _upd_rreason <<< "$_upd_v"
+            _upd_k=-1
+            for ((_upd_j = 0; _upd_j < ${#_upd_mn[@]}; _upd_j++)); do
+                if [ "${_upd_mn[$_upd_j]}" = "$_upd_rimg" ]; then _upd_k=$_upd_j; break; fi
+            done
+            if [ "$_upd_k" -lt 0 ]; then
+                _upd_k=${#_upd_mn[@]}
+                _upd_mn[$_upd_k]="$_upd_rimg"; _upd_mres[$_upd_k]="$_upd_rs"
+                _upd_mreason[$_upd_k]="$_upd_rreason"; _upd_mrole[$_upd_k]="$_upd_role"
+                _upd_msess[$_upd_k]=""
+            elif [ "$_upd_role" = agent ]; then
+                if [ "${_upd_mres[$_upd_k]}" = failed ]; then :
+                elif [ "$_upd_rs" != current ]; then
+                    _upd_mres[$_upd_k]="$_upd_rs"; _upd_mreason[$_upd_k]="$_upd_rreason"
+                fi
+            elif [ "$_upd_rs" != current ]; then
+                _upd_mres[$_upd_k]="$_upd_rs"; _upd_mreason[$_upd_k]="$_upd_rreason"
+            fi
+            for _upd_m in ${_upd_gmem[$_upd_g]}; do
+                if [ "$_upd_role" = proxy ] && [ -z "${_upd_pcid[$_upd_m]:-}" ]; then continue; fi
+                case " ${_upd_msess[$_upd_k]} " in
+                    *" $_upd_m "*) ;;
+                    *) _upd_msess[$_upd_k]="${_upd_msess[$_upd_k]:+${_upd_msess[$_upd_k]} }$_upd_m" ;;
+                esac
+            done
+        done
+    done
+    _upd_sk_img=(); _upd_sk_why=(); _upd_sk_sess=()
+    for ((_upd_i = 0; _upd_i < _upd_n; _upd_i++)); do
+        [ -n "${_upd_skipwhy[$_upd_i]:-}" ] || continue
+        _upd_img=""
+        _sandy_agents_image "${_upd_agents[$_upd_i]}" _upd_img
+        _upd_k=-1
+        for ((_upd_j = 0; _upd_j < ${#_upd_sk_img[@]}; _upd_j++)); do
+            if [ "${_upd_sk_img[$_upd_j]}" = "${_upd_img:--}" ] && [ "${_upd_sk_why[$_upd_j]}" = "${_upd_skipwhy[$_upd_i]}" ]; then _upd_k=$_upd_j; break; fi
+        done
+        if [ "$_upd_k" -lt 0 ]; then
+            _upd_k=${#_upd_sk_img[@]}
+            _upd_sk_img[$_upd_k]="${_upd_img:--}"; _upd_sk_why[$_upd_k]="${_upd_skipwhy[$_upd_i]}"; _upd_sk_sess[$_upd_k]=""
+        fi
+        _upd_sk_sess[$_upd_k]="${_upd_sk_sess[$_upd_k]:+${_upd_sk_sess[$_upd_k]} }$_upd_i"
+    done
+
+    # $1 = space-separated session indexes; sets _upd_sj to the JSON array of
+    # {"session","workspace"} objects sorted by session name (byte order).
+    _upd_sessions_json() {
+        local LC_COLLATE=C _l _n _a _b _t _o="" _w
+        read -r -a _l <<< "$1"
+        _n="${#_l[@]}"
+        for ((_a = 1; _a < _n; _a++)); do
+            _t="${_l[$_a]}"
+            for ((_b = _a - 1; _b >= 0; _b--)); do
+                if [[ "${_upd_nm[${_l[$_b]}]}" > "${_upd_nm[$_t]}" ]]; then _l[$((_b + 1))]="${_l[$_b]}"; else break; fi
+            done
+            _l[$((_b + 1))]="$_t"
+        done
+        for _t in ${_l[@]+"${_l[@]}"}; do
+            _json_escape_v "${_upd_nm[$_t]}"; _o="${_o:+$_o,}{\"session\":$_SANDY_JE,\"workspace\":"
+            _w="${_upd_wspaths[$_t]}"
+            if [ -n "$_w" ]; then _json_escape_v "$_w"; _o="$_o$_SANDY_JE}"; else _o="${_o}null}"; fi
+        done
+        _upd_sj="[$_o]"
+    }
+    _upd_results=""
+    _upd_text=""
+    for ((_upd_k = 0; _upd_k < ${#_upd_mn[@]}; _upd_k++)); do
+        _upd_sessions_json "${_upd_msess[$_upd_k]}"
+        if [ "${_upd_mn[$_upd_k]}" = "-" ]; then _upd_ij=null; else _json_escape_v "${_upd_mn[$_upd_k]}"; _upd_ij="$_SANDY_JE"; fi
+        _json_escape_v "${_upd_mreason[$_upd_k]}"
+        _upd_results="${_upd_results:+$_upd_results,}{\"image\":$_upd_ij,\"sessions\":$_upd_sj,\"result\":\"${_upd_mres[$_upd_k]}\",\"reason\":$_SANDY_JE}"
+        _upd_text="$_upd_text  ${_upd_mn[$_upd_k]/#-/(unknown image)}: ${_upd_mres[$_upd_k]} (${_upd_mreason[$_upd_k]})"$'\n'
+    done
+    for ((_upd_k = 0; _upd_k < ${#_upd_sk_img[@]}; _upd_k++)); do
+        _upd_sessions_json "${_upd_sk_sess[$_upd_k]}"
+        if [ "${_upd_sk_img[$_upd_k]}" = "-" ]; then _upd_ij=null; else _json_escape_v "${_upd_sk_img[$_upd_k]}"; _upd_ij="$_SANDY_JE"; fi
+        _json_escape_v "${_upd_sk_why[$_upd_k]}"
+        _upd_results="${_upd_results:+$_upd_results,}{\"image\":$_upd_ij,\"sessions\":$_upd_sj,\"result\":\"skipped\",\"reason\":$_SANDY_JE}"
+        _upd_text="$_upd_text  ${_upd_sk_img[$_upd_k]/#-/(unknown image)}: skipped (${_upd_sk_why[$_upd_k]})"$'\n'
+    done
+    _upd_json="{\"schema_version\":$SANDY_SCHEMA_VERSION,\"results\":[$_upd_results]}"
+    if [ -n "$_upd_text" ]; then
+        printf '\nImages:\n%s' "$_upd_text"
+    fi
 
     # Steps 3+4 — staleness check, then (only when --idle-for was given) the
     # idle gate. DEC-U5: with no --idle-for, every stale session is a restart
@@ -20362,12 +20732,12 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
 
     if [ "$SANDY_UPDATE_DRY_RUN" = "true" ]; then
         info "--dry-run: no sessions restarted ($_upd_restart_count restart candidate(s))."
-        exit 0
+        _upd_finish 0
     fi
 
     if [ "$_upd_restart_count" -eq 0 ]; then
         info "Nothing to restart."
-        exit 0
+        _upd_finish 0
     fi
 
     if [ "$SANDY_UPDATE_YES" != "true" ]; then
@@ -20377,11 +20747,11 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
             IFS= read -r _upd_confirm </dev/tty || _upd_confirm=""
             case "$_upd_confirm" in
                 y|Y|yes|YES|Yes) : ;;
-                *) info "Aborted — no sessions restarted."; exit 0 ;;
+                *) info "Aborted — no sessions restarted."; _upd_finish 0 ;;
             esac
         else
             error "Non-interactive; pass --yes to restart sessions without a prompt."
-            exit 1
+            _upd_finish 1
         fi
     fi
 
@@ -20397,12 +20767,12 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
         info "Restarting $_upd_sess..."
         _upd_t0="$(date +%s)"
         _upd_ok=true
-        if ! "$_sandy_self" --stop --workspace "$_upd_ws" >/dev/null 2>&1; then
+        if ! "$_sandy_self" --stop --workspace "$_upd_ws" >/dev/null 2>&1 3>&-; then
             error "  --stop failed for $_upd_sess"
             _upd_ok=false
         fi
         if [ "$_upd_ok" = "true" ] \
-           && ! SANDY_UPDATE_RESTART=1 "$_sandy_self" --start --workspace "$_upd_ws" >/dev/null 2>&1; then
+           && ! SANDY_UPDATE_RESTART=1 "$_sandy_self" --start --workspace "$_upd_ws" ${_upd_agents[$_upd_i]:+--agent "${_upd_agents[$_upd_i]}"} >/dev/null 2>&1 3>&-; then
             error "  --start failed for $_upd_sess"
             _upd_ok=false
         fi
@@ -20433,9 +20803,9 @@ if [ "$SANDY_UPDATE_SESSIONS" = "true" ]; then
     done
 
     if [ "${#_upd_failed[@]}" -gt 0 ]; then
-        exit 1
+        _upd_finish 1
     fi
-    exit 0
+    _upd_finish 0
 fi
 
 # #26 DEC-4e — broad prune-on-startup: remove provably-dead orphan networks on
@@ -21719,6 +22089,8 @@ fi
 _SANDY_IS_MULTI=false
 [ "$_SANDY_AGENT_COUNT" -gt 1 ] && _SANDY_IS_MULTI=true
 # Image selection: single agent gets its own image, multi-agent uses sandy-full
+# (_sandy_agents_image, up in the helpers, is the same mapping for a recorded
+# agent set; run-tests §297 compares the two, so they cannot drift)
 if [ "$_SANDY_IS_MULTI" = true ]; then
     IMAGE_NAME="sandy-full"
 else
@@ -23572,6 +23944,25 @@ _sandy_build_net_ok() {
     [ "$_SANDY_BUILD_NET" = "ok" ]
 }
 
+# --update-sessions child report (2.16.0, #729). Appends one line
+# ROLE<TAB>IMAGE<TAB>STATE<TAB>REASON to the file the --update-sessions
+# orchestrator named in _SANDY_UPD_BUILD_REPORT. A no-op unless this run is
+# --build-only and that is an absolute path to an existing regular file that is
+# not a link. ROLE: base, proxy, agent. STATE: checking, built, current,
+# held_back, failed. Tabs, CR and LF in REASON become spaces. Always returns 0.
+# The orchestrator reads it; the wording of REASON is not a contract.
+_SANDY_BUILD_PHASE_ROLE=""
+_sandy_build_report() {   # $1 = role  $2 = image  $3 = state  $4 = reason
+    local _br_f="${_SANDY_UPD_BUILD_REPORT:-}" _br_r="${4:-}"
+    [ "${SANDY_BUILD_ONLY:-}" = true ] || return 0
+    case "$_br_f" in /*) ;; *) return 0 ;; esac
+    if [ -f "$_br_f" ] && [ ! -L "$_br_f" ]; then
+        _br_r="${_br_r//$'\t'/ }"; _br_r="${_br_r//$'\r'/ }"; _br_r="${_br_r//$'\n'/ }"
+        printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$_br_r" >> "$_br_f" 2>/dev/null || true
+    fi
+    return 0
+}
+
 # Decide whether a build may proceed. $1 = image name, $2 = human label.
 #   returns 0  -> go ahead and build
 #   returns 1  -> SKIP the build; a usable image exists and the caller keeps it
@@ -23588,6 +23979,7 @@ _sandy_build_allowed() {
         _SANDY_BUILD_DEFERRED=true
         return 1
     fi
+    _sandy_build_report "$_SANDY_BUILD_PHASE_ROLE" "$1" failed "build resources unreachable ($_SANDY_BUILD_NET_WHY) and no image to fall back to"
     error "Build resources unreachable ($_SANDY_BUILD_NET_WHY), and no $2 exists to fall back to."
     error "  sandy cannot build $1 without network access. Reconnect and retry."
     # #219: offline mode reads as "never touch the network", so name the
@@ -23734,6 +24126,7 @@ _sandy_image_lock() {   # $1 = image; returns holding the lock, or exits 1
         fi
         if [ "$SECONDS" -ge "$_il_end" ]; then
             if [ -n "$_SANDY_IMGLOCK_HOLDER" ]; then _il_p="pid $_SANDY_IMGLOCK_HOLDER"; else _il_p="no holder recorded"; fi
+            _sandy_build_report "$_SANDY_BUILD_PHASE_ROLE" "$1" failed "gave up waiting for sandy ($_il_p) to finish building it after ${_SANDY_BUILD_LOCK_WAIT_S}s"
             error "Gave up waiting for sandy ($_il_p) to finish building $1 after ${_SANDY_BUILD_LOCK_WAIT_S}s; not building it alongside."
             error "  If no sandy is building it, remove the lock and retry: rm -rf '$_il_dir'"
             _sandy_daemon_fatal
@@ -23815,6 +24208,14 @@ _sandy_image_built_meanwhile() {   # $1 = image  $2 = GEN0  $3 = hash file  $4 =
     docker image inspect "$1" >/dev/null 2>&1 || return 1
     _SANDY_IMGLOCK_BUILDER="$_bp"
 }
+# The report line for a build another sandy finished (see _sandy_image_reused_msg).
+_sandy_image_reused_report() {   # $1 = role  $2 = image
+    if [ "$_SANDY_IMGLOCK_WAITED" = true ]; then
+        _sandy_build_report "$1" "$2" built "built by sandy pid $_SANDY_IMGLOCK_BUILDER while this refresh waited"
+    else
+        _sandy_build_report "$1" "$2" built "built by sandy pid $_SANDY_IMGLOCK_BUILDER meanwhile"
+    fi
+}
 # The line that replaces a phase's up-to-date message when it reuses a build.
 _sandy_image_reused_msg() {   # $1 = label
     if [ "$_SANDY_IMGLOCK_WAITED" = true ]; then
@@ -23829,10 +24230,13 @@ BASE_HASH="$(cat "$SANDY_HOME/Dockerfile.base" | sha256)"; BASE_HASH="${BASE_HAS
 BASE_HASH_FILE="$SANDY_HOME/.base_build_hash"
 BASE_REBUILT=false
 _sandy_build_gen_read "$BASE_IMAGE_NAME" _base_gen0
+_SANDY_BUILD_PHASE_ROLE=base
+_sandy_build_report base "$BASE_IMAGE_NAME" checking ""
 if [ ! -f "$BASE_HASH_FILE" ] || [ "$(cat "$BASE_HASH_FILE")" != "$BASE_HASH" ] || ! docker image inspect "$BASE_IMAGE_NAME" &>/dev/null; then
     _sandy_image_lock "$BASE_IMAGE_NAME"
     if _sandy_image_built_meanwhile "$BASE_IMAGE_NAME" "$_base_gen0" "$BASE_HASH_FILE" "$BASE_HASH"; then
         _sandy_image_reused_msg "Base image"
+        _sandy_image_reused_report base "$BASE_IMAGE_NAME"
     elif _sandy_build_allowed "$BASE_IMAGE_NAME" "base image"; then
         info "Building base image (language runtimes) — this may take several minutes on first run..."
         _old_base_id="$(docker image inspect -f '{{.Id}}' "$BASE_IMAGE_NAME" 2>/dev/null || true)"
@@ -23841,10 +24245,14 @@ if [ ! -f "$BASE_HASH_FILE" ] || [ "$(cat "$BASE_HASH_FILE")" != "$BASE_HASH" ] 
         _sandy_build_gen_write "$BASE_IMAGE_NAME"
         BASE_REBUILT=true
         _sandy_prune_old_image "$_old_base_id" "$BASE_IMAGE_NAME"
+        _sandy_build_report base "$BASE_IMAGE_NAME" built "rebuilt"
+    else
+        _sandy_build_report base "$BASE_IMAGE_NAME" held_back "build resources unreachable ($_SANDY_BUILD_NET_WHY); kept the existing image"
     fi
     _sandy_image_unlock
 else
     info "Base image up to date."
+    _sandy_build_report base "$BASE_IMAGE_NAME" current "up to date"
 fi
 
 # Phase 1.5: egress proxy image (M2.7) — built whenever the proxy is on
@@ -23865,10 +24273,13 @@ if [ "$_SANDY_PROXY_ON" = true ]; then
     PROXY_HASH_FILE="$SANDY_HOME/.build_hash_proxy"
     _proxy_built=false
     _sandy_build_gen_read "$PROXY_IMAGE_NAME" _proxy_gen0
+    _SANDY_BUILD_PHASE_ROLE=proxy
+    _sandy_build_report proxy "$PROXY_IMAGE_NAME" checking ""
     if [ ! -f "$PROXY_HASH_FILE" ] || [ "$(cat "$PROXY_HASH_FILE")" != "$PROXY_HASH" ] || ! docker image inspect "$PROXY_IMAGE_NAME" &>/dev/null; then
         _sandy_image_lock "$PROXY_IMAGE_NAME"
         if _sandy_image_built_meanwhile "$PROXY_IMAGE_NAME" "$_proxy_gen0" "$PROXY_HASH_FILE" "$PROXY_HASH"; then
             _sandy_image_reused_msg "Egress proxy image"
+            _sandy_image_reused_report proxy "$PROXY_IMAGE_NAME"
         elif _sandy_build_allowed "$PROXY_IMAGE_NAME" "egress proxy image"; then
         # Build context: for the local-checkout path (generate_dockerfile_proxy
         # emitted a `COPY proxy …` Dockerfile), stage just proxy/ into a clean
@@ -23903,10 +24314,14 @@ if [ "$_SANDY_PROXY_ON" = true ]; then
         _sandy_build_gen_write "$PROXY_IMAGE_NAME"
         _proxy_built=true
         _sandy_prune_old_image "$_old_proxy_id" "$PROXY_IMAGE_NAME"
+        _sandy_build_report proxy "$PROXY_IMAGE_NAME" built "rebuilt"
+        else
+        _sandy_build_report proxy "$PROXY_IMAGE_NAME" held_back "build resources unreachable ($_SANDY_BUILD_NET_WHY); kept the existing image"
         fi
         _sandy_image_unlock
     else
         info "Egress proxy image up to date."
+        _sandy_build_report proxy "$PROXY_IMAGE_NAME" current "up to date"
     fi
     # #299: the image start_proxy_sidecar is about to run must be the one this
     # sandy computed. A build that just ran stamped exactly these values, so
@@ -23925,6 +24340,8 @@ fi
 # cannot answer, so the key never moves from one launch to the next by itself.
 BUILD_HASH="$( { cat "$DOCKERFILE_PATH" "$SANDY_HOME/entrypoint.sh" "$SANDY_HOME/user-setup.sh" "$SANDY_HOME/tmux.conf"; printf 'parent:%s\n' "$(_sandy_parent_image_id "$DOCKERFILE_PATH")"; } | sha256)"; BUILD_HASH="${BUILD_HASH%% *}"
 HASH_FILE="$SANDY_HOME/$BUILD_HASH_FILE_NAME"
+_SANDY_BUILD_PHASE_ROLE=agent
+_sandy_build_report agent "$IMAGE_NAME" checking ""
 _sandy_build_gen_read "$IMAGE_NAME" _agent_gen0
 NEEDS_BUILD=false
 if [ ! -f "$HASH_FILE" ] || [ "$(cat "$HASH_FILE")" != "$BUILD_HASH" ] || [ "$BASE_REBUILT" = true ] || ! docker image inspect "$IMAGE_NAME" &>/dev/null; then
@@ -24172,6 +24589,7 @@ if [ "$NEEDS_BUILD" = true ]; then
     _sandy_image_lock "$IMAGE_NAME"
     if _sandy_image_built_meanwhile "$IMAGE_NAME" "$_agent_gen0" "$HASH_FILE" "$BUILD_HASH"; then
         _sandy_image_reused_msg "Sandbox image"
+        _sandy_image_reused_report agent "$IMAGE_NAME"
         # Not a rebuild of this launch: the skills and project phases must not
         # force a --no-cache rebuild of their own on its account.
         NEEDS_BUILD=false
@@ -24179,6 +24597,7 @@ if [ "$NEEDS_BUILD" = true ]; then
         _SANDY_BUILD_BACKOFF_NOTE="The $IMAGE_NAME rebuild failed $((_SANDY_BUILD_FAIL_AGO / 60)) min ago (docker build exit $_SANDY_BUILD_FAIL_RC); it is retried in $(( (_SANDY_BUILD_FAIL_LEFT + 59) / 60 )) min, or now with sandy --rebuild."
         warn "Skipping the agent image rebuild: $_SANDY_BUILD_BACKOFF_NOTE"
         warn "  Continuing on the existing image."
+        _sandy_build_report agent "$IMAGE_NAME" held_back "$_SANDY_BUILD_BACKOFF_NOTE"
     elif _sandy_build_allowed "$IMAGE_NAME" "agent image"; then
         info "Building sandbox image (may take a few minutes)..."
         _old_agent_id="$(docker image inspect -f '{{.Id}}' "$IMAGE_NAME" 2>/dev/null || true)"
@@ -24193,10 +24612,11 @@ if [ "$NEEDS_BUILD" = true ]; then
         docker build -q --no-cache --label sandy.managed=1 -t "$IMAGE_NAME" -f "$DOCKERFILE_PATH" "$SANDY_HOME" || _agent_build_rc=$?
         if [ "$_agent_build_rc" -eq 0 ]; then
             echo "$BUILD_HASH" > "$HASH_FILE"
-            _sandy_build_gen_write "$IMAGE_NAME"
+            _sandy_build_gen_write "$IMAGE_NAME"; _sandy_build_report agent "$IMAGE_NAME" built "rebuilt${_SANDY_AGENT_BUILD_TARGET:+ for $_SANDY_AGENT_BUILD_TARGET}"
             _sandy_build_fail_remove "$(_sandy_build_fail_file)"
             _sandy_prune_old_image "$_old_agent_id" "$IMAGE_NAME"
         elif [ -n "$_old_agent_id" ]; then
+            _sandy_build_report agent "$IMAGE_NAME" held_back "rebuild failed (docker build exit $_agent_build_rc); kept the existing image"
             warn "Agent image rebuild failed (docker build exit $_agent_build_rc) — continuing on the existing image."
             # Drop the build hash: the kept image no longer matches it when the
             # trigger was not in BUILD_HASH (a release that a later launch does
@@ -24211,13 +24631,17 @@ if [ "$NEEDS_BUILD" = true ]; then
             # the generic deferred notice.
             _sandy_build_fail_record "$_agent_build_rc" || _SANDY_BUILD_DEFERRED=true
         else
+            _sandy_build_report agent "$IMAGE_NAME" failed "build failed (docker build exit $_agent_build_rc) and no previous image exists"
             error "Agent image build failed (docker build exit $_agent_build_rc) and no previous image exists."
             exit 1
         fi
+    else
+        _sandy_build_report agent "$IMAGE_NAME" held_back "build resources unreachable ($_SANDY_BUILD_NET_WHY); kept the existing image"
     fi
     _sandy_image_unlock
 else
     info "Sandbox image up to date."
+    _sandy_build_report agent "$IMAGE_NAME" current "up to date"
 fi
 
 SKILLS_REBUILT=false

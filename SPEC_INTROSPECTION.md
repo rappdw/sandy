@@ -1273,6 +1273,29 @@ Which account each agent in each sandbox is signed in to. Filesystem only (no Do
 - **`problem`** is `"symlink"` when `claude/` or `claude/.claude.json` is a symlink (never followed: it was planted from inside a session), `"unreadable"` when the file is not JSON, else `null`.
 - Contains personal data (email). Errors (an unknown argument, a missing workspace, no jq or node) go to stderr with exit `1`; success is exit `0`, including an empty sandbox list.
 
+### `--update-sessions --json` (2.16.0, #729)
+
+`sandy --update-sessions [--dry-run] [--yes] [--idle-for MIN] [--rebuild] [--workspace PATH] --json` refreshes the images of every daemon session on the host (once per recorded agent set) and prints **one JSON document on stdout, and nothing else**; the plan table, progress lines, warnings and the summary go to stderr and are not a contract.
+
+```json
+{"schema_version":4,"results":[
+ {"image":"sandy-base","sessions":[{"session":"web-1a2b3c4d","workspace":"/home/u/a"},{"session":"api-5e6f7a8b","workspace":"/home/u/b"}],"result":"current","reason":"up to date"},
+ {"image":"sandy-claude-code","sessions":[{"session":"api-5e6f7a8b","workspace":"/home/u/b"},{"session":"web-1a2b3c4d","workspace":"/home/u/a"}],"result":"built","reason":"rebuilt for claude@2.1.300"},
+ {"image":"sandy-codex","sessions":[{"session":"cli-9c0d1e2f","workspace":"/home/u/c"}],"result":"failed","reason":"build failed (docker build exit 17) and no previous image exists"},
+ {"image":"sandy-claude-code","sessions":[{"session":"old-3a4b5c6d","workspace":"/home/u/gone"}],"result":"skipped","reason":"workspace missing"}]}
+```
+
+(shown wrapped; emitted as one line.) Keys appear in that order.
+
+- **`image`**: `sandy-base`, `sandy-proxy` (only when a group ran the egress-proxy build phase), or an agent image (`sandy-claude-code`, `sandy-gemini-cli`, `sandy-codex`, `sandy-opencode`, `sandy-grok`, `sandy-mirror`, `sandy-antigravity`, `sandy-full`); `null` when it is unknown (a session with no recorded agent selection whose refresh did not get as far as naming one, or a skipped session with none recorded): `null` means unknown, never "not applicable". **The same image can appear in more than one entry** (for example `built` and `skipped`): never key `results` on `image` alone.
+- **`sessions`**: an array of `{"session": <the sandy.session name>, "workspace": <the workspace path, or null when unknown>}`, exactly those two keys in that order, sorted by `session`. A session with no recorded name appears under the first 12 characters of its container id. For `sandy-base`, every session of each group that reported it; for `sandy-proxy`, the sessions with an egress sidecar; for an agent image, the sessions that run it.
+- **`result`**, a closed list: `built` (this run built the image, or another sandy built it while this one waited); `current` (nothing to build); `held_back` (an optional rebuild did not happen or failed and the existing image was kept: the failed-rebuild backoff, a failed rebuild with an image in place, build resources unreachable with an image in place); `failed` (a required build failed: no image to fall back to, the build lock's wait ran out, a base or proxy build failed, or the child died); `skipped` (the session was left out of the refresh: its workspace is missing, `reason` `workspace missing`, or sandy now refuses it, `workspace refused (#636)`; its entry carries the image its recorded agent set maps to, and entries with the same image and reason share one). A consumer must treat an unknown `result` as `failed`-or-worse for display and not branch on it.
+- **`reason`**: a non-empty string of printable ASCII for a person; **its wording is not a contract.**
+- **`results: []`** when no daemon session is in scope.
+- **Exit status** (with or without `--json`): `1` when any required build failed, on every path after the build pass (a dry run, nothing to restart, a declined prompt, a refusal off a terminal without `--yes`, restarts); also `1` when a restart (`--stop` + `--start`) failed. `0` otherwise: a `held_back` or `skipped` entry does not change it. A failure before the dispatcher starts (an argument error, no reachable Docker) prints no document and exits non-zero, as every command does.
+- **Stream rule**: under `--json` stdout is exactly one line, the document, written last; every other line is on stderr.
+- **Restart**: a stale session is restarted with `--start --agent <its recorded agent set>`; a session that recorded none is restarted with its workspace config's agent.
+
 ## In-container pane identity (stable, 2.4.0)
 
 Not a flag on this list — it is read from live tmux state **inside** the container, not from a fast-path handler that runs before Docker, so `--print-state` (a host-side, no-container-required probe) cannot report it and never will. It is documented here anyway because, as of 2.4.0, it is a **published, stable contract** an in-container consumer may depend on: full rationale and the 4-agent mapping table live in SPECIFICATION.md's "Pane-identity contract" (section 12).
@@ -1318,6 +1341,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 
 ## Schema versioning
 
+- **`2.16.0` (#729):** additive, so `schema_version` stays `4`. `sandy --update-sessions --json` is a new output (see its section above), and the `cli_flags` entry `--update-sessions` gains `--json` in `sub_options` (and in its description).
 - **`2.16.0` (#728):** additive, so `schema_version` stays `4`. Every `cli_flags` entry gains `sub_options` (last key; see the `cli_flags[].sub_options` note above). The "Sub-options:" prose in descriptions is unchanged.
 - **`2.15.0` (#705):** additive, so `schema_version` stays `4`. `config.passive_keys` gains `SANDY_CLAUDE_DECIDE` (bool, default `1`), with its `keys[]` metadata row, and the `--no-update-check` and `SANDY_OFFLINE` descriptions name the decide-with-me lookup. No other field changes.
 - **`2.14.0` (#685):** additive, so `schema_version` stays `4`. Every `running_containers[]` entry in both `--print-state` modes gains `activity` (right after `updated_at`; `null` or `{summary, since, sessions}`, see the `activity` paragraph above), and `--print-schema` gains a top-level `activity` object (`since`, `states`, `agents`, `details`), between `manifest` and `compatibility`. A consumer that treats `states`/`agents`/`details` as closed sets must accept new values only after a later release adds them. No field is removed or reshaped.
