@@ -14818,7 +14818,7 @@ _sandy_restore_sessions() {
         info "Nothing to restore: no recorded session to start and no daemon container without its supervisor."
     fi
     if [ "$_SANDY_RR_DRY" = 1 ]; then
-        # The planned values, disjoint from the outcomes of a run.
+        # The planned values. Only already_running matches an outcome name, and it means the same in both.
         for i in "${!E_WS[@]}"; do
             case "${E_ACT[$i]}" in
                 restore)
