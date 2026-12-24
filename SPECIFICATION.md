@@ -1401,7 +1401,7 @@ Sandy wraps Claude Code in a tmux session:
 
 ### Multi-Agent Mode (comma-separated `SANDY_AGENT`)
 
-When `SANDY_AGENT` contains more than one agent (e.g. `claude,gemini`, `claude,codex`, `claude,gemini,codex,opencode`, or the deprecated alias `all`), the user-setup script creates a tmux session with one pane per agent, in the order listed. Layouts, by on-screen position: 2 agents → side-by-side; 3 agents → left half + top-right + bottom-right; 4 agents → 2×2 grid, agent1 top-left, agent2 top-right, agent3 bottom-right, agent4 bottom-left. **This is the visual layout, not the `pane_index` order** — see "Pane-identity contract" immediately below for the mapping between the two. The launch logic is factored into per-agent helpers (`build_claude_cmd()`, `build_gemini_cmd()`, `build_codex_cmd()`, `build_opencode_cmd()`, `build_grok_cmd()`, and (2.13.0) `build_antigravity_cmd()`) so single-agent and multi-agent paths share the same command construction. Each pane is an independent process; exiting one leaves the others running.
+When `SANDY_AGENT` contains more than one agent (e.g. `claude,gemini`, `claude,codex`, `claude,gemini,codex,opencode`, or the deprecated alias `all`), the user-setup script creates a tmux session with one pane per agent, in the order listed. Layouts, by on-screen position: 2 agents → side-by-side; 3 agents → left half + top-right + bottom-right; 4 agents → 2×2 grid, agent1 top-left, agent2 top-right, agent3 bottom-right, agent4 bottom-left. **This is the visual layout, not the `pane_index` order** — see "Pane-identity contract" immediately below for the mapping between the two. The launch logic is factored into per-agent helpers (`build_claude_cmd()`, `build_gemini_cmd()`, `build_codex_cmd()`, `build_opencode_cmd()`, `build_grok_cmd()`, and (2.13.0) `build_antigravity_cmd()`) so single-agent and multi-agent paths share the same command construction. Each pane is an independent process; exiting one leaves the others running. (2.17.0, #745) Each pane command is `env SANDY_PANE_AGENT=<that pane's agent> bash -c "<cmd> 2>&1"`, and a headless combo exports the first agent's name before its `exec`; see "Per-pane agent variable" under the Pane-identity contract.
 
 `gemini` and `antigravity` never run in the same session (2.13.0, #611): both keep their state in `~/.gemini`, and each has its own sandbox home mounted there (§4 "Antigravity home"). A combo naming both, in any order and with any other agents, from the environment, either config tier or `--agent`, is refused in the agent resolver (also under `--build-only`) with `gemini and antigravity cannot run in the same session … both keep their state in ~/.gemini … Run them in separate sessions`, exit 1, before any agent Dockerfile, image build, sandbox directory, network or container; a `--start` supervisor writes the `.fatal` marker, so its client exits 6.
 
@@ -1432,6 +1432,8 @@ Anything inside the container that needs to know which pane runs which agent dep
 For 2- and 3-agent layouts `pane_index` and spawn order coincide; the trap is specific to the fourth pane of the 2×2 grid.
 
 **Read identity from the option, never from `pane_index`, a scrollback marker, or the pane title.** `pane_index` is wrong for the reason above; a scrollback marker is wiped the moment a real credentialed agent redraws or clears its pane; `select-pane -T` (the pane title) is OSC-2-clobberable by anything running inside the pane. `@sandy_pane_agent` is the identity source which the agent's redraws and OSC-2 title writes do not touch, and it binds correctly regardless of the pane-index shuffle.
+
+**Per-pane agent variable (2.17.0, #745).** Every process sandy starts for an agent has `SANDY_PANE_AGENT` set to that agent's name: each pane sandy creates, in single- and multi-agent mode, the headless run (in a combo, the first agent's), and `--remote`. `SANDY_AGENT` keeps the comma-separated list of fact 3. A pane sandy did not create (a user split, an agent-teams teammate) has it only in single-agent mode, where the tmux server carries it; in a combo it has none. A named Claude background session (`.sandy/sessions/`) is started before the panes and may not have it. Additive; a reader that finds it unset falls back to `SANDY_AGENT` when that names one agent. In a combo the variable is an `env` argument of each pane command, and `user-setup.sh` unsets it before the first `new-session`, so the tmux server's global environment carries no one name for every pane.
 
 **Not a security boundary.** A process inside the session can rewrite or clear the option (`tmux set-option -p`). The worst it can do is stop delivery within its own sandbox: a consumer's helper reports an ambiguous target, or delivery waits. It can never redirect delivery elsewhere.
 
@@ -2058,6 +2060,16 @@ RUN cat > /usr/local/bin/sandy-await-input <<'AWAIT_INPUT_HELPER' \
 exit 0
 AWAIT_INPUT_HELPER
 
+# sandy-brief: checks and writes the agent's status brief (2.17.0, #745); see
+# Appendix C.11, "Writing a brief with `sandy-brief`".
+RUN cat > /usr/local/bin/sandy-brief <<'SANDY_BRIEF_HELPER' \
+    && chmod 0755 /usr/local/bin/sandy-brief
+#!/usr/bin/python3 -I
+# (reads one JSON object on stdin; refuses what Appendix C.11's format forbids with exit 1, cuts text
+# at 300 bytes a field and 1000 a brief, stamps updated_at from `date -u`, and
+# renames <brief_dir>/<agent>.json into place; exit codes 0 to 4)
+SANDY_BRIEF_HELPER
+
 # sandy-ask-guard: PreToolUse command hook on AskUserQuestion (2.15.0, #705);
 # exit 2 for a call that carries two or more questions. See Appendix C.2.
 RUN cat > /usr/local/bin/sandy-ask-guard <<'ASK_GUARD_HELPER' \
@@ -2330,7 +2342,7 @@ Key implementation details not covered in the main spec:
 - Allowlist computed by splitting comma-separated senders: `tr ',' '\n'` → awk to produce JSON array
 
 **Claude Code launch**:
-- Tmux mode (2.4.0+, #378): `tmux new-session -d -P -F '#{pane_id}' -s sandy -n "sandy: <project>" -- bash -c "<cmd>"`, capturing the new pane's id, then `tmux set-option -p -t <pane_id> @sandy_pane_agent "$SANDY_AGENT"` to tag it, then `_sandy_hold_session`, which runs the feature-entry window and then either `tmux attach -t sandy` (foreground, with the window as a background watcher) or `exec tail -f /dev/null` (daemon, session already detached). `$HOME/.sandy-entry-window` is written `pending` before this `new-session` (2.9.0, B5). See "Pane-identity contract" and "Feature-entry startup window" in §12.
+- Tmux mode (2.4.0+, #378): (2.17.0, #745: `user-setup.sh` first runs `export SANDY_PANE_AGENT=<agent>`, so the pane has it; see "Per-agent variable" under the Pane-identity contract) `tmux new-session -d -P -F '#{pane_id}' -s sandy -n "sandy: <project>" -- bash -c "<cmd>"`, capturing the new pane's id, then `tmux set-option -p -t <pane_id> @sandy_pane_agent "$SANDY_AGENT"` to tag it, then `_sandy_hold_session`, which runs the feature-entry window and then either `tmux attach -t sandy` (foreground, with the window as a background watcher) or `exec tail -f /dev/null` (daemon, session already detached). `$HOME/.sandy-entry-window` is written `pending` before this `new-session` (2.9.0, B5). See "Pane-identity contract" and "Feature-entry startup window" in §12.
 - Auto-continue: injects `--continue` if session files exist and no conflicting flags
 - No fallback: a failed `--continue` is not retried without it (removed on purpose; see §12)
 - Remote mode: `claude remote-control --name "sandy: <project>"`
@@ -3141,6 +3153,26 @@ Readers and writers: **a reader MUST ignore unknown members**, and a writer may 
 | `reader_failed` | node did not finish within its bound (10 s), failed, or printed nothing for this file |
 
 A sandbox whose `brief` (or the sandbox entry itself) is a link, or whose `brief` is not a directory, gets no element and one `[sandy] WARN:` line on stderr. A sandbox with no `brief` directory, or one with no file, gets nothing.
+
+#### Writing a brief with `sandy-brief` (2.17.0, #745)
+
+`/usr/local/bin/sandy-brief` (mode 0755, in `Dockerfile.base`, so in every agent image; Appendix A.1) writes the file for an agent. The brief is **one JSON object on stdin**; with `--help` or `-h` it prints its usage and exits `0`; any other argument is exit `2`.
+
+```sh
+sandy-brief <<'EOF'
+{"needs_you": "blocking", "goal": "Move the billing service to the new queue", "now": "Porting the consumer"}
+EOF
+# sandy-brief: wrote /opt/sandy/brief/claude.json
+```
+
+- **Target.** `<brief_dir>/<agent>.json`. `brief_dir` is the marker's `brief_dir` (the session marker, C.9) when it names a directory, else `SANDY_BRIEF_DIR`; a marker that names a missing directory is an error, never a fallback, and the directory is never created. The agent is `SANDY_PANE_AGENT` (it must be one of the seven names), else `SANDY_AGENT` when it names exactly one agent. In a combo pane `SANDY_PANE_AGENT` is that pane's own agent, so each agent writes its own file; where neither names one agent (a user window in a combo) it refuses. No target is exit `3`.
+- **Checks** (every problem is reported, then exit `1` with `nothing written`): the input is at most 65536 bytes of strict UTF-8 and strict JSON (`NaN`, `Infinity`, duplicate keys and a byte order mark are refused); one object; no member other than `v`, `goal`, `needs_you_text`, `needs_you`, `done`, `now`, `next`, `updated_at`; `v` absent or the number `1`; **`needs_you` required** and one of its three values; each text field absent, `null` or a string, with no control character (C0, DEL, C1, U+2028, U+2029, the bidirectional controls: a field is one line) and no lone surrogate. A given `updated_at` is ignored.
+- **Caps.** Text over 300 bytes a field, then over 1000 bytes for the five fields together (in the reader's order), is cut on a code-point boundary with a `sandy-brief: warning:` line on stderr, exit `0`. These are the reader's own rules, so what the helper writes is read back unchanged and with `truncated` `false`.
+- **Stamp.** `updated_at` is `date -u +%Y-%m-%dT%H:%M:%SZ` run by the helper, or `null` (with a warning) when the clock cannot be read; the file is still written.
+- **Write.** One line, members in the order of the example above, all five text members present (`null` when absent). A temporary file in the brief directory, mode `0644`, is renamed over `<agent>.json`: a reader sees the old file or the new one whole, and a link at that name is replaced, never written through. A failure is exit `4` with the old file untouched.
+- **Exit codes.** `0` written; `1` input refused; `2` usage (an argument, or stdin is a terminal); `3` no target; `4` the write failed.
+
+The host read is unchanged and trusts nothing the helper did: all agents share one uid, and any process may write the file directly, which stays supported. Stdin is the only input form.
 
 **Trust.** A brief is the agent's claim, display text, never a verdict sandy makes. All agents of a sandbox run as one uid and share the directory, so any process in the container can write any agent's file; a stale file stays until its agent replaces it (`updated_at` and `mtime` say how old it is). Sandy never deletes or rewrites a brief. `--print-state`'s `activity` is sandy's own measurement and is unrelated: a consumer may show both, and sandy never merges them. `--print-state` reads no brief.
 

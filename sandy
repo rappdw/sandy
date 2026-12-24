@@ -16382,6 +16382,287 @@ RUN cat > /usr/local/bin/sandy-await-input <<'AWAIT_INPUT_HELPER' \
 exit 0
 AWAIT_INPUT_HELPER
 
+# The agent's way to write its status brief (#745): checks the JSON on stdin, cuts
+# over-long text, stamps updated_at and renames the file into place. It lives in
+# the base image so every agent image has it.
+RUN cat > /usr/local/bin/sandy-brief <<'SANDY_BRIEF_HELPER' \
+    && chmod 0755 /usr/local/bin/sandy-brief
+#!/usr/bin/python3 -I
+# sandy-brief: write this agent's status brief (#745). Reads one JSON object on
+# stdin (SPECIFICATION.md Appendix C.11), checks it, cuts over-long text, stamps
+# updated_at itself and renames the file into <brief_dir>/<agent>.json.
+# A convenience and a format check, never a boundary: the host re-checks all.
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from datetime import datetime
+
+AGENTS = ("claude", "gemini", "codex", "opencode", "grok", "mirror", "antigravity")
+FIELDS = ("goal", "needs_you_text", "done", "now", "next")
+NEEDS = ("nothing", "blocking", "when_convenient")
+ALLOWED = ("v", "goal", "needs_you_text", "needs_you", "done", "now", "next", "updated_at")
+FIELD_MAX, TOTAL_MAX = 300, 1000
+INPUT_MAX = 65536
+# The marker override is for tests only (as SANDY_USAGE_MARKER is for sandy-claude-usage).
+MARKER = os.environ.get("SANDY_BRIEF_MARKER") or "/etc/sandy-session.json"
+AGENT_LIST = "claude, gemini, codex, opencode, grok, mirror, antigravity"
+STAMP_RE = re.compile(
+    r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$")
+BAD_RANGES = ((0x00, 0x1f), (0x7f, 0x9f), (0x2028, 0x2029), (0x202a, 0x202e), (0x2066, 0x2069))
+
+HELP = """usage: sandy-brief < brief.json
+Writes this agent's status brief. The brief is read as one JSON object on stdin,
+in the format of SPECIFICATION.md Appendix C.11:
+  needs_you (required): "nothing", "blocking" or "when_convenient"
+  goal, needs_you_text, done, now, next: one line of plain text each, or null
+  v (optional, must be 1); updated_at is ignored: sandy-brief stamps it (UTC).
+Text over 300 bytes a field, or 1000 bytes together, is cut, with a warning.
+It writes <brief_dir>/<agent>.json: the directory from the session marker, else
+SANDY_BRIEF_DIR; the agent from SANDY_PANE_AGENT, else a single SANDY_AGENT.
+Exit codes: 0 written, 1 input refused, 2 usage, 3 no target, 4 write failed.
+Example:
+  sandy-brief <<'EOF'
+  {"needs_you": "nothing", "goal": "Port the queue", "now": "Porting the consumer"}
+  EOF
+"""
+
+
+def say(msg):
+    sys.stderr.write("sandy-brief: " + msg + "\n")
+
+
+def q(value, limit=80):
+    return json.dumps(value)[:limit]
+
+
+def fail(code, problems):
+    for p in problems:
+        say(p)
+    say("nothing written")
+    sys.exit(code)
+
+
+class Refuse(Exception):
+    pass
+
+
+def kind(v):
+    if v is None:
+        return "null"
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if isinstance(v, str):
+        return "a string"
+    if isinstance(v, (int, float)):
+        return "a number"
+    if isinstance(v, dict):
+        return "an object"
+    return "an array"
+
+
+def resolve_agent():
+    pane = os.environ.get("SANDY_PANE_AGENT", "")
+    if pane:
+        if pane in AGENTS:
+            return pane
+        fail(3, ["SANDY_PANE_AGENT=%s is not an agent sandy runs (%s)" % (q(pane), AGENT_LIST)])
+    raw = os.environ.get("SANDY_AGENT", "")
+    if not raw:
+        fail(3, ["cannot tell which agent this is: SANDY_AGENT is not set (is this a sandy container?)"])
+    names = [n.strip() for n in raw.split(",") if n.strip()]
+    if len(names) > 1:
+        fail(3, ["cannot tell which agent this is: SANDY_AGENT names several (%s) and SANDY_PANE_AGENT is not set" % q(raw)])
+    if len(names) == 1 and names[0] in AGENTS:
+        return names[0]
+    fail(3, ["SANDY_AGENT=%s is not an agent sandy runs (%s)" % (q(raw), AGENT_LIST)])
+
+
+def resolve_dir():
+    cand, source = None, None
+    try:
+        with open(MARKER, "rb") as fh:
+            m = json.loads(fh.read(1048576).decode("utf-8"))
+        if isinstance(m, dict) and isinstance(m.get("brief_dir"), str) and m["brief_dir"]:
+            cand, source = m["brief_dir"], "the session marker"
+    except (OSError, ValueError):
+        pass
+    if cand is None:
+        env = os.environ.get("SANDY_BRIEF_DIR", "")
+        if env:
+            cand, source = env, "SANDY_BRIEF_DIR"
+    if cand is None:
+        fail(3, ["no brief directory: %s has no brief_dir and SANDY_BRIEF_DIR is not set (this container was launched by a sandy older than 2.17.0)" % MARKER])
+    if not os.path.isabs(cand) or "\0" in cand or not os.path.isdir(cand):
+        fail(3, ["the brief directory %s (from %s) does not exist or is not a directory" % (q(cand, 4096), source)])
+    return cand
+
+
+def no_const(name):
+    raise Refuse("input is not valid JSON: %s is not allowed" % name)
+
+
+def no_dups(pairs):
+    seen = {}
+    for k, v in pairs:
+        if k in seen:
+            raise Refuse('member %s appears more than once' % q(k))
+        seen[k] = v
+    return seen
+
+
+def bad_char(s):
+    for i, ch in enumerate(s):
+        o = ord(ch)
+        if 0xd800 <= o <= 0xdfff:
+            return i + 1, o, True
+        for lo, hi in BAD_RANGES:
+            if lo <= o <= hi:
+                return i + 1, o, False
+    return None
+
+
+def cut(s, n):
+    return s.encode("utf-8")[:n].decode("utf-8", "ignore")
+
+
+def stamp():
+    try:
+        r = subprocess.run(["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+        out = r.stdout.decode("utf-8", "replace").strip()
+        if r.returncode == 0 and STAMP_RE.match(out):
+            datetime.strptime(out, "%Y-%m-%dT%H:%M:%SZ")
+            return out
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    say("warning: could not read the clock (date -u failed); updated_at is null")
+    return None
+
+
+def main():
+    args = sys.argv[1:]
+    if args in (["--help"], ["-h"]):
+        sys.stdout.write(HELP)
+        return 0
+    if args:
+        say("unknown argument: %s (the brief is read as JSON on stdin; see sandy-brief --help)" % q(args[0]))
+        return 2
+    if sys.stdin.isatty():
+        say("the brief is read as JSON on stdin; pipe it in (see sandy-brief --help)")
+        return 2
+    agent = resolve_agent()
+    brief_dir = resolve_dir()
+
+    data = sys.stdin.buffer.read(INPUT_MAX + 1)
+    if len(data) > INPUT_MAX:
+        fail(1, ["input is larger than %d bytes" % INPUT_MAX])
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        fail(1, ["input is not valid UTF-8 (at byte %d)" % e.start])
+    if not text.strip():
+        fail(1, ["no input: pipe the brief as one JSON object on stdin"])
+    try:
+        obj = json.loads(text, parse_constant=no_const, object_pairs_hook=no_dups)
+    except Refuse as e:
+        fail(1, [str(e)])
+    except ValueError as e:
+        fail(1, ["input is not valid JSON: %s" % str(e)[:200]])
+    except RecursionError:
+        fail(1, ["input is not valid JSON: nested too deeply"])
+    if not isinstance(obj, dict):
+        fail(1, ["input must be one JSON object (got %s)" % kind(obj)])
+
+    problems = []
+    for k in obj:
+        if k not in ALLOWED:
+            problems.append("unknown member %s (allowed: %s)" % (q(k), ", ".join(ALLOWED)))
+    if "v" in obj:
+        v = obj["v"]
+        if not (type(v) is int and v == 1):
+            problems.append("v must be the number 1 (got %s)" % json.dumps(v)[:40])
+    if "needs_you" not in obj:
+        problems.append('needs_you is required: one of "nothing", "blocking", "when_convenient"')
+    elif not (isinstance(obj["needs_you"], str) and obj["needs_you"] in NEEDS):
+        problems.append('needs_you must be one of "nothing", "blocking", "when_convenient" (got %s)' % json.dumps(obj["needs_you"])[:40])
+    vals = {}
+    for f in FIELDS:
+        v = obj.get(f)
+        if v is None:
+            vals[f] = None
+            continue
+        if not isinstance(v, str):
+            problems.append("%s must be a string or null (got %s)" % (f, kind(v)))
+            continue
+        b = bad_char(v)
+        if b is not None:
+            n, o, sur = b
+            if sur:
+                problems.append("%s is not valid Unicode (a lone surrogate at character %d)" % (f, n))
+            else:
+                problems.append("%s holds a control character U+%04X at character %d; a field is one line of plain text" % (f, o, n))
+            continue
+        vals[f] = v
+    if problems:
+        fail(1, problems)
+
+    for f in FIELDS:
+        v = vals[f]
+        if v is not None and len(v.encode("utf-8")) > FIELD_MAX:
+            n = len(v.encode("utf-8"))
+            vals[f] = cut(v, FIELD_MAX)
+            say("warning: %s is %d bytes; cut to %d (a field holds at most %d bytes)" % (f, n, len(vals[f].encode("utf-8")), FIELD_MAX))
+    total = 0
+    for f in FIELDS:
+        v = vals[f]
+        if v is None:
+            continue
+        room = TOTAL_MAX - total
+        n = len(v.encode("utf-8"))
+        if n > room:
+            v = cut(v, room)
+            vals[f] = v
+            say("warning: %s cut to %d bytes (the five fields hold at most %d bytes together)" % (f, len(v.encode("utf-8")), TOTAL_MAX))
+            n = len(v.encode("utf-8"))
+        total += n
+
+    out = {"v": 1, "goal": vals["goal"], "needs_you_text": vals["needs_you_text"],
+           "needs_you": obj["needs_you"], "done": vals["done"], "now": vals["now"],
+           "next": vals["next"], "updated_at": stamp()}
+    payload = (json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+
+    target = brief_dir + "/" + agent + ".json"
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(prefix="." + agent + ".json.", suffix=".tmp", dir=brief_dir)
+        try:
+            view = memoryview(payload)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fchmod(fd, 0o644)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, target)
+    except OSError as e:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        fail(4, ["could not write %s: %s" % (target, e.strerror or "error")])
+    sys.stdout.write("sandy-brief: wrote %s\n" % target)
+    return 0
+
+
+sys.exit(main())
+SANDY_BRIEF_HELPER
+
 # Blocks an AskUserQuestion call that batches two or more questions (#705); the
 # policy settings register it as a PreToolUse command hook. Exit 2 tells the
 # agent to walk the user through them one at a time with the decide-with-me
@@ -19676,6 +19957,8 @@ fi
 if [ "$_SANDY_IS_MULTI" = false ]; then
     # --- Single-agent launch ---
     _agent="${_SANDY_AGENTS[0]}"
+    # The agent's own name for sandy-brief (#745); the tmux server copies it to the pane.
+    export SANDY_PANE_AGENT="$_agent"
 
     # Claude remote-control is a special case (no tmux, no auto-resume)
     if [ "$_agent" = "claude" ] && [ "${SANDY_REMOTE_CONTROL:-false}" = "true" ]; then
@@ -19726,28 +20009,11 @@ if [ "$_SANDY_IS_MULTI" = false ]; then
         _sandy_hold_session
     else
         # Foreground: create detached, tag the pane, THEN attach in this
-        # process — the exact pattern the multi-agent path below already
-        # uses and relies on, so it is proven rather than speculative, and
-        # the option is set before any client attaches (decision: #378).
-        # A chained `\; set-option ...` on the same `new-session` invocation
-        # was considered instead. Note this is NOT ruled out by `--`: tmux's
-        # argument parser (`cmd_parse_from_arguments`, cmd-parse.y) splits
-        # the whole argument list into separate commands at any argument
-        # ENDING in an unescaped `;` — the text before that `;` is kept as
-        # the current command's last argument, and only a trailing literal
-        # backslash immediately before it (a raw two-byte `\;` argv suffix
-        # — reached by quoting it in the shell, e.g. `'\;'`, never by the
-        # shell's own escaping of a bare `;`, which strips to one byte)
-        # turns it back into a literal semicolon instead of a split. This
-        # split pass runs before any command parses its own options, so `--`
-        # never protects a later argument from it — a trailing `\; set-option
-        # ...` (the shell strips its escaping backslash before tmux ever
-        # sees the argument, so tmux receives a literal `;`) *would* be
-        # parsed as a second tmux command, not swallowed into `bash -c`'s
-        # argv. create-detached-then-attach was kept anyway because it
-        # matches the already-proven multi-agent pattern exactly, rather
-        # than introducing a second, unexercised form of the same
-        # tag-before-attach guarantee.
+        # process, the pattern the multi-agent path below relies on, so the
+        # option is set before any client attaches (#378). A chained `\; set-option`
+        # on the same new-session was rejected: tmux splits its argument list at
+        # any argument ending in an unescaped `;`, and `--` never protects a
+        # later argument from that (docs/DESIGN-NOTES.md, "Pane tagging").
         #
         # Do NOT `exec` the attach: this process still needs its EXIT trap
         # (the ANSI color-4 palette remap earlier in this script) to run
@@ -19767,8 +20033,11 @@ else
         _first="${_SANDY_AGENTS[0]}"
         sandy_log "Headless mode with multi-agent: routing to $_first only"
         AGENT_CMD="$(_sandy_build_agent_cmd "$_first" "$@")"
+        export SANDY_PANE_AGENT="$_first"
         exec bash -c "$AGENT_CMD"
     fi
+    # The tmux server's global environment must not carry one name for every pane (#745).
+    unset SANDY_PANE_AGENT
 
     _agent_names="$(IFS=' + '; echo "${_SANDY_AGENTS[*]}")"
     sandy_log "Launching $_agent_names (multi-pane)"
@@ -19787,20 +20056,20 @@ else
     # harness against an image predating the option.
     _cmd0="$(_sandy_build_agent_cmd "${_SANDY_AGENTS[0]}" "$@")"
     [ "${SANDY_TEST_PANE_TAGS:-0}" = "1" ] && _cmd0="printf '[sandy:pane-agent] %s\n' '${_SANDY_AGENTS[0]}'; $_cmd0"
-    _p_id="$(tmux new-session -d -P -F '#{pane_id}' -s sandy -n "sandy: ${SANDY_PROJECT_NAME:-$(basename "$WORKSPACE")}" -- bash -c "$_cmd0 2>&1")"
+    _p_id="$(tmux new-session -d -P -F '#{pane_id}' -s sandy -n "sandy: ${SANDY_PROJECT_NAME:-$(basename "$WORKSPACE")}" -- env SANDY_PANE_AGENT="${_SANDY_AGENTS[0]}" bash -c "$_cmd0 2>&1")"
     tmux set-option -p -t "$_p_id" @sandy_pane_agent "${_SANDY_AGENTS[0]}" 2>/dev/null
 
     # Second agent: split horizontally
     _cmd1="$(_sandy_build_agent_cmd "${_SANDY_AGENTS[1]}" "$@")"
     [ "${SANDY_TEST_PANE_TAGS:-0}" = "1" ] && _cmd1="printf '[sandy:pane-agent] %s\n' '${_SANDY_AGENTS[1]}'; $_cmd1"
-    _p_id="$(tmux split-window -h -P -F '#{pane_id}' -t sandy -- bash -c "$_cmd1 2>&1")"
+    _p_id="$(tmux split-window -h -P -F '#{pane_id}' -t sandy -- env SANDY_PANE_AGENT="${_SANDY_AGENTS[1]}" bash -c "$_cmd1 2>&1")"
     tmux set-option -p -t "$_p_id" @sandy_pane_agent "${_SANDY_AGENTS[1]}" 2>/dev/null
 
     # Third agent (if present): split the right pane vertically
     if [ "$_SANDY_AGENT_COUNT" -ge 3 ]; then
         _cmd2="$(_sandy_build_agent_cmd "${_SANDY_AGENTS[2]}" "$@")"
         [ "${SANDY_TEST_PANE_TAGS:-0}" = "1" ] && _cmd2="printf '[sandy:pane-agent] %s\n' '${_SANDY_AGENTS[2]}'; $_cmd2"
-        _p_id="$(tmux split-window -v -P -F '#{pane_id}' -t sandy.1 -- bash -c "$_cmd2 2>&1")"
+        _p_id="$(tmux split-window -v -P -F '#{pane_id}' -t sandy.1 -- env SANDY_PANE_AGENT="${_SANDY_AGENTS[2]}" bash -c "$_cmd2 2>&1")"
         tmux set-option -p -t "$_p_id" @sandy_pane_agent "${_SANDY_AGENTS[2]}" 2>/dev/null
     fi
 
@@ -19815,7 +20084,7 @@ else
     if [ "$_SANDY_AGENT_COUNT" -ge 4 ]; then
         _cmd3="$(_sandy_build_agent_cmd "${_SANDY_AGENTS[3]}" "$@")"
         [ "${SANDY_TEST_PANE_TAGS:-0}" = "1" ] && _cmd3="printf '[sandy:pane-agent] %s\n' '${_SANDY_AGENTS[3]}'; $_cmd3"
-        _p_id="$(tmux split-window -v -P -F '#{pane_id}' -t sandy.0 -- bash -c "$_cmd3 2>&1")"
+        _p_id="$(tmux split-window -v -P -F '#{pane_id}' -t sandy.0 -- env SANDY_PANE_AGENT="${_SANDY_AGENTS[3]}" bash -c "$_cmd3 2>&1")"
         tmux set-option -p -t "$_p_id" @sandy_pane_agent "${_SANDY_AGENTS[3]}" 2>/dev/null
     fi
 
