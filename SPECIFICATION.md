@@ -125,6 +125,8 @@ All introspection flags are **fast-path handlers**: they run before image builds
 | `--validate-config PATH` | Parse a config file, classify it as privileged (exactly `$SANDY_HOME/config` or `$SANDY_HOME/.secrets`) or passive (any other path), and emit `{schema_version, path, source_tier, errors[], warnings[], unknown_keys[], privileged_keys_requiring_approval[], approval_status, approval_file_path}`. Exits 1 if the file does not exist or the flag was called with no argument; exits 0 otherwise (a "pending" approval is not an error — it's the normal state before first interactive approval). |
 | `--print-version` | (1.7.0, #159) Emit `{schema_version, version, commit, full_version}` — a standalone version probe so a consumer (e.g. sandy-ui) can detect sandy's version without the chicken-and-egg of reading it out of `--print-schema`'s own payload. `commit` is `""` (not `null`) when unknown, matching `--print-schema`'s `sandy.commit` convention; both are computed by the shared `_sandy_commit_hash()` helper. `full_version` — not `version` — is the stable cache key: `version` alone stays unchanged (e.g. `"1.7.0-dev"`) across every commit on the dev/rc channel until the numbered release ships. Always exits 0. **Not recognized by pre-1.7.0 sandy** — the main parser forwards unknown flags to the wrapped agent rather than erroring, so probe with `--version` first (guaranteed `sandy <full_version>` format, safe on every version) and only call `--print-version` once that confirms 1.7.0+. |
 
+| `--print-briefs --json [--workspace PATH]` | (2.17.0, #744) Print each agent's status brief (Appendix C.11) as `{schema_version, briefs[]}`, one element per `<agent>.json` found in the sandboxes' brief directories, with every text field sanitized and capped. Filesystem and node only: no Docker, no lock, no config. `--json` is required. Exit 0, including with no briefs; 1 on a usage error or when `$SANDY_HOME/sandboxes` cannot be listed. |
+
 See `SPEC_INTROSPECTION.md` for field-by-field documentation and the stability contract (additive changes within schema_version=4, breaking changes bump the version).
 
 ### Verbosity Flags
@@ -391,6 +393,8 @@ A supervised entry's own state directory is `/opt/sandy/feature-state/<feature>`
 
 Other `sandy.*` labels (`sandy.managed`, `sandy.role` (run-time: `agent` or `proxy`), `sandy.launch_id` (run-time, 2.14.0, #685: on every agent run, daemon, headless or terminal, never on the proxy; the value of the run's `-e SANDY_LAUNCH_ID`, which `--print-state` reads from the same `docker ps` it already makes to tie a container to the activity records it wrote; it also uses it to find that launch's marker copy for `running_containers[].container_workspace_path`, #689; `--update-sessions` reads the same copy for the `agents` the container recorded, 2.16.0, #729, and `--restart` reads it likewise, 2.16.0, #730), `sandy.provision_id`, `sandy.provisioned_at`, the image labels `sandy.feature_entries`, `sandy.proxy_src` and `sandy.proxy_epoch`) are internal; the proxy's two are published through `--print-state` as `proxy_image_src`/`proxy_image_epoch`.
 
+**4. Status-brief directory (2.17.0, #744).** `brief/` is mounted read-write at `/opt/sandy/brief` in every agent container, whichever agents the launch runs. An agent writes its status brief there as `<agent>.json` (format: Appendix C.11); the container path is also in the marker's `brief_dir` and the `SANDY_BRIEF_DIR` variable. A tool on the host reads the briefs with `sandy --print-briefs --json`, not by listing the directory.
+
 **Also a contract, but documented elsewhere:**
 - the in-container session marker at `/etc/sandy-session.json` (its host copy is private; use `--print-state`);
 - the pane-identity contract (§12);
@@ -426,6 +430,7 @@ Other `sandy.*` labels (`sandy.managed`, `sandy.role` (run-time: `agent` or `pro
 │   ├── go/                        # → ~/go (GOPATH)
 │   ├── cargo/                     # → ~/.cargo
 │   ├── venv/                      # → <workspace>/.venv overlay (when the workspace has a .venv/)
+│   ├── brief/                     # CONTRACT → /opt/sandy/brief (rw): the agents' <agent>.json status briefs (2.17.0, #744)
 │   ├── feature-state/<feature>/   # → /opt/sandy/feature-state/<feature> (rw), one per adopted entry
 │   ├── launch/<id>/               # what THIS launch hands its container (#400): deleted at the next launch
 │   │   ├── sandy-session.json     #   → /etc/sandy-session.json (ro), the mount source of the marker
@@ -906,6 +911,8 @@ If the host UID differs from the image default (1001), sandy generates custom `p
 ### Environment Variables Passed to Container
 
 **Secret values never ride argv.** Credential values (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `GEMINI_API_KEY`, the four `GOOGLE_*` Vertex/Google variables, `OPENAI_API_KEY`, `XAI_API_KEY`, `REFLECTION_API_KEY`, `GIT_TOKEN`, `GH_ACCOUNTS`, `TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`, and every value named by `SANDY_EXTRA_ENV`) are written as `NAME=VALUE` lines to a mode-600 file in a fresh mode-700 `mktemp -d` directory and passed with a single `docker run --env-file` (`_sandy_add_secret_env`, #13), never as `-e` arguments, which any local user can read from the process list. Everything else is a plain `-e`, including the deliberate empty `-e CLAUDE_CODE_OAUTH_TOKEN=`.
+
+**Status brief** (2.17.0, #744): `SANDY_BRIEF_DIR=/opt/sandy/brief`, on every agent container: where the agent writes its `<agent>.json` brief (Appendix C.11).
 
 **Launch handoff** (#400): `SANDY_LAUNCH_ID` — this launch's random `[A-Za-z0-9]+` id; `user-setup.sh` moves exactly the `<target>.sandy-launch.<id>` files carrying it onto their targets before anything else touches an agent home (C.3), and nothing else.
 
@@ -2996,6 +3003,7 @@ Written to `$SANDBOX_DIR/sandy-session.json` on every launch (the host-side copy
   "cross_session_inbound": "refuse",
   "cross_session_inbound_source": "explicit",
   "agents": ["claude"],
+  "brief_dir": "/opt/sandy/brief",
   "image": {"name": "sandy-project-myproject-a1b2c3d4", "id": "sha256:9f2e…", "project_layer": true},
   "agent_args": {"claude": [{"feature": "notify", "args": ["--mcp-config", "/opt/sandy/features/notify/mcp-servers.json"]}]},
   "agent_args_composed": {"claude": [{"flag": "--append-system-prompt-file", "policy": "concat", "composed": true, "from": ["feature 'policy'", "feature 'notify'"], "path": "/opt/sandy/agent-args/claude.append-system-prompt-file.md"}]},
@@ -3037,6 +3045,7 @@ Written to `$SANDBOX_DIR/sandy-session.json` on every launch (the host-side copy
 | `feature_entries` | (2.4.0, #381) Every feature manifest `entry` this launch adopted, keyed by feature name. Each entry: `{path}` — **launch INTENT only**: the marker is written before `docker run`, so it cannot know whether an entry actually started (that is `--print-state`'s `feature_entries.<name>` object, which adds the LIVE fields `state`/`restarts`/`executable_present`/`state_dir`). `path` is the container path. As of 2.6.0 (#382, decisions 1-2) this is the ONLY field per entry: `relay_alias` and `disabled_by` are removed along with `relay{}` itself — there is no longer a designated entry for `relay_alias` to point at, and no longer a way to disable an entry for `disabled_by` to record (decision 3 made `SANDY_RELAY=0` a hard error). A marker written by a pre-2.6.0 sandy can still carry both keys on disk; `--print-state` still reads such a marker back correctly (§172(7i)/(7j)). Same three states as `agent_args`: ABSENT = a sandy predating the field; `{}` = no feature declared an entry (or every declared one was skip'd by the manifest itself, which is a different, earlier stage than this field covers); populated = every adopted entry. Every entry, including what used to be the relay-designated one, is reported here identically — there is no separate top-level object any more. |
 | `claude_sessions` | (2.9.0) The named Claude sessions (`.sandy/sessions/`) this launch **declared**, as `[{slug, name, receives}]` on ONE line, or `[]` when none applied (never `null`). Launch intent only: whether each came up is runtime state the container writes to `~/.claude/.sandy-sessions.tsv`, which `--print-state` reports beside this as `claude_sessions.status`. |
 | `offline` | (2.4.0, #219) `true` when `SANDY_OFFLINE=1` / `--no-update-check` suppressed the update lookups this launch (B.3), so a run launched on a possibly-unpatched agent **by choice** is provable after the fact. `false` otherwise. Absent = a sandy predating the field. |
+| `brief_dir` | (2.17.0, #744) The in-container directory an agent writes its status brief into, `/opt/sandy/brief` (Appendix C.11). Present on every marker a 2.17.0 or later sandy writes; absent means a sandy that predates the feature; never `null`. |
 | `cred_mode` | Worst Claude credential actually present in the container (#130): `profile` (1.11.0 — one Anthropic Console profile from `ant auth login`, workspace-scoped; everything else withheld) \| `profile-access-only` (1.12.0 — that profile with its `refresh_token` stripped under `SANDY_SUSPICIOUS`, so it dies at `expires_at`) \| `oauth-token` (long-lived env token) \| `access-token-only` (refresh token stripped under `SANDY_SUSPICIOUS`) \| `full` (complete OAuth file incl. refresh token) \| `api-key` \| `none`. Tested in that order — first match wins, and under `profile` a host `CLAUDE_CODE_OAUTH_TOKEN` may still be *set* (it is withheld at the forwarding site), so the profile test comes first. States blast radius, not intent; recorded every launch. |
 | `credentials` | Which credential each agent used, for the ones that name no account of their own (2.9.0): `claude` when `cred_mode` is `oauth-token` or `api-key`, `codex` when codex ran on an `OPENAI_API_KEY` (the ephemeral `auth.json`). Each is `{kind, fingerprint, label, since}`: `fingerprint` is the first 8 hex digits of the secret's sha256 (what `sandy --fingerprint-token` prints); `label` is the operator's name for that fingerprint from `$SANDY_HOME/credential-labels` at launch, by the same rules `--accounts` uses, and is left out when there is none (so an in-container tool can name the credential without the host file being mounted); `since` is when sandy saw that credential start: this launch if the previous marker named a different fingerprint, a different `cred_mode`, or no marker existed; carried forward if the fingerprint is unchanged; left out when it cannot be known (a previous marker from before this field with the same `cred_mode`). An account login and a profile are not fingerprinted: they rotate, and Claude Code records their account. `{}` when there is nothing to record, never `null`. Read by `--accounts`. |
 | `github` | The gh account sandy made active in the container and why (2.9.0): `{"account": "<user>", "reason": "<SANDY_GH_ACCOUNT \| only account \| owns origin \| can push to <owner>/<repo> \| host active account>"}`, chosen on the host before this file is written (§10 step 7). `{}` when the host has no gh accounts or none could be chosen, never `null` (§177). |
@@ -3086,6 +3095,56 @@ Rules:
 7. A `removed` entry is written before anything of that sandbox is deleted (the sandbox directory, the feature's instance tree, the selection record), so a removal that stops partway (a crash, or exit 1 on a tree it could not delete) still leaves its entry. If the entry cannot be written, or `selected.json` cannot be published, `--remove-sandbox` exits 1 naming the cause and deletes nothing of that sandbox; running it again completes the removal and rewrites the entry with the new instant. `--reset-sandbox` and `--dry-run` write nothing. All three selectors (default/`--workspace`, `--sandbox`, `--orphans`) write.
 
 A feature gets an entry only when its `instances/<slug>` or `.selected/<slug>` exists at that moment. Every feature directory is still re-rendered by a removal, so its file gains `"removed": []`.
+
+### C.11 Status brief `<agent>.json` (stable, 2.17.0, #744)
+
+What an agent says it is working on, written by the agent and read by `sandy --print-briefs`. Sandy mounts one directory per sandbox, `$SANDBOX_DIR/brief/`, read-write at `/opt/sandy/brief` in every agent container, exports its path as `SANDY_BRIEF_DIR`, and records it in the session marker as `brief_dir` (Appendix C.9). A writer finds the directory from either, preferring the marker, and writes one file per agent: `<brief_dir>/<agent>.json`, where `<agent>` is one of the names in `--print-schema`'s `agents[]` (`claude`, `gemini`, `codex`, `opencode`, `grok`, `mirror`, `antigravity`). A file with any other name is never read. The file holds one JSON object, UTF-8, with no byte order mark:
+
+```json
+{
+  "v": 1,
+  "goal": "Move the billing service to the new queue",
+  "needs_you_text": "Choose between the two retry policies",
+  "needs_you": "blocking",
+  "done": "Ported the producer",
+  "now": "Porting the consumer",
+  "next": "Run the load test",
+  "updated_at": "2026-12-23T14:00:00Z"
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `v` | The number `1`. A file whose `v` is anything else (absent, `2`, `"1"`) is refused with reason `unsupported_version`. A writer raises it only for a change a v1 reader cannot take as it is. |
+| `goal`, `needs_you_text`, `done`, `now`, `next` | Free text, each a string. Anything that is not a string reads as unknown (`null`). |
+| `needs_you` | Exactly `"nothing"`, `"blocking"` or `"when_convenient"`. Anything else reads as unknown (`null`). |
+| `updated_at` | `YYYY-MM-DDTHH:MM:SSZ`, UTC; 1 to 9 fraction digits are accepted and dropped. Anything else reads as `null`. |
+
+Readers and writers: **a reader MUST ignore unknown members**, and a writer may add them (they are never published). Writers should replace the file in one step (write a temporary name in the same directory, then rename it); a reader never waits for a write.
+
+**What `sandy --print-briefs --json [--workspace PATH]` guarantees** (the document is `{"schema_version": 4, "briefs": [...]}`, one element per file found, in every sandbox or in PATH's only; order carries no meaning):
+
+- It reads only the seven fixed names, opening each with `O_NOFOLLOW|O_NONBLOCK` in one step and judging the open descriptor with `fstat`: a link, a FIFO, a directory or a device is never read, and nothing waits. It reads at most 8192 bytes, then parses strict JSON with node (a host without node reports every file as `no_parser`). It makes no Docker call, takes no lock and loads no configuration.
+- Every text field it publishes is well-formed UTF-8 (a lone surrogate or an invalid byte becomes U+FFFD) with no control character: C0, DEL, C1, U+2028, U+2029 and the bidirectional embedding, override and isolate controls each become one space. A field is cut on a code-point boundary at 300 bytes, and the five fields together at 1000 bytes (taken in the order `goal`, `needs_you_text`, `done`, `now`, `next`; once the total is reached the rest are `""`).
+- An element's members, in order: `sandbox` (the sandbox name), `agent`, `session` (the session the brief belongs to: today always the sandbox name, one session per sandbox), `updated_at`, `mtime` (the descriptor's modification time, UTC seconds; `null` when the file was never opened), `needs_you`, `fields` (the five keys, each a string or `null`), `truncated` (a field or brief cap cut text, or the file was over 8192 bytes and its first 8192 still parsed) and, **only** when the file could not be used, `reason`; the other members are then `null` (`truncated` `false`). Consumers MUST accept a `reason` they do not know.
+
+| `reason` | when |
+|---|---|
+| `link` | the file is a symbolic link |
+| `not_regular_file` | a FIFO, directory, device or socket |
+| `unreadable` | any other open or read error |
+| `too_large` | over 8192 bytes, and the first 8192 do not parse |
+| `not_json` | not strict JSON, including an empty file and a byte order mark |
+| `not_object` | JSON, but not an object |
+| `unsupported_version` | an object whose `v` is not the number `1` |
+| `no_parser` | the file exists but node is not on `PATH` |
+| `reader_failed` | node did not finish within its bound (10 s), failed, or printed nothing for this file |
+
+A sandbox whose `brief` (or the sandbox entry itself) is a link, or whose `brief` is not a directory, gets no element and one `[sandy] WARN:` line on stderr. A sandbox with no `brief` directory, or one with no file, gets nothing.
+
+**Trust.** A brief is the agent's claim, display text, never a verdict sandy makes. All agents of a sandbox run as one uid and share the directory, so any process in the container can write any agent's file; a stale file stays until its agent replaces it (`updated_at` and `mtime` say how old it is). Sandy never deletes or rewrites a brief. `--print-state`'s `activity` is sandy's own measurement and is unrelated: a consumer may show both, and sandy never merges them. `--print-state` reads no brief.
+
+---
 
 ## Appendix D: Platform-Specific Behavior
 
@@ -3841,6 +3900,15 @@ flags above is emitted, the conditional default in §C.2a resolves to
 host-side path check left to run before this skip decision, since none
 exists any more.
 
+### E.12b Status-brief directory mount (all launches, 2.17.0, #744)
+
+```bash
+-v "<SANDBOX>/brief:/opt/sandy/brief"
+-e "SANDY_BRIEF_DIR=/opt/sandy/brief"
+```
+
+On the agent container of every launch (any agent, a combo, headless, `--start`, `--remote`, `--provision`, `--login`), never on the proxy's. The mount is read-write: the agent writes `<agent>.json` there (Appendix C.11). `<SANDBOX>/brief/` is created once and kept with its contents across launches; sandy never replaces a file in it. A link at that path, or a file where the directory belongs, is removed (never followed) and replaced by an empty directory, with a warning. The mount is emitted after the agent-home mounts, so the exact-homes check (§177(1)) never sees it. `/opt/sandy/brief` is a mount point, so inside the container the agent can write the files in it but cannot rename or remove the directory.
+
 ### E.13 Sandbox Mount
 
 When the launch includes `claude`, the sandbox's `claude/` subdirectory (not the sandbox directory itself) becomes `~/.claude` inside the container:
@@ -3941,6 +4009,9 @@ Non-secret values are passed via `-e KEY=VALUE`. Secret values (credentials, tok
 # Workspace identity
 SANDY_WORKSPACE=<container_path>
 SANDY_PROJECT_NAME=<basename>
+
+# Status brief (2.17.0, #744): where the agent writes its <agent>.json
+SANDY_BRIEF_DIR=/opt/sandy/brief
 
 # Claude Code config
 SANDY_MODEL=<model>

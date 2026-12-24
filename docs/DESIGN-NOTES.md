@@ -213,6 +213,18 @@ Sandy solves this by bind-mounting a sandbox-owned overlay over `$WORKSPACE/.ven
 
 **Concurrent launches.** Only one sandy may run against a given workspace at a time. On launch, sandy takes a workspace mutex (`mkdir` on `$SANDY_HOME/sandboxes/.<name>.lock`, which is atomic on every POSIX filesystem and needs no external dependency) and writes its PID into `$LOCK/pid`. A second launch against the same workspace reads that PID and probes liveness via `kill -0`: if the holding process is still running, sandy fails fast with a clear error naming the pid; if the PID is gone (e.g. after a `kill -9` or OOM), sandy auto-clears the stale lock and proceeds. PID reuse is theoretically possible — if the OS recycled the PID to an unrelated process, `kill -0` says "alive" and sandy errors out (false positive); the user clears manually. That's the safer default than a false negative that clobbers an active session. The introspection surface (`sandy --print-state`) reports `lock_holder_alive: true|false|null` per sandbox so external tools can see the same view. Two agents editing the same codebase would step on each other's edits anyway — use separate workspaces for parallel work.
 
+## Status briefs (2.17.0, #744)
+
+**Its own mount, `$SANDBOX_DIR/brief` at `/opt/sandy/brief`.** The rw mounts every agent gets are the package caches, which sit in `$HOME` where agents index files; the agent homes exist only for the agents a launch runs, so a combo would need one directory per agent and `SANDY_BRIEF_DIR` could not be the same for every pane. One extra `-v`, beside the feature-state precedent under `/opt/sandy`, which already works with the agent run's `--read-only`. The mount sits after the agent-home block because §177(1) asserts that block's exact contents.
+
+**lstat for the directory, no-follow open for the file.** In the container `/opt/sandy/brief` is a mount point and its parent is image filesystem; on the host nothing mounts `$SANDBOX_DIR` itself. So the agent controls the entries of `brief/`, never `brief/`: an `lstat` of the directory cannot be raced. The files it can replace at any moment, so each is opened `O_NOFOLLOW|O_NONBLOCK` in one step and judged by `fstat`; a bash test followed by a read would be check-then-read. Do not "fix" the directory check into something heavier, and do not copy it onto the file.
+
+**Node only (D14's reasoning, as the activity projector).** jq opens blocking and follows links, `dd iflag=nofollow` is GNU-only, and a stock macOS `python3` can be the Command Line Tools stub that opens an install dialog. One implementation of the sanitizing rules; a host without node gets `reason: "no_parser"` per file, never an empty list.
+
+**`--json` is required for now.** A human table can be added later as an additive change (the no-`--json` invocation goes from an error to a table); an always-JSON flag that ignored `--json` would make that later default a breaking change.
+
+**`v` must be the number 1.** A writer raises `v` only for a change a v1 reader cannot take as it is, so reading a v2 file under v1 meanings could publish the wrong thing.
+
 ## Daemon Mode (`--start` / `--attach` / `--stop`, milestone 1.1.0, #17)
 
 Decouples a session's lifetime from the launching client, so a session survives a closed terminal / VSCode quit and can be reattached later. Additive: bare `sandy` is byte-unchanged (every daemon branch is gated on `SANDY_START` / `SANDY_ATTACH` / `SANDY_STOP` / `SANDY_DAEMON_SUPERVISOR` / the container-side `SANDY_DAEMON`).

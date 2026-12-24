@@ -7038,6 +7038,17 @@ _SANDY_ACT_DETAILS="permission_prompt idle_prompt ask_user plan_approval declare
 # running_containers[].container_workspace_path (#689): the length cap, in bytes.
 _SANDY_CWP_MAX=4096
 
+# --print-briefs (2.17.0, #744): the agents' status briefs. One file per agent,
+# <agent>.json, in $SANDBOX_DIR/brief, mounted rw at _SANDY_BRIEF_CDIR in every
+# agent container. _SANDY_BRIEF_AGENTS must equal --print-schema's agents[] names
+# (the test suite compares them). Caps are bytes of UTF-8.
+_SANDY_BRIEF_CDIR="/opt/sandy/brief"
+_SANDY_BRIEF_AGENTS="claude gemini codex opencode grok mirror antigravity"
+_SANDY_BRIEF_FIELD_MAX=300
+_SANDY_BRIEF_TOTAL_MAX=1000
+_SANDY_BRIEF_FILE_MAX=8192
+_SANDY_BRIEF_REASONS="link not_regular_file unreadable too_large not_json not_object unsupported_version no_parser reader_failed"
+
 # "a b c" -> ["a","b","c"] (no fork). Sets _SANDY_ACT_JL.
 _sandy_act_jlist_v() {
     local _w _o=""
@@ -7643,6 +7654,7 @@ _sandy_emit_schema() {
     printf ','
     printf '{'; _json_kv name '"--approvals"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"Report, as one JSON document, what each launch approval gate (privileged workspace config keys, symlinks escaping the workspace, the .sandy/Dockerfile build) would decide for a workspace: approved, pending, changed, refused or not_applicable. Judged by the launch path itself (the combined workspace config and .secrets, minus keys the environment sets); key names only, never values. Read-only: grants nothing, writes nothing, needs no Docker. Exit 0 when nothing is unresolved, 2 when a gate would be withheld or refused, 1 when no report could be produced. Sub-options: --workspace PATH."'; printf ','; _json_kv sub_options '["--workspace"]'; printf '}'
     printf ','; printf '{'; _json_kv name '"--accounts"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"Report which account each agent in each sandbox is signed in to, one row per agent the last launch ran: for Claude Code the email, organization and plan (organization type, seat tier and rate-limit tier) from the oauthAccount block in its .claude.json, for Codex the email and ChatGPT plan from its auth.json ID token, for Gemini the active Google account; plus the credential each used and whether a session holds the sandbox now. It is what each agent last recorded in the sandbox, not a live query. Filesystem only: no Docker. A table by default (SANDBOX, AGENT, CRED kind, ACCOUNT: an account login email, or a long-lived token or API key by its label from $SANDY_HOME/credential-labels, else its fingerprint; GITHUB: the gh account sandy made active at the last launch; organization, plan and dates are --json only); --json emits one JSON document. Prints personal data (email). Sub-options: --json, --workspace PATH."'; printf ','; _json_kv sub_options '["--json","--workspace"]'; printf '}'
+    printf ','; printf '{'; _json_kv name '"--print-briefs"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"Print the status brief of each agent (what it says it is working on and what it needs from you), read from the brief directory each sandbox mounts at /opt/sandy/brief, as one JSON document: {schema_version, briefs[]}, one element per <agent>.json found (sandbox, agent, session, updated_at, mtime, needs_you, fields, truncated, and reason when the file could not be used). The text is what the agent claims, sanitized: valid UTF-8, no control characters, at most 300 bytes per field and 1000 per brief. Filesystem only: no Docker. --json is required. Exit 0, including with no briefs; 1 on a usage error or when the sandboxes cannot be listed. Sub-options: --json, --workspace PATH."'; printf ','; _json_kv sub_options '["--json","--workspace"]'; printf '}'
     printf ','; printf '{'; _json_kv name '"--fingerprint-token"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"Print the 8-hex-digit fingerprint (the first 8 hex digits of its sha256) of a token or API key read from stdin: the value sandy records per launch in the session marker credentials.<agent>.fingerprint for a long-lived CLAUDE_CODE_OAUTH_TOKEN, an ANTHROPIC_API_KEY or a Codex OPENAI_API_KEY, and shows in --accounts. Name it by adding a line <fingerprint> <label> to $SANDY_HOME/credential-labels. Never takes the secret as an argument. No Docker needed."'; printf ','; _json_kv sub_options '[]'; printf '}'
     printf ','
     printf '{'; _json_kv name '"--start"';         printf ','; _json_kv type '"flag"';   printf ','; _json_kv description '"Start a detached daemon session for the workspace and return once attachable."'; printf ','; _json_kv sub_options '["--agent","--build-only","--new","--no-update-check","--rebuild","--remote","--workspace"]'; printf '}'
@@ -7679,7 +7691,7 @@ _sandy_emit_schema() {
     printf ','
     printf '{'; _json_kv name '"--provision"'; printf ','; _json_kv type '"flag"'; printf ','; _json_kv description '"Non-interactively materialize one workspace sandbox by running the REAL launch path once (start a detached daemon session, confirm it is up, then stop it) — never a flag that fabricates sandbox state directly. Safe no-op (exit 0) against a workspace that already has a live session (foreground lock holder or running daemon container). --all provisions every sandbox sandy already KNOWS about that is missing the per-sandbox state a launch creates -- pip/ since 2.6.0 (#382; relay-state/ was the target from 2.2.0 through 2.5.x, but a launch no longer creates it), which is what --reset-sandbox leaves behind, and what any launch that failed part-way leaves behind; it enumerates $SANDY_HOME/sandboxes, so a workspace that has never been launched has no directory and cannot be reached by it -- enrolling a new workspace stays a deliberate single --workspace call. A sandbox whose recorded workspace no longer exists cannot be provisioned: it is named, counted as unprepared, and makes the run exit non-zero rather than being skipped silently. Exit 0 iff every known sandbox ends with that state in place. Sub-options: --workspace PATH, --all, --dry-run, --yes."'; printf ','; _json_kv sub_options '["--all","--dry-run","--workspace","--yes"]'; printf '}'
     printf ','
-    printf '{'; _json_kv name '"--workspace"'; printf ','; _json_kv type '"string"'; printf ','; _json_kv arg_name '"PATH"'; printf ','; _json_kv description '"Target workspace directory (defaults to the current directory). Honored by the bare launch path (including -p/--rebuild/--build-only), --start, --attach, --stop, --restart, --exec, --login, --update-sessions, --reset-sandbox, --remove-sandbox, --unlock, --ack-report, --provision, --approvals, and --accounts. A launch refuses $HOME or a directory holding it, and $SANDY_HOME or a directory in or holding it (they would be mounted read-write). NOT accepted by --gc, --stop-all, --prune-orphans, --doctor, or the other introspection flags (--print-schema/--print-state/--validate-config)."'; printf ','; _json_kv sub_options '[]'; printf '}'
+    printf '{'; _json_kv name '"--workspace"'; printf ','; _json_kv type '"string"'; printf ','; _json_kv arg_name '"PATH"'; printf ','; _json_kv description '"Target workspace directory (defaults to the current directory). Honored by the bare launch path (including -p/--rebuild/--build-only), --start, --attach, --stop, --restart, --exec, --login, --update-sessions, --reset-sandbox, --remove-sandbox, --unlock, --ack-report, --provision, --approvals, --accounts, and --print-briefs. A launch refuses $HOME or a directory holding it, and $SANDY_HOME or a directory in or holding it (they would be mounted read-write). NOT accepted by --gc, --stop-all, --prune-orphans, --doctor, or the other introspection flags (--print-schema/--print-state/--validate-config)."'; printf ','; _json_kv sub_options '[]'; printf '}'
     printf ']'
 
     # agents — each with image, features, credential probe order
@@ -11442,11 +11454,230 @@ _sandy_rsy_cj_src() {   # $1 sandbox dir (local)
     fi
 }
 
+# --- `sandy --print-briefs --json [--workspace P]` (2.17.0, #744) -----------
+# Reads each sandbox's brief/<agent>.json for the seven fixed agent names. The
+# files are written by an agent inside the container, so everything about them
+# is hostile: the OPEN is the check (O_NOFOLLOW|O_NONBLOCK in one step, then
+# fstat), never a bash test followed by a read. Node only, like the activity
+# projector above: jq opens blocking and follows links.
+_sandy_brief_node_prog_v() {
+    read -r -d '' _SANDY_BRIEF_PROG <<'JS' || true
+const fs = require("fs");
+const FIELD_MAX = @FIELD_MAX@, TOTAL_MAX = @TOTAL_MAX@, FILE_MAX = @FILE_MAX@;
+const KEYS = ["goal", "needs_you_text", "done", "now", "next"];
+const NEEDS = ["nothing", "blocking", "when_convenient"];
+const UPD = /^([0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9])(\.[0-9]{1,9})?Z$/;
+const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const BAD = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+function wf(s) { return typeof s.toWellFormed === "function" ? s.toWellFormed() : s.replace(LONE, "\uFFFD"); }
+// Cut s to at most max bytes of UTF-8, on a code-point boundary.
+function cut(s, max) {
+  let n = 0, o = "";
+  for (const ch of s) {
+    const b = Buffer.byteLength(ch);
+    if (n + b > max) break;
+    n += b; o += ch;
+  }
+  return o;
+}
+function clean(s) { return wf(s).replace(BAD, " "); }
+function elem(sb, ag, o) {
+  const f = {};
+  for (const k of KEYS) f[k] = o.fields ? o.fields[k] : null;
+  const e = { sandbox: sb, agent: ag, session: sb, updated_at: o.upd || null, mtime: o.mtime || null,
+              needs_you: o.needs || null, fields: f, truncated: !!o.trunc };
+  if (o.reason) e.reason = o.reason;
+  return JSON.stringify(e);
+}
+function iso(ms) { return new Date(Math.floor(ms / 1000) * 1000).toISOString().slice(0, 19) + "Z"; }
+function one(root, sb, ag) {
+  const p = root + "/" + sb + "/brief/" + ag + ".json";
+  let fd, st, mtime = null;
+  try {
+    try {
+      fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    } catch (e) {
+      if (e.code === "ENOENT") return "gone";
+      if (e.code === "ELOOP" || e.code === "EMLINK") return elem(sb, ag, { reason: "link" });
+      if (e.code === "ENXIO") return elem(sb, ag, { reason: "not_regular_file" });
+      return elem(sb, ag, { reason: "unreadable" });
+    }
+    try { st = fs.fstatSync(fd); } catch (e) { return elem(sb, ag, { reason: "unreadable" }); }
+    mtime = iso(st.mtimeMs);
+    if (!st.isFile()) return elem(sb, ag, { reason: "not_regular_file", mtime: mtime });
+    // A fixed buffer: a file that grows while it is read cannot be read past the cap.
+    const buf = Buffer.allocUnsafe(FILE_MAX + 1);
+    let n = 0;
+    try {
+      while (n < buf.length) {
+        const r = fs.readSync(fd, buf, n, buf.length - n, null);
+        if (r === 0) break;
+        n += r;
+      }
+    } catch (e) { return elem(sb, ag, { reason: "unreadable", mtime: mtime }); }
+    const over = n > FILE_MAX;
+    let j;
+    try { j = JSON.parse(buf.toString("utf8", 0, Math.min(n, FILE_MAX))); }
+    catch (e) { return elem(sb, ag, { reason: over ? "too_large" : "not_json", mtime: mtime }); }
+    if (j === null || typeof j !== "object" || Array.isArray(j)) return elem(sb, ag, { reason: "not_object", mtime: mtime });
+    if (j.v !== 1) return elem(sb, ag, { reason: "unsupported_version", mtime: mtime });
+    let trunc = over, total = 0;
+    const fields = {};
+    for (const k of KEYS) {
+      const v = Object.prototype.hasOwnProperty.call(j, k) ? j[k] : null;
+      if (typeof v !== "string") { fields[k] = null; continue; }
+      const c = clean(v);
+      let s = cut(c, Math.min(FIELD_MAX, TOTAL_MAX - total));
+      if (s.length !== c.length) trunc = true;
+      total += Buffer.byteLength(s);
+      fields[k] = s;
+    }
+    let upd = null;
+    if (typeof j.updated_at === "string") { const m = UPD.exec(j.updated_at); if (m) upd = m[1] + "Z"; }
+    const needs = (typeof j.needs_you === "string" && NEEDS.includes(j.needs_you)) ? j.needs_you : null;
+    return elem(sb, ag, { upd: upd, mtime: mtime, needs: needs, fields: fields, trunc: trunc });
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch (e) {} }
+  }
+}
+const root = process.argv[process.argv.length - 1];
+const spec = fs.readFileSync(process.argv[process.argv.length - 2], "utf8").split("\n");
+const lines = [];
+for (const l of spec) {
+  const t = l.split("\t");
+  if (t.length !== 3) continue;
+  let r;
+  try { r = one(root, t[1], t[2]); } catch (e) { continue; }
+  lines.push(t[0] + "\t" + r);
+}
+process.stdout.write(lines.join("\n") + "\n");
+JS
+    _SANDY_BRIEF_PROG="${_SANDY_BRIEF_PROG//@FIELD_MAX@/$_SANDY_BRIEF_FIELD_MAX}"
+    _SANDY_BRIEF_PROG="${_SANDY_BRIEF_PROG//@TOTAL_MAX@/$_SANDY_BRIEF_TOTAL_MAX}"
+    _SANDY_BRIEF_PROG="${_SANDY_BRIEF_PROG//@FILE_MAX@/$_SANDY_BRIEF_FILE_MAX}"
+}
+
+# A brief element for a file that could not be used, built without node.
+# Args: sandbox, agent, reason. Prints the element.
+_sandy_brief_refused() {
+    printf '{"sandbox":"%s","agent":"%s","session":"%s","updated_at":null,"mtime":null,"needs_you":null,"fields":{"goal":null,"needs_you_text":null,"done":null,"now":null,"next":null},"truncated":false,"reason":"%s"}' "$1" "$2" "$1" "$3"
+}
+
+_sandy_print_briefs() {
+    local LC_ALL=C
+    local _json=false _ws="" _wd="" _name _sb _b _ag _f _i _n _line _idx _rest _out _prog _specf _bound=10
+    local _root="$SANDY_HOME/sandboxes" _doc="" _have_node=""
+    local -a _sbs=() _csb=() _cag=() _st=() _el=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --json) _json=true; shift ;;
+            --workspace)
+                if [ $# -lt 2 ] || [ -z "$2" ]; then echo "[sandy] ERROR: --print-briefs: --workspace requires a PATH" >&2; return 1; fi
+                _ws="$2"; shift 2 ;;
+            --workspace=*)
+                _ws="${1#--workspace=}"
+                if [ -z "$_ws" ]; then echo "[sandy] ERROR: --print-briefs: --workspace requires a PATH" >&2; return 1; fi
+                shift ;;
+            *) echo "[sandy] ERROR: --print-briefs: unrecognized argument: $1 (accepts --json and --workspace PATH)" >&2; return 1 ;;
+        esac
+    done
+    if [ "$_json" != true ]; then
+        echo "[sandy] ERROR: --print-briefs prints JSON only: run sandy --print-briefs --json" >&2
+        return 1
+    fi
+    if [ -n "$_ws" ]; then
+        _wd="$(cd "$_ws" 2>/dev/null && pwd -P)" || _wd=""
+        [ -z "$_wd" ] || _sandy_firmlink_fold _wd
+        if [ -z "$_wd" ]; then echo "[sandy] ERROR: --print-briefs: workspace does not exist or is not a directory: $_ws" >&2; return 1; fi
+    fi
+    if [ -e "$_root" ] || [ -L "$_root" ]; then
+        if [ ! -d "$_root" ] || [ ! -r "$_root" ] || [ ! -x "$_root" ]; then
+            echo "[sandy] ERROR: --print-briefs: cannot list $_root" >&2; return 1
+        fi
+        if [ -n "$_wd" ]; then
+            _name="$(_sandy_slug_for "$_wd")"
+            [ -e "$_root/$_name" ] || [ -L "$_root/$_name" ] && _sbs=("$_root/$_name")
+        else
+            for _sb in "$_root"/*/; do
+                _sb="${_sb%/}"
+                [ -d "$_sb" ] || [ -L "$_sb" ] || continue
+                _sbs+=("$_sb")
+            done
+        fi
+    fi
+    for _sb in ${_sbs[@]+"${_sbs[@]}"}; do
+        _name="${_sb##*/}"
+        case "$_name" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) continue ;; esac
+        # lstat is enough for the directories: an agent controls the entries of
+        # brief/ but never brief/ itself (a mount point in the container) or the
+        # sandbox above it, so there is no swap to race. The FILES are different:
+        # the agent can replace one at any moment, so each is opened no-follow in
+        # one step by the reader, never tested here and read later.
+        _b="$_sb/brief"
+        if [ -L "$_sb" ] || [ -L "$_b" ] || { [ -e "$_b" ] && [ ! -d "$_b" ]; }; then
+            echo "[sandy] WARN: --print-briefs: $_name: brief is a link or not a directory; not read" >&2
+            continue
+        fi
+        [ -d "$_b" ] || continue
+        for _ag in $_SANDY_BRIEF_AGENTS; do
+            _f="$_b/$_ag.json"
+            # metadata only; nothing is opened here
+            if [ -L "$_f" ] || [ -e "$_f" ]; then _csb+=("$_name"); _cag+=("$_ag"); fi
+        done
+    done
+    _n="${#_csb[@]}"
+    if [ "$_n" -gt 0 ]; then
+        command -v node >/dev/null 2>&1 && _have_node=1
+        if [ -z "$_have_node" ]; then
+            for ((_i = 0; _i < _n; _i++)); do _el[_i]="$(_sandy_brief_refused "${_csb[$_i]}" "${_cag[$_i]}" no_parser)"; done
+        else
+            for ((_i = 0; _i < _n; _i++)); do _st[_i]=""; done
+            _specf="$(mktemp "${TMPDIR:-/tmp}/sandy-brief.XXXXXX" 2>/dev/null)" || _specf=""
+            _out=""
+            case "$_root" in *$'\n'*) _specf="" ;; esac
+            if [ -n "$_specf" ]; then
+                for ((_i = 0; _i < _n; _i++)); do
+                    printf '%s\t%s\t%s\n' "$_i" "${_csb[$_i]}" "${_cag[$_i]}"
+                done > "$_specf" 2>/dev/null || true
+                case "${_SANDY_TEST_BRIEF_BOUND:-}" in [1-9]|[1-5][0-9]) _bound="$_SANDY_TEST_BRIEF_BOUND" ;; esac
+                _sandy_brief_node_prog_v; _prog="$_SANDY_BRIEF_PROG"
+                _SANDY_EB_QUIET=1
+                if _sandy_exec_bounded_capture "$_bound" node -e "$_prog" -- "$_specf" "$_root"; then _out="$_SANDY_EB_OUT"; fi
+                unset _SANDY_EB_QUIET
+                rm -f "$_specf"
+            fi
+            while IFS=$'\t' read -r _idx _rest; do
+                case "$_idx" in ""|*[!0-9]*) continue ;; esac
+                [ "${#_idx}" -le 6 ] && [ "$_idx" -lt "$_n" ] || continue
+                [ -z "${_st[$_idx]}" ] || continue
+                if [ "$_rest" = gone ]; then _st[_idx]=gone; continue; fi
+                case "$_rest" in
+                    '{"sandbox":"'"${_csb[$_idx]}"'","agent":"'"${_cag[$_idx]}"'","session":"'*'}')
+                        _st[_idx]=ok; _el[_idx]="$_rest" ;;
+                esac
+            done <<< "$_out"
+            for ((_i = 0; _i < _n; _i++)); do
+                if [ -z "${_st[$_i]}" ]; then _el[_i]="$(_sandy_brief_refused "${_csb[$_i]}" "${_cag[$_i]}" reader_failed)"; _st[_i]=ok; fi
+            done
+        fi
+    fi
+    for ((_i = 0; _i < _n; _i++)); do
+        [ "${_st[$_i]:-ok}" != gone ] || continue
+        _doc="${_doc:+$_doc,}${_el[$_i]}"
+    done
+    printf '{"schema_version":%s,"briefs":[%s]}\n' "$SANDY_SCHEMA_VERSION" "$_doc"
+}
+
 # --accounts dispatches here, not beside its helpers above: --workspace needs
 # _sandy_slug_for, which is defined just above this point.
 if [[ "${1:-}" == "--accounts" ]]; then
     shift
     _sandy_accounts "$@" || exit 1
+    exit 0
+fi
+if [[ "${1:-}" == "--print-briefs" ]]; then
+    shift
+    _sandy_print_briefs "$@" || exit 1
     exit 0
 fi
 # --fingerprint-token: the fingerprint sandy records for a token or API key
@@ -15169,7 +15400,7 @@ Flags:
                      -p/--rebuild/--build-only), --start, --attach, --stop,
                      --restart, --exec, --login, --update-sessions, --reset-sandbox,
                      --remove-sandbox, --unlock, --ack-report, --provision,
-                     --approvals, and --accounts. A launch refuses \$HOME or
+                     --approvals, --accounts, and --print-briefs. A launch refuses \$HOME or
                      a directory holding it, and \$SANDY_HOME or a directory
                      in or holding it (they would be mounted read-write).
   -v                 Alone (sandy -v): print the version. With other options:
@@ -15357,6 +15588,11 @@ Introspection (machine-readable JSON; no Docker required):
                           organization, plan. What each agent last recorded;
                           no Docker needed. A table, or JSON with --json.
                           Sub-options: --json, --workspace PATH
+  --print-briefs          Print each agent's status brief (its goal, what it
+                          needs from you, done, now, next) as JSON, read from
+                          the sandboxes' brief directories; no Docker needed.
+                          --json is required. Sub-options: --json,
+                          --workspace PATH
   --fingerprint-token     Print the fingerprint sandy records for a token or
                           API key read from stdin, to label it in
                           $SANDY_HOME/credential-labels.
@@ -27348,6 +27584,16 @@ mkdir -p "$SANDBOX_DIR/npm-global"         # npm -g installs
 mkdir -p "$SANDBOX_DIR/go"                 # GOPATH (go install)
 mkdir -p "$SANDBOX_DIR/cargo"              # cargo install
 
+# Status-brief directory (2.17.0, #744): the agents' <agent>.json briefs, mounted
+# rw at /opt/sandy/brief. Created once and kept with its contents (the host never
+# replaces a file a container used). A link or a non-directory is removed, never
+# followed, and never probed with mkdir -p.
+if [ -L "$SANDBOX_DIR/brief" ] || { [ -e "$SANDBOX_DIR/brief" ] && [ ! -d "$SANDBOX_DIR/brief" ]; }; then
+    rm -f -- "$SANDBOX_DIR/brief"
+    warn "$SANDBOX_DIR/brief was a link or not a directory; replaced it with an empty directory (an agent's status briefs are written there)."
+fi
+[ -d "$SANDBOX_DIR/brief" ] || mkdir "$SANDBOX_DIR/brief"
+
 # The handoff tree is GONE (2.2.0). #352 removed the inbox, outbox and peer
 # lanes; #353 moved relay state to $SANDBOX_DIR/relay-state; #355 removes what
 # was left -- the directory, the SANDY_HANDOFF_DIRS key, the .handoff-enabled
@@ -30707,6 +30953,11 @@ if [ -n "$_sandy_fe_list" ]; then
     unset _sandy_fe _sandy_fe_f
 fi
 
+# Status briefs (2.17.0, #744): after the agent-home mounts, so the exact-homes
+# check (§177(1)) never sees it. Every agent container, never the proxy's.
+RUN_FLAGS+=(-v "$SANDBOX_DIR/brief:$_SANDY_BRIEF_CDIR")
+RUN_FLAGS+=(-e "SANDY_BRIEF_DIR=$_SANDY_BRIEF_CDIR")
+
 # --- Feature mounts, from the manifest (2.0.0) ------------------------------
 # D4: SELECTION IS ENROLMENT. The per-sandbox features/<name> marker is retired;
 # a feature's own manifest decides which sandboxes it applies to, evaluated at
@@ -32032,10 +32283,10 @@ if _sandy_agent_has mirror 2>/dev/null; then
 fi
 unset -f _sandy_cred_add
 unset -f _sandy_cred_label
-printf '{\n  "schema": 1,\n  "sandy_version": "%s",\n  "egress_mode": "%s",\n  "workspace": "%s",\n  "sandbox_name": "%s",\n  "host_uid": %s,\n  "host_gid": %s,\n  "launched_at": "%s",\n  "session_nonce": "%s",\n  "effort": %s,\n  "permission_mode": %s,\n  "cross_session_inbound": %s,\n  "cross_session_inbound_source": %s,\n  "agents": %s,\n  "image": %s,\n  "agent_args": {%s},\n  "agent_args_composed": {%s},\n  "agent_wrappers": {%s},\n  "feature_entries": {%s},\n  "offline": %s,\n  "cred_mode": "%s",\n  "credentials": {%s},\n  "github": {%s},\n  "claude_sessions": [%s]\n}\n' \
+printf '{\n  "schema": 1,\n  "sandy_version": "%s",\n  "egress_mode": "%s",\n  "workspace": "%s",\n  "sandbox_name": "%s",\n  "host_uid": %s,\n  "host_gid": %s,\n  "launched_at": "%s",\n  "session_nonce": "%s",\n  "effort": %s,\n  "permission_mode": %s,\n  "cross_session_inbound": %s,\n  "cross_session_inbound_source": %s,\n  "agents": %s,\n  "brief_dir": "%s",\n  "image": %s,\n  "agent_args": {%s},\n  "agent_args_composed": {%s},\n  "agent_wrappers": {%s},\n  "feature_entries": {%s},\n  "offline": %s,\n  "cred_mode": "%s",\n  "credentials": {%s},\n  "github": {%s},\n  "claude_sessions": [%s]\n}\n' \
     "$(sandy_full_version)" "$_sandy_egress_mode" "$SANDY_WORKSPACE" "$SANDBOX_NAME" \
     "$(id -u)" "$(id -g)" "${_sandy_launched_at:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" "$_sandy_session_nonce" "$_sandy_effort_json" \
-    "$_sandy_perm_mode_json" "${_sandy_csi_json:-null}" "${_sandy_csi_src_json:-null}" "$_sandy_agents_json" \
+    "$_sandy_perm_mode_json" "${_sandy_csi_json:-null}" "${_sandy_csi_src_json:-null}" "$_sandy_agents_json" "${_SANDY_BRIEF_CDIR:-/opt/sandy/brief}" \
     "${_sandy_image_json:-null}" "${_SANDY_FM_AA_JSON:-}" "${_SANDY_AA_COMPOSED_JSON:-}" "${_SANDY_AW_JSON:-}" "${_sandy_fe_json:-}" \
     "$(if [ "${SANDY_OFFLINE:-0}" = 1 ]; then echo true; else echo false; fi)" "${CRED_MODE:-none}" \
     "${_sandy_cred_json:-}" "${_sandy_gh_json:-}" "${_sandy_cs_json:-}" > "$_sandy_session_file"
