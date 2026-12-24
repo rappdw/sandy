@@ -102,7 +102,7 @@ _SANDY_PROC_T0="${EPOCHSECONDS:-}"
 #   sandy --agent claude,gemini   Override agent selection for this run
 # =============================================================================
 
-SANDY_VERSION="2.16.0-dev"
+SANDY_VERSION="2.17.0-dev"
 SANDY_COMMIT=""  # baked in by install.sh; empty = detect from git at runtime
 # What a SANDY_VERSION may look like: X.Y.Z, X.Y.Z-rcN, X.Y.Z-dev and
 # X.Y.Z-rcN-dev (main during an rc soak). --upgrade refuses a downloaded file
@@ -24997,7 +24997,7 @@ _sandy_image_lock_is_stale() {   # $1 = lock dir
     ! _sandy_pid_alive "$_p" "$_s"
 }
 _sandy_image_lock() {   # $1 = image; returns holding the lock, or exits 1
-    local _il_key _il_dir _il_me _il_end _il_t0 _il_hb=60 _il_p _il_s _il_said="" _il_own="" _il_rc _il_again
+    local _il_key _il_dir _il_me _il_end _il_t0 _il_hb=60 _il_p _il_s _il_said="" _il_own="" _il_rc _il_again _il_c
     _SANDY_IMGLOCK_WAITED=false; _SANDY_IMGLOCK_HOLDER=""
     _sandy_image_lock_key "$1" _il_key
     if ! _sandy_hold_mkdir "$SANDY_HOME/build-locks"; then
@@ -25012,12 +25012,17 @@ _sandy_image_lock() {   # $1 = image; returns holding the lock, or exits 1
     while :; do
         _il_again=false
         if mkdir "$_il_dir" 2>/dev/null; then
-            if ( set -C; printf '%s\n%s\n' "$$" "$_il_me" > "$_il_dir/owner" ) 2>/dev/null; then
+            # noclobber in this shell, put back as the caller had it: no
+            # subshell (a fork for every lock taken).
+            case $- in *C*) _il_c=1 ;; *) _il_c=""; set -C ;; esac
+            if { printf '%s\n%s\n' "$$" "$_il_me" > "$_il_dir/owner"; } 2>/dev/null; then
+                [ -n "$_il_c" ] || set +C
                 _SANDY_IMGLOCK_HELD="$_il_dir"; _SANDY_IMGLOCK_ME="$_il_me"
                 _SANDY_IMGLOCK_ACQ="${EPOCHSECONDS:-0}"
                 trap '_sandy_image_unlock' EXIT
                 return 0
             fi
+            [ -n "$_il_c" ] || set +C
             # Another process owner landed in the directory this one made (a
             # reaper race): it is not ours, and not ours to delete.
         fi
