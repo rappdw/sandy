@@ -34037,7 +34037,7 @@ rm -rf "$_S255_D"
 unset _S255_D _S255_SLEEP _S255_A _S255_K _S255_L _S255_E3 _S255_D_ARGS _S255_G _S255_I _S255_SCAN
 
 # ============================================================
-section "§256: a stubbed launch and exit in a small git workspace creates at most 350 processes (370 on the macOS path, locks included); the count is the launch's own, so a check run beside other sections cannot flake (row 38)"
+section "§256: a stubbed launch and exit in a small git workspace creates at most 350 processes (385 on the macOS path, locks included); the count is the launch's own, so a check run beside other sections cannot flake (row 38)"
 # ============================================================
 _fx_a6
 # One stubbed launch (codex, the A6 stubs) in a small git workspace with
@@ -34068,8 +34068,14 @@ _fx_a6
 # ptrace about 315; a plain workspace about 257), plus about 10 % for
 # unrelated growth. One more process per watched path (about 49 of them)
 # takes it over, which (p2) checks. The macOS path, (e), has its own budget.
+# Measured: Linux (a) 328 at v2.15.1, 332 after the image lock took no subshell;
+# simulated macOS (e) 359 -> 363; the operator's Mac counted 373 at 87b36ed
+# (about 371 expected after that). The stubbed reference launch reaches two
+# held-back build phases (base, agent), and each takes step 20's directory
+# lock: one mkdir and one rm -rf. A launch whose images are current takes no
+# lock. The macOS budget was raised from 370 to 385 by the operator.
 _S256_BUDGET=350
-_S256_BUDGET_MAC=370
+_S256_BUDGET_MAC=385
 _S256_D="$_A6_DIR/s256"
 mkdir -p "$_S256_D/shim"
 cat > "$_S256_D/count.sh" <<'S256EOF'
@@ -45631,6 +45637,14 @@ check "§296(3a) a lock whose holder pid has gone is taken over with a warning n
 # a pid another process has now (the /proc start, then the ps start macOS uses)
 for _S296_V in "b:p1:" "c:e1:_SANDY_PROC_FORCE_PS=1"; do
     _S296_VN="${_S296_V%%:*}"; _S296_VR="${_S296_V#*:}"; _S296_VS="${_S296_VR%%:*}"; _S296_VE="${_S296_VR#*:}"
+    # Variant b records a /proc start (p<ticks>). Where there is no /proc (the
+    # Mac), sandy reads an e<secs> start, cannot compare the two formats, and
+    # counts the holder alive on purpose (fail safe), so it waits: variant c
+    # is the check for such a host.
+    if [ -z "$_S296_VE" ] && [ ! -r "/proc/$$/stat" ]; then
+        skip "§296(3$_S296_VN) needs /proc/<pid>/stat to record a /proc start; without /proc (macOS) a p-start record is not comparable and sandy fails safe (variant c covers the ps path)"
+        continue
+    fi
     _s296_reset
     rm -f "$_S296_SH/.build_hash"
     sleep 30 & _S296_SL=$!
@@ -45644,6 +45658,38 @@ for _S296_V in "b:p1:" "c:e1:_SANDY_PROC_FORCE_PS=1"; do
         bash -c 'test "$1" = 0 && test "$2" = 1 && test -z "$3" && grep -qF "Taking over the build lock for sandy-claude-code: pid $4 now belongs to another process" "$5"' \
         _ "$_S296_RA" "$(_s296_nb sandy-claude-code)" "$(_s296_locks)" "$_S296_SL" "$_S296_D/a3$_S296_VN.out"
 done
+# the lock is taken in the launch's own shell (no subshell: a fork saved per
+# lock, row 38). noclobber is on while the owner file is written and back as
+# the caller had it afterwards, whichever that was. The function is run as
+# sandy defines it; its helpers are stubbed (a directory, a start, a reader).
+_S296_LKD="$_S296_D/lockfn"
+rm -rf "$_S296_LKD"; mkdir -p "$_S296_LKD/h/build-locks"
+{ sed -n '/^_sandy_image_lock_key() {/,/^}$/p;/^_sandy_image_lock() {/,/^}$/p' "$SANDY_SCRIPT"
+  cat <<'S296EOF'
+_sandy_hold_mkdir() { mkdir -p "$1"; }
+_sandy_self_start() { printf -v "$1" '%s' "pFIXTURE"; }
+_sandy_hold_read_owner() { local _a="" _b=""; { IFS= read -r _a && IFS= read -r _b; } 2>/dev/null < "$1" || true; printf -v "$2" '%s' "$_a"; printf -v "$3" '%s' "$_b"; }
+_sandy_pid_alive() { return 0; }
+_sandy_build_report() { :; }
+_sandy_image_unlock() { :; }
+_sandy_daemon_fatal() { :; }
+error() { echo "error: $*" >&2; }
+warn() { echo "warn: $*" >&2; }
+info() { :; }
+_SANDY_BUILD_LOCK_WAIT_S=1
+_SANDY_IMGLOCK_HELD=""; _SANDY_IMGLOCK_ACQ=0; _SANDY_IMGLOCK_WAITED=false
+SANDY_HOME="$1"
+case "$2" in on) set -C ;; *) set +C ;; esac
+_sandy_image_lock img1
+case $- in *C*) echo "after:on" ;; *) echo "after:off" ;; esac
+echo "owner:$(cat "$SANDY_HOME/build-locks/.img1.lock/owner" | tr '\n' ' ')"
+S296EOF
+} > "$_S296_LKD/fn.sh"
+_S296_NC_OFF="$(bash "$_S296_LKD/fn.sh" "$_S296_LKD/h" off 2>&1 | tr '\n' ' ')"
+rm -rf "$_S296_LKD/h/build-locks/.img1.lock"
+_S296_NC_ON="$(bash "$_S296_LKD/fn.sh" "$_S296_LKD/h" on 2>&1 | tr '\n' ' ')"
+check "§296(3e) the image lock is written under noclobber and leaves it as the caller had it: off stays off, on stays on, the owner file holds this pid and its start (mutation: no restore -> after:on for off, after:off for on; off: $_S296_NC_OFF on: $_S296_NC_ON)" \
+    bash -c 'case "$1" in "after:off owner:"[0-9]*" pFIXTURE "*) ;; *) exit 1 ;; esac; case "$2" in "after:on owner:"[0-9]*" pFIXTURE "*) ;; *) exit 1 ;; esac' _ "$_S296_NC_OFF" "$_S296_NC_ON"
 # no holder recorded for 5 s
 _s296_reset
 rm -f "$_S296_SH/.build_hash"
