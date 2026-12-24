@@ -43,7 +43,11 @@ true when the step is done. How to build it is the planner's job, written to
 | 23 | `sandy --restart --workspace P`: restart one daemon session with its recorded agent | #730 | 20, 21 | done |
 | 24 | `--stop-all` records the sessions it stopped | #731 | 21 | done |
 | 25 | `sandy --restore-sessions`: start the recorded sessions again and take over unsupervised containers | #732 | 22, 23, 24 | done |
+| — | **Stop:** the operator released 2.16.0 and bumped `build` to `2.17.0-dev`. Steps 26 to 29 are additive and ship in **2.17.0** (D30) | | | |
 | 26 | `selected.json` is a published contract, and records removed sandboxes | #740 | — | done |
+| 27 | `sandy --print-briefs`: agent-written status briefs through a sandy-owned contract | #744 | — | todo |
+| 28 | `sandy-brief`: an in-container helper that stamps and writes the agent's status brief | #745 | 27 | todo |
+| 29 | Unprompted status briefs: the brief skill by default, kept current in bypassPermissions sessions | #746 | 27, 28 | todo |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
 existing numbers never move. Only the operator adds a row.
@@ -77,6 +81,9 @@ issues listed here; every other step says `Part of #N`.
 | 24 | #731 | #702 |
 | 25 | #732, #702 | |
 | 26 | #740 | |
+| 27 | #744 | |
+| 28 | #745 | |
+| 29 | #746 | |
 
 ## Decisions
 
@@ -116,6 +123,7 @@ and the records under `decisions/`, are operator decisions too.
 | D27 | Sandy never gates a stop or a restart on whether a session looks busy: an agent's unsaved work in the container's tmpfs (`/tmp`, `$HOME` outside the bind mounts) is lost at any stop, and activity hooks cannot see it. No `--force`, no `busy` result, no `--stop-all --when-idle`. Asking the agent before a stop is the orchestrator's job (designed with tidepool over AMMP). The docs say what a stop loses. A report of it is #726, not scheduled. | DECIDED 2026-12-22 (operator) |
 | D28 | `sandy --restart --workspace P [--json]` builds first, checks the stored approvals and the workspace before stopping anything (never answering a gate), then stops and starts the session with its **recorded** agent selection. Exit `0` restarted, `4` no session (as `--stop` and `--attach`), `6` refused before stopping (the session is left running), otherwise `--stop`'s or `--start`'s own code. One final stderr line: `restart: restarted`, `restart: no session for <P>`, `restart: refused before stopping (<cause>)`, `restart: stop failed (exit N)`, `restart: start failed (exit N): <cause>`. `--update-sessions`' restarts use the recorded agent too. | DECIDED 2026-12-22 (operator, with tidepool; exit `4` and the `6` line revised by the operator the same day) |
 | D29 | `--update-sessions` exits `1` when a required image build failed, with or without `--json` (CLAUDE.md: a maintenance command exits `1` when its goal is unmet); today that failure leaves it at `0`. An optional rebuild that kept the old image (`held_back`) stays `0`. | DECIDED 2026-12-22 (operator) |
+| D30 | Steps 26 to 29 are additive and ship in **2.17.0**; `schema_version` stays `4`. For the briefs (#744): one brief per agent per sandbox, `<agent>.json` (a per-session name may be added later, assigned by sandy, with `claude.json` staying the main session's file); step 27 is the minimal cut (brief directory, the marker's `brief_dir`, `--print-briefs`); the `sandy-brief` helper (#745, step 28) lands before or with the unprompted briefs (#746, step 29), which come right after. Whether the brief directory is its own mount or a subdirectory of an existing rw mount is the planner's call. | DECIDED 2026-12-23 (operator; #744 comment 8006607231; step 26 in 2.17.0 per its plan's operator answers) |
 
 ## Loop settings
 
@@ -1111,3 +1119,99 @@ call; D23 is unchanged.
   count; mutation-test the write-before-delete order and the keep-on-reselection
   rule.
 
+## Step 27: `sandy --print-briefs`: agent-written status briefs through a sandy-owned contract (#744)
+
+**Goal.** A host-side reader can show what each agent says it is doing and what it
+needs from the operator, through a contract sandy owns, without reading sandbox files
+itself. `--print-state` still carries no agent-written text. The issue body and its
+2026-12-23 comments are the spec; D30 records the operator's answers.
+
+**Acceptance.**
+- **Writer location:** every launch gives every agent (each single agent and every
+  combo) a writable per-sandbox brief directory, host side under `$SANDBOX_DIR`,
+  named in the environment as `SANDY_BRIEF_DIR` and in `/etc/sandy-session.json` as
+  `brief_dir` (the in-container path; absent on a sandy without the feature, never
+  `null` for "not applicable"). The in-container path is a host-side path contract
+  entry. Agents share a uid, so one can overwrite another's file; the contract says so.
+- **Format:** `<agent>.json` = `{"v":1,"needs_you","goal","needs_you_text","done","now","next","updated_at"}`,
+  published in SPECIFICATION's JSON-schema appendix. `needs_you` is `nothing`,
+  `blocking` or `when_convenient`; any other value reads as `null`. Readers MUST ignore
+  unknown members.
+- **`sandy --print-briefs [--workspace P] --json`:** `{"schema_version":4,"briefs":[...]}`,
+  one element per brief file found (`sandbox`, `agent`, `session`, `updated_at` from the
+  file or `null`, `mtime` in UTC, `needs_you`, `fields`, `truncated`). Every field is
+  valid UTF-8 (invalid bytes replaced), has no C0/C1/ESC/DEL, and is cut on a character
+  boundary at about 300 bytes per field and 1,000 per brief, with `truncated: true`. A file
+  that is not a JSON object gives an element with `needs_you: null`, null fields and a
+  `reason`, never a silent skip. Exit `0`, including with no briefs; `1` only when sandy
+  cannot list sandboxes. No Docker call. A `cli_flags` entry with `sub_options`
+  `["--workspace","--json"]` and a `--help` entry.
+- **The read is a security boundary:** refuse a link at the brief directory or above
+  it inside `$SANDBOX_DIR`; read only the fixed names `<agent>.json` for known agents;
+  open and refuse a link in ONE step (`O_NOFOLLOW` or equivalent, never check-then-read);
+  regular files only; read at most about 8 KiB; never run or interpret the content beyond
+  a strict JSON parse.
+- **Generic:** nothing names a consumer; provenance ("requested in #744") is fine.
+- **Listed:** SPECIFICATION.md (flag, marker field, appendix, host-side path contract),
+  SPEC_INTROSPECTION.md (the command, the marker field, versioning: additive),
+  docs/guide (the command and the brief directory), `--print-schema`.
+- **Tests:** each criterion, including a link at `<agent>.json` and at the directory, a
+  link swapped in between check and read, a FIFO, an 8 MB file, invalid UTF-8, ESC/C1
+  bytes, a field at 301 bytes and a missing `updated_at`; mutation-test the no-follow open
+  and the caps.
+
+## Step 28: `sandy-brief`: an in-container helper that stamps and writes the agent's status brief (#745)
+
+**Goal.** Refreshing a brief is one tool call, and the format checks live in one place.
+
+**Acceptance.**
+- **Shipped:** `sandy-brief` in every image, beside `sandy-await-input`.
+- **Input:** the brief as JSON on stdin in step 27's format; `updated_at` is optional and
+  ignored if given.
+- **Stamp:** sets `updated_at` itself, in UTC, or `null` if the clock call fails.
+- **Checks:** `needs_you` in the enum; each field a string or `null`, one line, no control
+  or ESC bytes. Text over a cap is cut with a warning on stderr. Anything else exits
+  non-zero naming the field, and writes nothing.
+- **Target:** `<brief_dir>/<agent>.json`, `brief_dir` from the marker, falling back to
+  `SANDY_BRIEF_DIR`; the agent from the pane's `SANDY_AGENT`, so each agent in a combo
+  writes its own file. No brief directory: says so, exits non-zero.
+- **Write:** a temp file in the same directory, then `mv`; a reader never sees a partial
+  file. Exit `0` when written.
+- **Trust:** step 27's host-side read is unchanged and trusts nothing the helper did.
+- **Listed:** SPECIFICATION.md and docs/guide.
+- **Tests:** a valid input writes one file with `updated_at` stamped; each bad field type
+  is refused and nothing written; an over-cap field is cut and warned; control and ESC
+  bytes refused; a missing brief directory refused; the write is atomic; in a combo the
+  agent name comes from `SANDY_AGENT`.
+
+## Step 29: Unprompted status briefs: the brief skill by default, kept current in bypassPermissions sessions (#746)
+
+**Goal.** A Claude session's brief is current when the agent stops working, without
+anyone asking for it.
+
+**Acceptance.**
+- **Skill by default:** sandy installs thinkkit's `sitrep` skill in Claude sessions with
+  the `decide-with-me` mechanism (#705, D18): latest rappdw/thinkkit release looked up on
+  the host, `skills/sitrep/SKILL.md` fetched only for a new tag, checked (a regular file,
+  at most 65536 bytes, frontmatter `name: sitrep`), baked into the Claude image (rebuilt
+  only on a content change), and copied by `user-setup.sh` into `~/.claude/skills/sitrep`,
+  leaving a user's own copy alone with a warning. Nothing is fetched in the container;
+  `SANDY_OFFLINE=1` skips the lookup. The fetch, check and bake code is shared with
+  `decide-with-me`, not copied.
+- **Standing instruction:** in `bypassPermissions` sessions only, sandy adds an
+  instruction to keep the session's brief current at the end of every turn that did work,
+  written through `sandy-brief` in step 27's format. Its wording names sandy's contract
+  (`brief_dir`, the format, `sandy-brief`), not one skill's internals. Where it lives is
+  the planner's call, chosen by measuring what survives `/clear` and resume. The skill's
+  definition of "a turn that did work" wins.
+- **Off switch:** a config key (proposed: `SANDY_CLAUDE_BRIEF`, bool, default `1`,
+  passive-safe, Claude-only, the pattern of `SANDY_CLAUDE_DECIDE`, D20). `0` turns off the
+  lookup, the install (sandy's own copy is removed) and the instruction. A
+  `_sandy_key_metadata` row, a configuration.md row and a regen. The planner puts the
+  key's name and tier to the operator before implementing.
+- **Cost:** the extra tool call per working turn is measured on a real session and stated
+  in the guide.
+- **Listed:** SPECIFICATION.md, docs/guide, configuration.md.
+- **Tests:** key `1`: skill installed and instruction present under bypass; prompts on:
+  no instruction; key `0`: none of the three; `SANDY_OFFLINE=1`: no lookup; a user's own
+  `sitrep`: left alone with a warning; the image rebuilds only on a content change.
