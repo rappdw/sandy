@@ -2303,6 +2303,8 @@ fi
 if [ "$_SANDY_IS_MULTI" = false ]; then
     # --- Single-agent launch ---
     _agent="${_SANDY_AGENTS[0]}"
+    # The agent's own name for sandy-brief (#745); the tmux server copies it to the pane.
+    export SANDY_PANE_AGENT="$_agent"
 
     # Claude remote-control is a special case (no tmux, no auto-resume)
     if [ "$_agent" = "claude" ] && [ "${SANDY_REMOTE_CONTROL:-false}" = "true" ]; then
@@ -2353,28 +2355,11 @@ if [ "$_SANDY_IS_MULTI" = false ]; then
         _sandy_hold_session
     else
         # Foreground: create detached, tag the pane, THEN attach in this
-        # process — the exact pattern the multi-agent path below already
-        # uses and relies on, so it is proven rather than speculative, and
-        # the option is set before any client attaches (decision: #378).
-        # A chained `\; set-option ...` on the same `new-session` invocation
-        # was considered instead. Note this is NOT ruled out by `--`: tmux's
-        # argument parser (`cmd_parse_from_arguments`, cmd-parse.y) splits
-        # the whole argument list into separate commands at any argument
-        # ENDING in an unescaped `;` — the text before that `;` is kept as
-        # the current command's last argument, and only a trailing literal
-        # backslash immediately before it (a raw two-byte `\;` argv suffix
-        # — reached by quoting it in the shell, e.g. `'\;'`, never by the
-        # shell's own escaping of a bare `;`, which strips to one byte)
-        # turns it back into a literal semicolon instead of a split. This
-        # split pass runs before any command parses its own options, so `--`
-        # never protects a later argument from it — a trailing `\; set-option
-        # ...` (the shell strips its escaping backslash before tmux ever
-        # sees the argument, so tmux receives a literal `;`) *would* be
-        # parsed as a second tmux command, not swallowed into `bash -c`'s
-        # argv. create-detached-then-attach was kept anyway because it
-        # matches the already-proven multi-agent pattern exactly, rather
-        # than introducing a second, unexercised form of the same
-        # tag-before-attach guarantee.
+        # process, the pattern the multi-agent path below relies on, so the
+        # option is set before any client attaches (#378). A chained `\; set-option`
+        # on the same new-session was rejected: tmux splits its argument list at
+        # any argument ending in an unescaped `;`, and `--` never protects a
+        # later argument from that (docs/DESIGN-NOTES.md, "Pane tagging").
         #
         # Do NOT `exec` the attach: this process still needs its EXIT trap
         # (the ANSI color-4 palette remap earlier in this script) to run
@@ -2394,8 +2379,11 @@ else
         _first="${_SANDY_AGENTS[0]}"
         sandy_log "Headless mode with multi-agent: routing to $_first only"
         AGENT_CMD="$(_sandy_build_agent_cmd "$_first" "$@")"
+        export SANDY_PANE_AGENT="$_first"
         exec bash -c "$AGENT_CMD"
     fi
+    # The tmux server's global environment must not carry one name for every pane (#745).
+    unset SANDY_PANE_AGENT
 
     _agent_names="$(IFS=' + '; echo "${_SANDY_AGENTS[*]}")"
     sandy_log "Launching $_agent_names (multi-pane)"
@@ -2414,20 +2402,20 @@ else
     # harness against an image predating the option.
     _cmd0="$(_sandy_build_agent_cmd "${_SANDY_AGENTS[0]}" "$@")"
     [ "${SANDY_TEST_PANE_TAGS:-0}" = "1" ] && _cmd0="printf '[sandy:pane-agent] %s\n' '${_SANDY_AGENTS[0]}'; $_cmd0"
-    _p_id="$(tmux new-session -d -P -F '#{pane_id}' -s sandy -n "sandy: ${SANDY_PROJECT_NAME:-$(basename "$WORKSPACE")}" -- bash -c "$_cmd0 2>&1")"
+    _p_id="$(tmux new-session -d -P -F '#{pane_id}' -s sandy -n "sandy: ${SANDY_PROJECT_NAME:-$(basename "$WORKSPACE")}" -- env SANDY_PANE_AGENT="${_SANDY_AGENTS[0]}" bash -c "$_cmd0 2>&1")"
     tmux set-option -p -t "$_p_id" @sandy_pane_agent "${_SANDY_AGENTS[0]}" 2>/dev/null
 
     # Second agent: split horizontally
     _cmd1="$(_sandy_build_agent_cmd "${_SANDY_AGENTS[1]}" "$@")"
     [ "${SANDY_TEST_PANE_TAGS:-0}" = "1" ] && _cmd1="printf '[sandy:pane-agent] %s\n' '${_SANDY_AGENTS[1]}'; $_cmd1"
-    _p_id="$(tmux split-window -h -P -F '#{pane_id}' -t sandy -- bash -c "$_cmd1 2>&1")"
+    _p_id="$(tmux split-window -h -P -F '#{pane_id}' -t sandy -- env SANDY_PANE_AGENT="${_SANDY_AGENTS[1]}" bash -c "$_cmd1 2>&1")"
     tmux set-option -p -t "$_p_id" @sandy_pane_agent "${_SANDY_AGENTS[1]}" 2>/dev/null
 
     # Third agent (if present): split the right pane vertically
     if [ "$_SANDY_AGENT_COUNT" -ge 3 ]; then
         _cmd2="$(_sandy_build_agent_cmd "${_SANDY_AGENTS[2]}" "$@")"
         [ "${SANDY_TEST_PANE_TAGS:-0}" = "1" ] && _cmd2="printf '[sandy:pane-agent] %s\n' '${_SANDY_AGENTS[2]}'; $_cmd2"
-        _p_id="$(tmux split-window -v -P -F '#{pane_id}' -t sandy.1 -- bash -c "$_cmd2 2>&1")"
+        _p_id="$(tmux split-window -v -P -F '#{pane_id}' -t sandy.1 -- env SANDY_PANE_AGENT="${_SANDY_AGENTS[2]}" bash -c "$_cmd2 2>&1")"
         tmux set-option -p -t "$_p_id" @sandy_pane_agent "${_SANDY_AGENTS[2]}" 2>/dev/null
     fi
 
@@ -2442,7 +2430,7 @@ else
     if [ "$_SANDY_AGENT_COUNT" -ge 4 ]; then
         _cmd3="$(_sandy_build_agent_cmd "${_SANDY_AGENTS[3]}" "$@")"
         [ "${SANDY_TEST_PANE_TAGS:-0}" = "1" ] && _cmd3="printf '[sandy:pane-agent] %s\n' '${_SANDY_AGENTS[3]}'; $_cmd3"
-        _p_id="$(tmux split-window -v -P -F '#{pane_id}' -t sandy.0 -- bash -c "$_cmd3 2>&1")"
+        _p_id="$(tmux split-window -v -P -F '#{pane_id}' -t sandy.0 -- env SANDY_PANE_AGENT="${_SANDY_AGENTS[3]}" bash -c "$_cmd3 2>&1")"
         tmux set-option -p -t "$_p_id" @sandy_pane_agent "${_SANDY_AGENTS[3]}" 2>/dev/null
     fi
 

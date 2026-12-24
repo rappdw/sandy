@@ -172,7 +172,7 @@ sandy --print-state light | jq '.running_containers[] | {sandbox, container_work
 
 Every session has a directory the agents can write a short status into, and a command that collects them. It is the agent's own account of its work, next to `activity` (which sandy measures itself).
 
-An agent writes one file, `<agent>.json` (`claude.json`, `codex.json`, ...), into the directory named by the `brief_dir` member of `/etc/sandy-session.json` (also the `SANDY_BRIEF_DIR` environment variable; it is `/opt/sandy/brief`). The file is one JSON object: `"v": 1`, the text fields `goal`, `needs_you_text`, `done`, `now` and `next`, `needs_you` (`nothing`, `blocking` or `when_convenient`) and `updated_at` (UTC). The full format is in `SPECIFICATION.md`, Appendix C.11.
+An agent writes one file, `<agent>.json` (`claude.json`, `codex.json`, ...), into the directory named by the `brief_dir` member of `/etc/sandy-session.json` (also the `SANDY_BRIEF_DIR` environment variable; it is `/opt/sandy/brief`). The file is one JSON object: `"v": 1`, the text fields `goal`, `needs_you_text`, `done`, `now` and `next`, `needs_you` (`nothing`, `blocking` or `when_convenient`) and `updated_at` (UTC). The full format is in `SPECIFICATION.md`, Appendix C.11. An agent can write its brief with the `sandy-brief` command, which checks the format and stamps `updated_at` itself (see [Writing a status brief](agents.md#writing-a-status-brief-sandy-brief-2170)).
 
 ```sh
 sandy --print-briefs --json | jq -r '.briefs[] | select(.needs_you == "blocking") | "\(.sandbox) \(.agent): \(.fields.needs_you_text)"'

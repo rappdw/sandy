@@ -225,6 +225,46 @@ Sandy solves this by bind-mounting a sandbox-owned overlay over `$WORKSPACE/.ven
 
 **`v` must be the number 1.** A writer raises `v` only for a change a v1 reader cannot take as it is, so reading a v2 file under v1 meanings could publish the wrong thing.
 
+### Pane tagging in the foreground single-agent launch (#378)
+
+The comment that used to sit in `generate_user_setup` (moved here when the function reached the 128 KB single-argument limit that several host checks pass it through):
+
+> Foreground: create detached, tag the pane, THEN attach in this
+> process — the exact pattern the multi-agent path below already
+> uses and relies on, so it is proven rather than speculative, and
+> the option is set before any client attaches (decision: #378).
+> A chained `\; set-option ...` on the same `new-session` invocation
+> was considered instead. Note this is NOT ruled out by `--`: tmux's
+> argument parser (`cmd_parse_from_arguments`, cmd-parse.y) splits
+> the whole argument list into separate commands at any argument
+> ENDING in an unescaped `;` — the text before that `;` is kept as
+> the current command's last argument, and only a trailing literal
+> backslash immediately before it (a raw two-byte `\;` argv suffix
+> — reached by quoting it in the shell, e.g. `'\;'`, never by the
+> shell's own escaping of a bare `;`, which strips to one byte)
+> turns it back into a literal semicolon instead of a split. This
+> split pass runs before any command parses its own options, so `--`
+> never protects a later argument from it — a trailing `\; set-option
+> ...` (the shell strips its escaping backslash before tmux ever
+> sees the argument, so tmux receives a literal `;`) *would* be
+> parsed as a second tmux command, not swallowed into `bash -c`'s
+> argv. create-detached-then-attach was kept anyway because it
+> matches the already-proven multi-agent pattern exactly, rather
+> than introducing a second, unexercised form of the same
+> tag-before-attach guarantee.
+
+### `sandy-brief` (#745)
+
+**A new `SANDY_PANE_AGENT`, not a per-pane `SANDY_AGENT`.** No pane had its own `SANDY_AGENT`: the container gets one `-e SANDY_AGENT=a,b` and every pane inherits the list, which the Pane-identity contract (fact 3, stable since 2.4.0) publishes. Overriding it per pane would break that contract; a new variable is additive. A reader that finds it unset falls back to a single-name `SANDY_AGENT`.
+
+**The `env` argv prefix, and an unset before the first `new-session`.** Each combo pane is `-- env SANDY_PANE_AGENT=<a> bash -c "<cmd> 2>&1"`. Prefixing the `bash -c` string instead would change the last argv element that the §282 fake reads, and exporting before the first `new-session` would hand one name to the tmux server's global environment, so a user's own window would inherit a wrong agent. A single-agent launch exports it, since the tmux server copies the client's environment to the pane and there is one agent. Real tmux handing it over, and each agent's tool subprocess inheriting it, are unverified here.
+
+**Stdin only.** Claude Code approves a command by its exact string (sandy itself pre-approves `sandy-await-input` as two exact strings), and a brief on stdin always changes the command line. A `--staged` form would first need the agent to write a draft outside the workspace, which is prompted too, so it saves nothing unless sandy also pre-approves that write. That is a policy question for the unprompted-brief work, which runs under `bypassPermissions`, where stdin does not prompt. Adding it later is additive.
+
+**Strict input.** Unknown members, duplicate keys, `NaN` and a missing `needs_you` are refused: a misspelt `nxt` would otherwise vanish from what the host shows. Moving from strict to lenient breaks no caller; the reverse would. The characters refused are the reader's own list, so the helper never writes what the reader would alter.
+
+**`date -u` from `PATH`.** The stamp comes from the same command the issue names, which also lets the test stub it. An agent can shadow `date` and falsify only its own time; the `mtime` the host reader publishes is the check on that. It is not a trust boundary: all agents share one uid and the file can be written directly.
+
 ## Daemon Mode (`--start` / `--attach` / `--stop`, milestone 1.1.0, #17)
 
 Decouples a session's lifetime from the launching client, so a session survives a closed terminal / VSCode quit and can be reattached later. Additive: bare `sandy` is byte-unchanged (every daemon branch is gated on `SANDY_START` / `SANDY_ATTACH` / `SANDY_STOP` / `SANDY_DAEMON_SUPERVISOR` / the container-side `SANDY_DAEMON`).

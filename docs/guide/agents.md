@@ -215,7 +215,7 @@ SANDY_AGENT=all                        # deprecated (2.13.0, removal 3.0.0): ali
 
 `gemini` and `antigravity` never share a session: both keep their state in `~/.gemini`, so a combo naming both is refused. Run them in separate sessions (each has its own home in the sandbox).
 
-Panes appear in the order listed. Each agent has its own config dir(s): `~/.claude`, `~/.gemini`, `~/.codex`, and `~/.config/opencode` + `~/.local/share/opencode`, and antigravity's own `~/.gemini` and `~/.config/antigravity` (never Gemini CLI's). All panes share the same workspace mount. Exiting one pane leaves the others running. Single-agent modes use their own Docker images (`sandy-claude-code`, `sandy-gemini-cli`, `sandy-codex`, `sandy-opencode`, `sandy-grok`, `sandy-antigravity`); any multi-agent combo uses the `sandy-full` image, which bundles all six CLIs. **Note:** in the 4-agent 2×2 grid, tmux's pane-index numbering does not match the order panes were spawned in — sandy publishes a stable pane-identity contract for anything that needs to tell agents apart in-container (session name, pane option, spawn order); see "Pane-identity contract" in `SPECIFICATION.md`.
+Each pane's process has `SANDY_PANE_AGENT` set to its own agent (2.17.0; `SANDY_AGENT` stays the comma list), which `sandy-brief` uses to name that agent's file. Panes appear in the order listed. Each agent has its own config dir(s): `~/.claude`, `~/.gemini`, `~/.codex`, and `~/.config/opencode` + `~/.local/share/opencode`, and antigravity's own `~/.gemini` and `~/.config/antigravity` (never Gemini CLI's). All panes share the same workspace mount. Exiting one pane leaves the others running. Single-agent modes use their own Docker images (`sandy-claude-code`, `sandy-gemini-cli`, `sandy-codex`, `sandy-opencode`, `sandy-grok`, `sandy-antigravity`); any multi-agent combo uses the `sandy-full` image, which bundles all six CLIs. **Note:** in the 4-agent 2×2 grid, tmux's pane-index numbering does not match the order panes were spawned in — sandy publishes a stable pane-identity contract for anything that needs to tell agents apart in-container (session name, pane option, spawn order); see "Pane-identity contract" in `SPECIFICATION.md`.
 
 **Resizing panes**: `prefix` + `H` / `J` / `K` / `L` (the prefix is tmux's default, `Ctrl-b`) resizes the active pane by 5 cells, moving its border left / down / up / right, and repeats — press the prefix once, then tap the letter as many times as you need. Sandy adds these because tmux's own resize keys do not work on macOS out of the box: `prefix` + Ctrl-Arrow is captured by Mission Control, and `prefix` + Option-Arrow needs the terminal's "Option as Meta" setting. Dragging a pane border with the mouse also works.
 
@@ -243,6 +243,33 @@ without waiting: activity is a report, never a boundary. The allow rule matches 
 string, so a program the agent planted earlier on `PATH` under that name (for example in
 `~/.local/bin`) would run under it without a prompt; planting one is a write outside the
 workspace, which is itself prompted when prompts are on.
+
+## Writing a status brief (`sandy-brief`, 2.17.0)
+
+An agent reports what it is doing with `sandy-brief`, a command in every sandy image. It reads one JSON object on stdin and writes the agent's brief file (`<agent>.json`, format in `SPECIFICATION.md`, Appendix C.11) so `sandy --print-briefs` can show it:
+
+```sh
+sandy-brief <<'EOF'
+{"needs_you": "blocking",
+ "goal": "Move the billing service to the new queue",
+ "needs_you_text": "Choose between the two retry policies",
+ "done": "Ported the producer", "now": "Porting the consumer", "next": "Run the load test"}
+EOF
+# sandy-brief: wrote /opt/sandy/brief/claude.json
+```
+
+It finds the directory (from `/etc/sandy-session.json`, else `SANDY_BRIEF_DIR`) and the agent without being told. In a combo each pane's process has `SANDY_PANE_AGENT` naming its own agent, so each agent writes its own file; `SANDY_AGENT` stays the comma list. A window you open yourself in a combo has neither, and the command says so and writes nothing.
+
+What it checks, and what it does with the rest:
+
+- `needs_you` is required (`nothing`, `blocking` or `when_convenient`). The five text fields are strings or `null`, one line each, with no control characters. Unknown members, duplicate keys, `NaN` and a lone surrogate are refused: it names each problem, writes nothing and exits `1`.
+- Text over 300 bytes a field, or 1000 bytes together, is cut with a warning on stderr and the file is still written.
+- It stamps `updated_at` itself (UTC, from `date -u`); a value you send is ignored. If the clock cannot be read it writes `null` and warns.
+- It writes a temporary file and renames it into place, so a reader never sees half a brief.
+
+Exit codes: `0` written, `1` input refused, `2` usage (an argument, or stdin is a terminal), `3` no target (no brief directory, or it cannot tell which agent this is), `4` the write failed.
+
+In a session with permission prompts on, `sandy-brief <<'EOF' ...` asks for approval like any command (sandy pre-approves only exact command strings, and a brief on stdin is never one); under `bypassPermissions` it does not. Writing the file directly stays supported, and the host reads both the same way.
 
 ## The `decide-with-me` skill (2.15.0)
 

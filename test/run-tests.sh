@@ -48341,6 +48341,569 @@ rm -rf "$_S303_D"
 unset _S303_D _S303_RC _S303_ST _S303_DESC _S303_DET _v
 echo ""
 
+section "§304: sandy-brief checks one JSON brief on stdin (needs_you in the enum, five one-line string-or-null fields, no unknown or duplicate members), cuts text at 300 bytes a field and 1000 a brief with a warning, stamps updated_at from date -u or null, finds <brief_dir>/<agent>.json from the marker or SANDY_BRIEF_DIR and SANDY_PANE_AGENT, writes it by rename, and never writes what the host reader would alter or refuse (#745)"
+# ============================================================
+# Real: the helper (extracted from the Dockerfile.base heredoc, run as
+# python3 -I), python, the filesystem, `date`, and `sandy --print-briefs --json`
+# (node) for the round trip. Faked: the container (a temp directory stands in
+# for /opt/sandy/brief and a fixture file for /etc/sandy-session.json), `date`
+# in the stamp cases (a stub on a PATH farm). Every run uses an environment
+# built from nothing: the live container's marker and SANDY_* never reach it.
+_S304_D="$(cd "$(mktemp -d)" && pwd -P)"   # macOS: mktemp -d returns a symlink
+cat > "$_S304_D/drive.py" <<'PYEOF'
+import json, os, re, shutil, stat, subprocess, sys, threading, time
+from datetime import datetime, timezone
+
+SANDY = os.environ["S304_SANDY"]
+REPO = os.path.dirname(os.path.abspath(SANDY))
+WORK = os.path.realpath(sys.argv[1])
+OUTF = sys.argv[2]
+RESULTS = []
+ENVBASE = {"HOME": WORK, "TMPDIR": WORK, "LANG": "C.UTF-8"}
+
+
+def res(desc, ok, detail=""):
+    RESULTS.append("%s\t%s\t%s" % ("ok" if ok else "FAIL", desc, str(detail).replace("\n", " ").replace("\t", " ")[:500]))
+
+
+def skipped(desc, why):
+    RESULTS.append("skip\t%s\t%s" % (desc, why))
+
+
+text = open(SANDY, encoding="utf-8").read()
+m = re.search(r"<<'SANDY_BRIEF_HELPER' \\\n[^\n]*\n(.*?)\nSANDY_BRIEF_HELPER\n", text, re.S)
+HELPER = os.path.join(WORK, "sandy-brief")
+open(HELPER, "w").write(m.group(1) + "\n" if m else "raise SystemExit(99)\n")
+res("§304(1) the sandy-brief heredoc exists and is a python script run as python3 -I", bool(m) and m.group(1).startswith("#!/usr/bin/python3 -I\n"))
+FIELD_MAX = int(re.search(r"^_SANDY_BRIEF_FIELD_MAX=(\d+)", text, re.M).group(1))
+TOTAL_MAX = int(re.search(r"^_SANDY_BRIEF_TOTAL_MAX=(\d+)", text, re.M).group(1))
+AGENTS = re.search(r'^_SANDY_BRIEF_AGENTS="([^"]*)"', text, re.M).group(1).split()
+FIELDS = ["goal", "needs_you_text", "done", "now", "next"]
+
+# ---- PATH farms: a date stub ahead of everything but date, and none at all ----
+FARM = os.path.join(WORK, "farm")
+os.makedirs(FARM)
+for d in os.environ["PATH"].split(":"):
+    try:
+        names = os.listdir(d)
+    except OSError:
+        continue
+    for n in names:
+        p = os.path.join(d, n)
+        if n != "date" and not os.path.lexists(os.path.join(FARM, n)) and os.path.isfile(p) and os.access(p, os.X_OK):
+            os.symlink(p, os.path.join(FARM, n))
+STUB = os.path.join(WORK, "stub")
+os.makedirs(STUB)
+with open(os.path.join(STUB, "date"), "w") as f:
+    f.write('#!/bin/sh\nprintf \'%s\\n\' "$S304_DATE"\nexit "${S304_DATE_RC:-0}"\n')
+os.chmod(os.path.join(STUB, "date"), 0o755)
+STUBPATH = STUB + ":" + FARM
+GOODDATE = "2026-12-24T10:00:00Z"
+CLOCKWARN = "could not read the clock"
+
+OLD = b'{"old":true}\n'
+N = [0]
+
+
+def fresh(seed=True):
+    N[0] += 1
+    d = os.path.join(WORK, "b%d" % N[0])
+    os.mkdir(d)
+    if seed:
+        with open(os.path.join(d, "claude.json"), "wb") as f:
+            f.write(OLD)
+    mk = os.path.join(WORK, "m%d.json" % N[0])
+    with open(mk, "w") as f:
+        json.dump({"brief_dir": d}, f)
+    return d, mk
+
+
+def snap(d):
+    out = {}
+    for n in sorted(os.listdir(d)):
+        p = os.path.join(d, n)
+        st = os.lstat(p)
+        out[n] = (open(p, "rb").read() if stat.S_ISREG(st.st_mode) else None, st.st_ino)
+    return out
+
+
+def run(inp, d=None, mk=None, env=None, path=STUBPATH, args=(), pre=None):
+    if d is None:
+        d, mk = fresh()
+    e = dict(ENVBASE)
+    e.update({"PATH": path, "SANDY_BRIEF_MARKER": mk or os.path.join(WORK, "no-such-marker"), "SANDY_PANE_AGENT": "claude",
+              "S304_DATE": GOODDATE})
+    e.update(env or {})
+    e = {k: v for k, v in e.items() if v is not None}
+    if isinstance(inp, (dict, list)):
+        inp = json.dumps(inp)
+    if isinstance(inp, str):
+        inp = inp.encode("utf-8")
+    p = subprocess.run([sys.executable, "-I", HELPER] + list(args), input=inp, env=e, capture_output=True, timeout=60, preexec_fn=pre)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"), d
+
+
+def refuses(desc, inp, rc, needles, **kw):
+    d, mk = fresh()
+    before = snap(d)
+    r, out, err, _ = run(inp, d, mk, **kw)
+    ok = r == rc and out == "" and all(n in err for n in needles) and "nothing written" in err and snap(d) == before
+    res(desc, ok, (r, out[:80], err[:300], sorted(snap(d))))
+    return err
+
+
+def parse_file(d, agent="claude"):
+    raw = open(os.path.join(d, agent + ".json"), "rb").read()
+    return raw, json.loads(raw.decode("utf-8"))
+
+
+def U(n):
+    return "U+%04X" % n
+
+
+NY = {"needs_you": "nothing"}
+GOOD = {"goal": "Move the billing service", "needs_you_text": "Choose a retry policy", "needs_you": "blocking",
+        "done": "Ported the producer", "now": "Porting the consumer", "next": "Run the load test"}
+OUTS = []
+
+# (2) a valid brief
+d, mk = fresh()
+r, out, err, _ = run(json.dumps(GOOD, indent=2), d, mk)
+raw, got = parse_file(d)
+want = {"v": 1, "goal": GOOD["goal"], "needs_you_text": GOOD["needs_you_text"], "needs_you": "blocking", "done": GOOD["done"],
+        "now": GOOD["now"], "next": GOOD["next"], "updated_at": GOODDATE}
+res("§304(2) a valid multi-line brief: exit 0, stdout names the file, empty stderr, exactly one entry in the directory, one line, expected object in the member order of C.11",
+    r == 0 and out == "sandy-brief: wrote %s/claude.json\n" % d and err == "" and os.listdir(d) == ["claude.json"]
+    and raw.count(b"\n") == 1 and raw.endswith(b"\n") and got == want and list(got) == list(want), (r, out, err, os.listdir(d)))
+res("§304(2b) a deliberately wrong expectation does not match", got != dict(want, goal="x"))
+OUTS.append(("c2", raw))
+# (3) updated_at ignored
+for ua in ("1999-01-01T00:00:00Z", 5, None):
+    r, out, err, d = run(dict(GOOD, updated_at=ua))
+    res("§304(3) updated_at %r in the input is replaced by the stamp, nothing is refused" % (ua,),
+        r == 0 and err == "" and parse_file(d)[1]["updated_at"] == GOODDATE, (r, err))
+# (4) v
+for v, ok in ((None, True), (1, True), (2, False), ("1", False), (True, False), (1.0, False)):
+    inp = dict(GOOD) if v is None else dict(GOOD, v=v)
+    d, mk = fresh()
+    before = snap(d)
+    r, out, err, _ = run(inp, d, mk)
+    if ok:
+        res("§304(4) v %s writes v:1" % ("absent" if v is None else repr(v)), r == 0 and parse_file(d)[1]["v"] == 1, (r, err))
+    else:
+        res("§304(4) v %r exits 1 naming v, nothing written" % (v,), r == 1 and "v must be the number 1" in err and snap(d) == before, (r, err))
+# (5) real date
+before = datetime.now(timezone.utc).replace(microsecond=0)
+r, out, err, d = run(GOOD, path=os.environ["PATH"])
+after = datetime.now(timezone.utc)
+ua = parse_file(d)[1]["updated_at"] if r == 0 else ""
+ok = bool(re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", ua or ""))
+if ok:
+    t = datetime.strptime(ua, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    ok = -5 <= (t - before).total_seconds() and (t - after).total_seconds() <= 5
+res("§304(5) with the real date on PATH, updated_at is the UTC time within 5 s of now", ok, (ua, str(before), r, err))
+# (6) clock failures
+for desc, env, path in (("date exits 1", {"S304_DATE_RC": "1"}, STUBPATH), ("date prints garbage", {"S304_DATE": "garbage"}, STUBPATH),
+                        ("date prints month 13", {"S304_DATE": "2026-13-01T00:00:00Z"}, STUBPATH), ("no date on PATH", {}, FARM)):
+    r, out, err, d = run(GOOD, env=env, path=path)
+    res("§304(6) %s: exit 0, updated_at null, the clock warning" % desc,
+        r == 0 and CLOCKWARN in err and parse_file(d)[1]["updated_at"] is None and b'"updated_at":null' in parse_file(d)[0], (r, err))
+# (7) needs_you
+for desc, inp in (("urgent", dict(NY, needs_you="urgent")), ("Blocking", dict(needs_you="Blocking")), ("1", dict(needs_you=1)),
+                  ("null", dict(needs_you=None)), ("absent", {"goal": "x"})):
+    refuses("§304(7) needs_you %s: exit 1 naming needs_you, nothing written" % desc, inp, 1, ["needs_you"])
+# (8) types
+for f in FIELDS:
+    for val in (5, True, {}, []):
+        refuses("§304(8) %s = %r: exit 1 naming the field, nothing written" % (f, val), dict(NY, **{f: val}), 1, [f + " must be a string or null"])
+    r, out, err, d = run(dict(NY))
+    res("§304(8) %s absent writes null" % f, r == 0 and parse_file(d)[1][f] is None, (r, err))
+    r, out, err, d = run(dict(NY, **{f: None}))
+    res("§304(8) %s null writes null" % f, r == 0 and parse_file(d)[1][f] is None, (r, err))
+# (9) control characters, escaped and raw
+BAD = [0x00, 0x07, 0x09, 0x0a, 0x1b, 0x7f, 0x9b, 0x2028, 0x2029, 0x202e, 0x2066]
+for f in FIELDS:
+    for cp in BAD:
+        refuses("§304(9) %s holds %s: exit 1 naming the field and the code point, nothing written" % (f, U(cp)),
+                json.dumps(dict(NY, **{f: "a" + chr(cp) + "b"})), 1, [f, "control character " + U(cp), "character 2"])
+refuses("§304(9) a raw UTF-8 C1 (U+009B) inside a field: exit 1, naming goal", json.dumps(dict(NY, goal="a\u009bb"), ensure_ascii=False), 1, ["goal", "U+009B"])
+err = refuses("§304(9) two bad fields give two problem lines", json.dumps(dict(NY, goal="a\x1bb", now="c\x07d")), 1, ["goal", "now"])
+res("§304(9b) ...and the two lines are separate", len([l for l in err.splitlines() if "control character" in l]) == 2, err)
+# (10) raw control bytes inside a string are invalid JSON
+refuses("§304(10) a raw ESC byte in a string: exit 1, not valid JSON, with a position", b'{"needs_you":"nothing","goal":"a\x1bb"}', 1, ["not valid JSON", "line 1 column"])
+refuses("§304(10) a raw newline in a string: exit 1, not valid JSON", b'{"needs_you":"nothing","goal":"a\nb"}', 1, ["not valid JSON"])
+# (11) lone surrogate
+refuses("§304(11) a lone surrogate in goal: exit 1 naming goal", '{"needs_you":"nothing","goal":"\\ud800"}', 1, ["goal", "lone surrogate"])
+r, out, err, d = run('{"needs_you":"nothing","goal":"\\ud83d\\ude00"}')
+res("§304(11b) a valid surrogate pair is a character and is written", r == 0 and parse_file(d)[1]["goal"] == "\U0001F600", (r, err))
+# (12) the input as a whole
+for desc, inp, needles in (
+        ("not JSON", "not json", ["not valid JSON"]), ("empty stdin", "", ["no input"]), ("whitespace only", " \n\t ", ["no input"]),
+        ("a JSON array", "[]", ["one JSON object", "an array"]), ("a JSON string", '"x"', ["one JSON object", "a string"]),
+        ("null", "null", ["one JSON object", "null"]), ("a number", "5", ["one JSON object", "a number"]),
+        ("NaN", '{"needs_you":"nothing","goal":NaN}', ["NaN is not allowed"]), ("Infinity", '{"needs_you":"nothing","goal":Infinity}', ["Infinity is not allowed"]),
+        ("a duplicate goal", '{"needs_you":"nothing","goal":"a","goal":"b"}', ['"goal" appears more than once']),
+        ("an unknown member", '{"needs_you":"nothing","nxt":"a"}', ['unknown member "nxt"']),
+        ("invalid UTF-8", b'{"needs_you":"nothing","goal":"\xff"}', ["not valid UTF-8"]),
+        ("a UTF-8 BOM", b'\xef\xbb\xbf{"needs_you":"nothing"}', ["not valid JSON"]),
+        ("65537 bytes", b'{"needs_you":"nothing","goal":"' + b"a" * 65537 + b'"}', ["larger than 65536"])):
+    refuses("§304(12) %s: exit 1 naming the problem, nothing written" % desc, inp, 1, needles)
+err = refuses("§304(12) two unknown members: both named", '{"needs_you":"nothing","nxt":"a","gaol":"b"}', 1, ['"nxt"', '"gaol"'])
+# (13) arguments
+d, mk = fresh()
+before = snap(d)
+r, out, err, _ = run(json.dumps(GOOD), d, mk, args=["--agent"])
+res("§304(13) an argument (--agent) gives exit 2, empty stdout, nothing written", r == 2 and out == "" and "unknown argument" in err and snap(d) == before, (r, err))
+r, out, err, _ = run("", d, mk, args=["--help"])
+res("§304(13b) --help gives exit 0, usage on stdout naming needs_you and C.11, nothing written",
+    r == 0 and "needs_you" in out and "C.11" in out and err == "" and snap(d) == before, (r, err))
+# (15) caps
+src_fm = FIELD_MAX
+cases = {
+    "exact": ("a" * FIELD_MAX, "a" * FIELD_MAX, False),
+    "over by one": ("a" * (FIELD_MAX + 1), "a" * FIELD_MAX, True),
+    "a 2-byte char across the cap": ("a" * (FIELD_MAX - 1) + "\u00e9", "a" * (FIELD_MAX - 1), True),
+    "a 4-byte char across the cap": ("a" * (FIELD_MAX - 2) + "\U0001F600", "a" * (FIELD_MAX - 2), True),
+}
+for desc, (val, want_val, warn) in cases.items():
+    r, out, err, d = run(dict(NY, goal=val))
+    raw, got = parse_file(d)
+    ok = r == 0 and got["goal"] == want_val and ((("goal" in err) and ("cut to %d" % len(want_val.encode())) in err and str(len(val.encode())) in err) if warn else err == "")
+    res("§304(15) a goal %s: %s" % (desc, "cut with a warning naming the field and sizes" if warn else "kept whole, no warning"), ok, (r, err, len(got["goal"].encode())))
+    OUTS.append(("c15" + desc, raw))
+# (16) the brief cap
+r, out, err, d = run(dict(NY, **{f: "a" * FIELD_MAX for f in FIELDS}))
+raw, got = parse_file(d)
+lens = [len(got[f].encode()) for f in FIELDS]
+rest = TOTAL_MAX - 3 * FIELD_MAX
+res("§304(16) five fields of the field cap: they sum to the brief cap, now holds the remainder, next is an empty string, two warnings",
+    r == 0 and sum(lens) == TOTAL_MAX and lens == [FIELD_MAX] * 3 + [rest, 0] and got["next"] == "" and "now cut to %d" % rest in err
+    and "next cut to 0" in err and len([l for l in err.splitlines() if "together" in l]) == 2, (r, lens, err))
+OUTS.append(("c16", raw))
+# (17) escaping
+r, out, err, d = run(dict(NY, goal='"' * FIELD_MAX, now="\\" * FIELD_MAX))
+raw, got = parse_file(d)
+res("§304(17) fields of quotes and backslashes: written, intact, the file is under the reader's file cap",
+    r == 0 and err == "" and got["goal"] == '"' * FIELD_MAX and got["now"] == "\\" * FIELD_MAX and len(raw) < 8192, (r, err, len(raw)))
+OUTS.append(("c17", raw))
+OUTS.append(("cnull", parse_file(run(dict(NY))[3])[0]))
+# (18)-(23) the target
+A, mkA = fresh(False)
+B, _ = fresh(False)
+r, out, err, _ = run(GOOD, A, mkA, env={"SANDY_BRIEF_DIR": B})
+res("§304(18) the marker's directory wins over SANDY_BRIEF_DIR", r == 0 and os.listdir(A) == ["claude.json"] and os.listdir(B) == [], (r, err, os.listdir(A), os.listdir(B)))
+for desc, content in (("a marker without brief_dir", "{}"), ("a marker that is not JSON", "not json"), ("no marker file", None)):
+    B, mk = fresh(False)
+    if content is not None:
+        open(mk, "w").write(content)
+    else:
+        os.unlink(mk)
+    r, out, err, _ = run(GOOD, B, mk, env={"SANDY_BRIEF_DIR": B})
+    res("§304(19) %s falls back to SANDY_BRIEF_DIR" % desc, r == 0 and os.listdir(B) == ["claude.json"], (r, err))
+B, mk = fresh(False)
+miss = os.path.join(WORK, "missing-dir")
+open(mk, "w").write(json.dumps({"brief_dir": miss}))
+r, out, err, _ = run(GOOD, B, mk, env={"SANDY_BRIEF_DIR": B})
+res("§304(20) a marker naming a missing directory is an error, not a fallback: exit 3, names the path and the marker, nothing written, nothing created",
+    r == 3 and json.dumps(miss) in err and "the session marker" in err and os.listdir(B) == [] and not os.path.exists(miss) and "nothing written" in err, (r, err))
+# (21) agent resolution
+for desc, env, rc, name, needles in (
+        ("SANDY_AGENT=codex", {"SANDY_PANE_AGENT": None, "SANDY_AGENT": "codex"}, 0, "codex", []),
+        ("a combo with SANDY_PANE_AGENT=codex", {"SANDY_PANE_AGENT": "codex", "SANDY_AGENT": "claude,codex"}, 0, "codex", []),
+        ("a combo and no pane variable", {"SANDY_PANE_AGENT": None, "SANDY_AGENT": "claude,codex"}, 3, None, ["claude,codex", "SANDY_PANE_AGENT"]),
+        ("SANDY_PANE_AGENT=../x", {"SANDY_PANE_AGENT": "../x", "SANDY_AGENT": "claude"}, 3, None, ["SANDY_PANE_AGENT"]),
+        ("SANDY_PANE_AGENT=all", {"SANDY_PANE_AGENT": "all"}, 3, None, ["SANDY_PANE_AGENT"]),
+        ("SANDY_AGENT=bogus", {"SANDY_PANE_AGENT": None, "SANDY_AGENT": "bogus"}, 3, None, ["SANDY_AGENT"]),
+        ("no agent variable", {"SANDY_PANE_AGENT": None}, 3, None, ["SANDY_AGENT is not set"])):
+    d, mk = fresh(False)
+    r, out, err, _ = run(GOOD, d, mk, env=env)
+    ok = r == rc and all(n in err for n in needles) and (os.listdir(d) == ([name + ".json"] if name else []))
+    res("§304(21) %s: exit %d%s" % (desc, rc, ", writes only %s.json" % name if name else ", nothing written"), ok, (r, err, os.listdir(d)))
+# (22) the agent list is the reader's
+for a in AGENTS:
+    d, mk = fresh(False)
+    r, out, err, _ = run(GOOD, d, mk, env={"SANDY_PANE_AGENT": a})
+    res("§304(22) SANDY_PANE_AGENT=%s writes %s.json" % (a, a), r == 0 and os.listdir(d) == [a + ".json"], (r, err))
+# (23) no directory
+os.makedirs(os.path.join(WORK, "cwd"))
+mk = os.path.join(WORK, "empty-marker.json")
+open(mk, "w").write("{}")
+before = sorted(os.listdir(os.path.join(WORK, "cwd")))
+r, out, err, _ = run(GOOD, d=os.path.join(WORK, "cwd"), mk=mk)
+res("§304(23) no brief directory anywhere: exit 3, the message names the marker, SANDY_BRIEF_DIR and 2.17.0, nothing created",
+    r == 3 and mk in err and "SANDY_BRIEF_DIR" in err and "2.17.0" in err and sorted(os.listdir(os.path.join(WORK, "cwd"))) == before, (r, err))
+afile = os.path.join(WORK, "a-file")
+open(afile, "w").write("x")
+r, out, err, _ = run(GOOD, d=os.path.join(WORK, "cwd"), mk=mk, env={"SANDY_BRIEF_DIR": afile})
+res("§304(23b) SANDY_BRIEF_DIR naming a regular file: exit 3", r == 3 and "not a directory" in err, (r, err))
+# (24) replace by rename
+d, mk = fresh()
+fd = os.open(os.path.join(d, "claude.json"), os.O_RDONLY)
+ino = os.fstat(fd).st_ino
+r, out, err, _ = run(GOOD, d, mk)
+oldread = os.read(fd, 100)
+os.close(fd)
+res("§304(24) the file is replaced by rename: a new inode, the open descriptor still reads the old content whole, no .tmp left",
+    r == 0 and os.lstat(os.path.join(d, "claude.json")).st_ino != ino and oldread == OLD and os.listdir(d) == ["claude.json"], (r, err, oldread))
+# (25) a reader never sees a partial file
+d, mk = fresh()
+bA = dict(NY, **{f: "A" * FIELD_MAX for f in ("goal", "now")})
+bB = dict(NY, **{f: "B" * FIELD_MAX for f in ("goal", "now")})
+run(bA, d, mk)
+rawA = open(os.path.join(d, "claude.json"), "rb").read()
+run(bB, d, mk)
+rawB = open(os.path.join(d, "claude.json"), "rb").read()
+stop = threading.Event()
+stats = {"reads": 0, "bad": []}
+
+
+def reader():
+    while not stop.is_set():
+        try:
+            with open(os.path.join(d, "claude.json"), "rb") as fh:
+                data = fh.read()
+            stats["reads"] += 1
+            if data not in (rawA, rawB):
+                stats["bad"].append(data[:60])
+        except Exception as e:
+            stats["bad"].append(repr(e))
+
+
+th = threading.Thread(target=reader)
+th.start()
+t0 = time.time()
+runs = 0
+rcs = set()
+while runs < 60 and time.time() - t0 < 30:
+    rcs.add(run(bA if runs % 2 else bB, d, mk)[0])
+    runs += 1
+stop.set()
+th.join()
+res("§304(25) a reader opening the file in a tight loop during %d helper runs always reads one whole output (%d reads, bad: %d)" % (runs, stats["reads"], len(stats["bad"])),
+    runs >= 60 and rcs == {0} and not stats["bad"] and stats["reads"] >= 60, (runs, rcs, stats["reads"], stats["bad"][:2]))
+# (26) failures leave the old file
+d, mk = fresh()
+before = snap(d)
+if os.getuid() == 0:
+    skipped("§304(26a) a read-only brief directory gives exit 4", "running as root: chmod 555 does not stop root")
+else:
+    os.chmod(d, 0o555)
+    r, out, err, _ = run(GOOD, d, mk)
+    os.chmod(d, 0o755)
+    res("§304(26a) a read-only brief directory gives exit 4, could not write, the old file unchanged, no .tmp",
+        r == 4 and "could not write" in err and snap(d) == before and not [n for n in os.listdir(d) if n.endswith(".tmp")], (r, err))
+d, mk = fresh()
+os.mkdir(os.path.join(d, "codex.json"))
+open(os.path.join(d, "codex.json", "keep"), "w").write("k")
+r, out, err, _ = run(GOOD, d, mk, env={"SANDY_PANE_AGENT": "codex"})
+res("§304(26b) a directory at codex.json gives exit 4, the directory untouched, no .tmp left",
+    r == 4 and "could not write" in err and sorted(os.listdir(d)) == ["claude.json", "codex.json"] and os.listdir(os.path.join(d, "codex.json")) == ["keep"], (r, err, os.listdir(d)))
+# (27) a link at the target is replaced, never written through
+d, mk = fresh(False)
+canary = os.path.join(WORK, "canary")
+open(canary, "w").write("CANARY\n")
+os.symlink(canary, os.path.join(d, "claude.json"))
+r, out, err, _ = run(GOOD, d, mk)
+res("§304(27) a symlink at claude.json is replaced by a regular file and the file it pointed to is untouched",
+    r == 0 and not os.path.islink(os.path.join(d, "claude.json")) and parse_file(d)[1]["goal"] == GOOD["goal"] and open(canary).read() == "CANARY\n", (r, err))
+# (28) mode
+d, mk = fresh()
+r, out, err, _ = run(GOOD, d, mk, pre=lambda: os.umask(0o077))
+res("§304(28) the written file is mode 0644 whatever the umask", r == 0 and stat.S_IMODE(os.stat(os.path.join(d, "claude.json")).st_mode) == 0o644, (r, err))
+
+# (1b) shipped in Dockerfile.base, after sandy-await-input
+i0 = text.find("<<'DOCKERFILE_BASE'")
+iE = text.find("\nDOCKERFILE_BASE\n", i0)
+pair = "RUN cat > /usr/local/bin/sandy-brief <<'SANDY_BRIEF_HELPER' \\\n    && chmod 0755 /usr/local/bin/sandy-brief\n"
+i1 = text.find(pair)
+iA = text.find("\nAWAIT_INPUT_HELPER\n")
+iP = text.find('ENV PATH="', i0)
+res("§304(1b) Dockerfile.base installs sandy-brief with mode 0755, after sandy-await-input and before ENV PATH", 0 <= i0 < iA < i1 < iP < iE, (i0, iA, i1, iP, iE))
+g0 = text.find("\ngenerate_dockerfile() {")
+g1 = text.find("\ngenerate_dockerfile_proxy() {")
+froms = [l for l in text[g0:g1].splitlines() if l.startswith("FROM ")]
+res("§304(1c) every agent Dockerfile generator builds FROM the base image (at least eight, none from debian)", len(froms) >= 8 and all(f == "FROM ${BASE_IMAGE_NAME}" for f in froms), froms)
+# the default marker path is static
+res("§304(14) the helper reads /etc/sandy-session.json unless the test override is set", 'or "/etc/sandy-session.json"' in (m.group(1) if m else ""))
+
+# (R) the real reader reads back what the helper wrote
+shutil.which("node") or skipped("§304(R) round trip", "no node on PATH")
+if shutil.which("node"):
+    home = os.path.join(WORK, "home")
+    shim = os.path.join(WORK, "dshim")
+    os.makedirs(shim)
+    with open(os.path.join(shim, "docker"), "w") as f:
+        f.write('#!/bin/sh\necho "$*" >> "%s/docker.log"\nexit 0\n' % WORK)
+    os.chmod(os.path.join(shim, "docker"), 0o755)
+    for i, (nm, raw) in enumerate(OUTS):
+        bd = os.path.join(home, "sandboxes", "s304n%d-0000aaaa" % i, "brief")
+        os.makedirs(bd)
+        open(os.path.join(bd, "claude.json"), "wb").write(raw)
+    e = {"PATH": shim + ":" + os.environ["PATH"], "HOME": WORK, "SANDY_HOME": home, "TMPDIR": WORK, "LANG": "C.UTF-8"}
+    p = subprocess.run(["bash", SANDY, "--print-briefs", "--json"], env=e, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    try:
+        els = {x["sandbox"]: x for x in json.loads(p.stdout.decode())["briefs"]}
+    except Exception:
+        els = {}
+    for i, (nm, raw) in enumerate(OUTS):
+        w = json.loads(raw.decode())
+        x = els.get("s304n%d-0000aaaa" % i)
+        ok = (x is not None and "reason" not in x and x["truncated"] is False and x["needs_you"] == w["needs_you"] and x["updated_at"] == w["updated_at"]
+              and x["fields"] == {f: w[f] for f in FIELDS})
+        res("§304(R) the host reader reads %s back with no reason, truncated false and every field byte-identical" % nm, ok, (p.returncode, x, p.stderr.decode()[:200]))
+
+# docs (D1, D2)
+def rd(n):
+    return open(os.path.join(REPO, n), encoding="utf-8").read()
+spec, agents_g, daemon_g = rd("SPECIFICATION.md"), rd("docs/guide/agents.md"), rd("docs/guide/daemon.md")
+c11 = spec[spec.index("C.11 "):] if "C.11 " in spec else ""
+hd = "Writing a brief with `sandy-brief`"
+sub = c11[c11.find(hd):] if hd in c11 else ""
+need = ["`0`", "`1`", "`2`", "`3`", "`4`", "300", "1000", "SANDY_PANE_AGENT", "needs_you", "nothing written"]
+miss = [n for n in need if n not in sub]
+pane = spec[spec.find("Pane-identity contract"):] if "Pane-identity contract" in spec else ""
+res("§304(D1a) SPECIFICATION.md: A.1 names sandy-brief and SANDY_BRIEF_HELPER; C.11 has the sandy-brief sub-heading with the caps, SANDY_PANE_AGENT, needs_you and nothing written; the Pane-identity section names SANDY_PANE_AGENT and 2.17.0",
+    "SANDY_BRIEF_HELPER" in spec and "/usr/local/bin/sandy-brief" in spec and bool(sub) and not miss and "SANDY_PANE_AGENT" in pane and "2.17.0" in pane, miss)
+res("§304(D1b) docs/guide/agents.md has the sandy-brief section and names SANDY_PANE_AGENT; docs/guide/daemon.md names sandy-brief",
+    "sandy-brief" in agents_g and "SANDY_PANE_AGENT" in agents_g and "sandy-brief" in daemon_g)
+open(OUTF, "w").write("\n".join(RESULTS) + "\n")
+PYEOF
+mkdir -p "$_S304_D/w"
+_S304_RC=0
+( for _v in $(compgen -e); do case "$_v" in SANDY_*|S304_*|CLAUDE_*|ANTHROPIC_*|TMUX*) unset "$_v" ;; esac; done
+  S304_SANDY="$SCRIPT" python3 -I "$_S304_D/drive.py" "$_S304_D/w" "$_S304_D/results" ) >"$_S304_D/drive.out" 2>&1 </dev/null || _S304_RC=$?
+check "§304(0) the driver ran every case to its end (rc $_S304_RC)" \
+    bash -c '[ "$1" = 0 ] && [ "$(grep -c . "$2")" -gt 150 ] || { tail -20 "$3"; exit 1; }' _ "$_S304_RC" "$_S304_D/results" "$_S304_D/drive.out"
+while IFS=$'\t' read -r _S304_ST _S304_DESC _S304_DET; do
+    [ -n "$_S304_DESC" ] || continue
+    if [ "$_S304_ST" = skip ]; then skip "$_S304_DESC ($_S304_DET)"; continue; fi
+    check "$_S304_DESC" bash -c '[ "$1" = ok ] || { printf "%s\n" "$2"; exit 1; }' _ "$_S304_ST" "$_S304_DET"
+done < "$_S304_D/results"
+chmod -R u+w "$_S304_D" 2>/dev/null || true
+rm -rf "$_S304_D"
+unset _S304_D _S304_RC _S304_ST _S304_DESC _S304_DET _v
+echo ""
+
+section "§305: every process sandy starts for an agent has SANDY_PANE_AGENT set to that agent's name: each combo pane (an env prefix, so a pane tmux gets no global value), the headless run, and a single-agent launch in every shape including --remote; the helper in each pane writes only its own agent's file even when SANDY_AGENT is the comma list (#745)"
+# ============================================================
+# Real: the multi-agent and single-agent blocks of templates/user-setup.sh.tmpl
+# (cut as §282 cuts them) and the real sandy-brief helper, run by each pane's
+# command. FAKED: tmux (a shell function that records its argv and runs the
+# pane's argv after -- synchronously) and the agent command. That a real tmux
+# server hands its global environment to a pane, and that an agent's tool
+# subprocess inherits SANDY_PANE_AGENT, are unverified here.
+_S305_T="$(cd "$(mktemp -d)" && pwd -P)"   # macOS: mktemp -d returns a symlink
+_S305_TMPL="$(dirname "$SANDY_SCRIPT")/templates/user-setup.sh.tmpl"
+python3 -I - "$SANDY_SCRIPT" "$_S305_T/sandy-brief" <<'PYEOF'
+import re, sys
+t = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"<<'SANDY_BRIEF_HELPER' \\\n[^\n]*\n(.*?)\nSANDY_BRIEF_HELPER\n", t, re.S)
+open(sys.argv[2], "w").write(m.group(1) + "\n" if m else "raise SystemExit(99)\n")
+PYEOF
+awk 'index($0,"    # --- Multi-agent launch (2-4 panes) ---")==1{f=1} f&&$0=="fi"{exit} f{print}' "$_S305_TMPL" > "$_S305_T/multi.sh"
+awk 'index($0,"    # --- Single-agent launch ---")==1{f=1;next} f&&$0=="else"{exit} f{print}' "$_S305_TMPL" > "$_S305_T/single.sh"
+cat > "$_S305_T/harness.sh" <<'S305H'
+#!/bin/bash
+set -euo pipefail
+SLICE="$1"; LIST="$2"; HEADLESS="$3"; D="$4"; HELPER="$5"; MODE="${6:-multi}"; DAEMON="${7:-0}"; REMOTE="${8:-false}"
+LOG="$D/log"; : > "$LOG"; : > "$D/pane.out"; echo 0 > "$D/ctr"
+mkdir -p "$D/brief"
+printf '{"brief_dir":"%s/brief"}' "$D" > "$D/marker.json"
+export SANDY_BRIEF_MARKER="$D/marker.json" SANDY_AGENT="$LIST" SANDY_PANE_AGENT=bogus
+tmux() {
+    local sub="$1" a n id seen=0; local -a argv=()
+    shift
+    for a in "$@"; do
+        if [ "$seen" = 1 ]; then argv+=("$a"); elif [ "$a" = -- ]; then seen=1; fi
+    done
+    case "$sub" in
+        new-session|split-window)
+            n="$(cat "$D/ctr")"; n=$((n + 1)); echo "$n" > "$D/ctr"; id="%$n"
+            [ "$sub" != new-session ] || printf 'genv %s\n' "${SANDY_PANE_AGENT-unset}" >> "$LOG"
+            printf 'create %s %s\n' "$id" "${argv[*]}" >> "$LOG"
+            "${argv[@]}" >> "$D/pane.out" 2>&1 || true
+            printf '%s\n' "$id" ;;
+        set-option)
+            if [ "$#" -eq 5 ] && [ "$1" = -p ] && [ "$2" = -t ] && [ "$4" = @sandy_pane_agent ]; then printf 'tag %s %s\n' "$3" "$5" >> "$LOG"; fi ;;
+        *) : ;;
+    esac
+    return 0
+}
+_sandy_build_agent_cmd() { printf "printf '%%s' '{\"needs_you\":\"nothing\",\"now\":\"x\"}' | python3 -I '%s'" "$HELPER"; }
+sandy_log() { :; }
+_sandy_hold_session() { echo hold >> "$LOG"; }
+exec() { printf 'exec pane=%s %s\n' "${SANDY_PANE_AGENT-unset}" "$1 $2" >> "$LOG"; "$@" >> "$D/pane.out" 2>&1 || true; exit 0; }
+IFS=, read -ra _SANDY_AGENTS <<< "$LIST"
+_SANDY_AGENT_COUNT="${#_SANDY_AGENTS[@]}"
+_sandy_is_headless="$HEADLESS"
+SANDY_DAEMON="$DAEMON"; SANDY_REMOTE_CONTROL="$REMOTE"
+SANDY_PROJECT_NAME=s305; WORKSPACE=/nonexistent/s305
+unset SANDY_TEST_PANE_TAGS SANDY_VERBOSE SANDY_AGENT_ARGS_CLAUDE || true
+set --
+. "$SLICE"
+S305H
+# $1 = slice  $2 = list  $3 = headless  $4 = name  $5.. = mode daemon remote -> prints the case dir
+_s305_run() {
+    local d="$_S305_T/c-$4" rc=0
+    rm -rf "$d"; mkdir -p "$d"
+    env -i PATH="$PATH" HOME="$_S305_T" TMPDIR="$_S305_T" LANG=C.UTF-8 bash "$_S305_T/harness.sh" "$_S305_T/$1.sh" "$2" "$3" "$d" "$_S305_T/sandy-brief" "${5:-multi}" "${6:-0}" "${7:-false}" > "$d/out" 2>&1 || rc=$?
+    echo "$rc" > "$d/rc"
+    printf '%s\n' "$d"
+}
+_s305_files() { ls -A "$1/brief" | tr '\n' ' '; }
+_s305_combo_why() {   # $1 = combo -> what is wrong (nothing when right)
+    local combo="$1" d a want id tag
+    d="$(_s305_run multi "$combo" false "$(printf '%s' "$combo" | tr ',' '_')")"
+    [ "$(cat "$d/rc")" = 0 ] || echo "harness rc $(cat "$d/rc"): $(head -c 200 "$d/out")"
+    want="$(printf '%s\n' ${combo//,/ } | sort | sed 's/$/.json/' | tr '\n' ' ')"
+    [ "$(_s305_files "$d")" = "$want" ] || echo "directory holds '$(_s305_files "$d")', wanted '$want' ($(head -c 200 "$d/pane.out" | tr '\n' ';'))"
+    [ "$(grep -c '^create ' "$d/log")" = "$(printf '%s\n' ${combo//,/ } | wc -l | tr -d ' ')" ] || echo "wrong pane count"
+    while read -r _ id _ a _; do
+        a="${a#SANDY_PANE_AGENT=}"
+        tag="$(awk -v id="$id" '$1=="tag"&&$2==id{print $3}' "$d/log")"
+        [ "$a" = "$tag" ] && [ -n "$a" ] || echo "pane $id env agent '$a' != tag '$tag'"
+    done < <(grep '^create ' "$d/log")
+    grep -q '^create %[0-9]* env SANDY_PANE_AGENT=[a-z]* bash -c ' "$d/log" || echo "no pane has the env prefix before bash -c"
+    [ "$(grep '^genv ' "$d/log")" = "genv unset" ] || echo "the caller's environment at new-session was '$(grep '^genv ' "$d/log")'"
+}
+_S305_BAD=""
+for _s305_c in claude,codex codex,gemini,opencode claude,codex,opencode,grok; do
+    _s305_w="$(_s305_combo_why "$_s305_c" || true)"
+    [ -z "$_s305_w" ] || _S305_BAD="$_S305_BAD [$_s305_c: $(printf '%s' "$_s305_w" | tr '\n' ';')]"
+done
+check "§305(1) in 2-, 3- and 4-agent combos (SANDY_AGENT the list, SANDY_PANE_AGENT=bogus beforehand) each pane runs under env SANDY_PANE_AGENT=<its tagged agent> and the real helper in it writes exactly one file per agent, and the caller's SANDY_PANE_AGENT is unset when the server would start (failing:${_S305_BAD:- none})" \
+    test -z "$_S305_BAD"
+_S305_D="$(_s305_run multi claude,codex true head)"
+check "§305(3) a headless combo claude,codex: exports the first agent, runs the real helper once, writes only claude.json, creates no pane, and keeps the exec bash -c shape ($(_s305_files "$_S305_D"); $(tr '\n' ';' < "$_S305_D/log" | head -c 300))" \
+    bash -c '[ "$(cat "$1/rc")" = 0 ] && [ "$(ls -A "$1/brief")" = claude.json ] && grep -q "^exec pane=claude bash -c" "$1/log" && ! grep -q "^create " "$1/log"' _ "$_S305_D"
+_S305_BAD=""
+for _s305_k in "daemon 1 false codex" "foreground 0 false codex" "headless 0 false codex" "remote 0 true claude"; do
+    set -- $_s305_k
+    _s305_h=false; [ "$1" != headless ] || _s305_h=true
+    _S305_D="$(_s305_run single "$4" "$_s305_h" "s-$1" single "$2" "$3")"
+    _s305_w=""
+    [ "$(cat "$_S305_D/rc")" = 0 ] || _s305_w="harness rc $(cat "$_S305_D/rc"): $(head -c 200 "$_S305_D/out")"
+    case "$1" in
+        daemon|foreground)
+            [ "$(_s305_files "$_S305_D")" = "$4.json " ] || _s305_w="$_s305_w pane wrote '$(_s305_files "$_S305_D")'"
+            [ "$(grep '^genv ' "$_S305_D/log")" = "genv $4" ] || _s305_w="$_s305_w new-session saw '$(grep '^genv ' "$_S305_D/log")'" ;;
+        headless)
+            [ "$(_s305_files "$_S305_D")" = "$4.json " ] || _s305_w="$_s305_w exec wrote '$(_s305_files "$_S305_D")'"
+            grep -q "^exec pane=$4 bash -c" "$_S305_D/log" || _s305_w="$_s305_w exec saw '$(grep '^exec' "$_S305_D/log")'" ;;
+        remote) grep -q "^exec pane=$4 bash -c" "$_S305_D/log" || _s305_w="$_s305_w exec saw '$(grep '^exec' "$_S305_D/log")'" ;;
+    esac
+    [ -z "$_s305_w" ] || _S305_BAD="$_S305_BAD [$1: $_s305_w]"
+done
+check "§305(4) a single-agent launch has SANDY_PANE_AGENT set whatever the caller had: the daemon and foreground panes get it and the real helper in them writes codex.json, the headless and --remote exec see it (failing:${_S305_BAD:- none})" \
+    test -z "$_S305_BAD"
+check "§305(5) test/regen-template.sh --check exits 0, so the template these slices read is the heredoc's" \
+    bash "$(dirname "$SANDY_SCRIPT")/test/regen-template.sh" --check
+check "§305(0) the probes ran: the template slices are not empty and every case left a log" \
+    bash -c '[ -s "$1/multi.sh" ] && [ -s "$1/single.sh" ] && [ "$(ls "$1"/c-*/log | wc -l)" -ge 8 ]' _ "$_S305_T"
+rm -rf "$_S305_T"
+unset _S305_T _S305_TMPL _S305_BAD _S305_D _s305_c _s305_w _s305_k _s305_h
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary
