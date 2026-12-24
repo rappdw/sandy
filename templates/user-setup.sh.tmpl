@@ -200,6 +200,9 @@ fi
 _SANDY_DECIDE_SRC=/usr/local/share/sandy/decide-with-me
 if _sandy_has_claude && [ -x /usr/local/bin/sandy-decide-install ]; then /usr/local/bin/sandy-decide-install "$_SANDY_DECIDE_SRC" "$HOME" "${SANDY_CLAUDE_DECIDE:-}" || true; fi
 # END decide-with-me install
+# BEGIN sitrep install
+if _sandy_has_claude && [ -x /usr/local/bin/sandy-skill-install ]; then /usr/local/bin/sandy-skill-install /usr/local/share/sandy/sitrep "$HOME" "${SANDY_CLAUDE_BRIEF:-}" sitrep || true; fi
+# END sitrep install
 
 # Resilient file writer. Works around an intermittent Docker Desktop macOS
 # bug where `mkdir -p` returns 0 but a subsequent `cat > file` in the same

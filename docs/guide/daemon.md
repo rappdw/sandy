@@ -172,7 +172,7 @@ sandy --print-state light | jq '.running_containers[] | {sandbox, container_work
 
 Every session has a directory the agents can write a short status into, and a command that collects them. It is the agent's own account of its work, next to `activity` (which sandy measures itself).
 
-An agent writes one file, `<agent>.json` (`claude.json`, `codex.json`, ...), into the directory named by the `brief_dir` member of `/etc/sandy-session.json` (also the `SANDY_BRIEF_DIR` environment variable; it is `/opt/sandy/brief`). The file is one JSON object: `"v": 1`, the text fields `goal`, `needs_you_text`, `done`, `now` and `next`, `needs_you` (`nothing`, `blocking` or `when_convenient`) and `updated_at` (UTC). The full format is in `SPECIFICATION.md`, Appendix C.11. An agent can write its brief with the `sandy-brief` command, which checks the format and stamps `updated_at` itself (see [Writing a status brief](agents.md#writing-a-status-brief-sandy-brief-2170)).
+An agent writes one file, `<agent>.json` (`claude.json`, `codex.json`, ...), into the directory named by the `brief_dir` member of `/etc/sandy-session.json` (also the `SANDY_BRIEF_DIR` environment variable; it is `/opt/sandy/brief`). The file is one JSON object: `"v": 1`, the text fields `goal`, `needs_you_text`, `done`, `now` and `next`, `needs_you` (`nothing`, `blocking` or `when_convenient`) and `updated_at` (UTC). The full format is in `SPECIFICATION.md`, Appendix C.11. An agent can write its brief with the `sandy-brief` command, which checks the format and stamps `updated_at` itself (see [Writing a status brief](agents.md#writing-a-status-brief-sandy-brief-2170)). A Claude session with permission prompts off keeps its brief current unprompted, at the end of every turn that did work (see [Unprompted status briefs](agents.md#unprompted-status-briefs-2170), `SANDY_CLAUDE_BRIEF`).
 
 ```sh
 sandy --print-briefs --json | jq -r '.briefs[] | select(.needs_you == "blocking") | "\(.sandbox) \(.agent): \(.fields.needs_you_text)"'
@@ -324,7 +324,7 @@ A cron/launchd recipe for a nightly quiet-hours refresh:
 
 A `--start` or an ordinary launch that races a fleet update, and finds the same image stale, waits for the build that is running and uses it instead of building the image a second time (2.16.0, #727; see Troubleshooting, "Waiting for sandy (pid …) to finish building …").
 
-A changed `decide-with-me` skill (a new thinkkit release with different file content, 2.15.0) makes the Claude image stale like a Claude Code release does, so the next `--update-sessions` restarts running daemon sessions with it. A release whose file is unchanged changes nothing. `SANDY_CLAUDE_DECIDE=0` or `--no-update-check` skip the lookup.
+A changed `decide-with-me` or `sitrep` skill (a new thinkkit release with different file content, 2.15.0 and 2.17.0) makes the Claude image stale like a Claude Code release does, so the next `--update-sessions` restarts running daemon sessions with it. A release whose file is unchanged changes nothing. `SANDY_CLAUDE_DECIDE=0` and `SANDY_CLAUDE_BRIEF=0` (both) or `--no-update-check` skip the lookup.
 
 Restarted sessions carry a `sandy.updated_at` container label so tooling (e.g. `sandy-ui`) can distinguish "restarted for an image update" from a session you stopped and started yourself.
 

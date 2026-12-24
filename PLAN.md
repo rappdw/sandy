@@ -47,7 +47,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 26 | `selected.json` is a published contract, and records removed sandboxes | #740 | — | done |
 | 27 | `sandy --print-briefs`: agent-written status briefs through a sandy-owned contract | #744 | — | done |
 | 28 | `sandy-brief`: an in-container helper that stamps and writes the agent's status brief | #745 | 27 | done |
-| 29 | Unprompted status briefs: the brief skill by default, kept current in bypassPermissions sessions | #746 | 27, 28 | todo |
+| 29 | Unprompted status briefs: the brief skill by default, kept current in bypassPermissions sessions | #746 | 27, 28 | done |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
 existing numbers never move. Only the operator adds a row.
