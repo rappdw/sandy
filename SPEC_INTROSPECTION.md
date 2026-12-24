@@ -1438,6 +1438,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 
 ## Schema versioning
 
+- **`2.17.0` (#746):** additive, so `schema_version` stays `4`. `config.passive_keys` gains `SANDY_CLAUDE_BRIEF` (bool, default `1`), with its `keys[]` metadata row, and the `--no-update-check` description names the sitrep skill.
 - **`2.17.0` (#744):** additive, so `schema_version` stays `4`. `sandy --print-briefs --json` is a new output (see its section above), `cli_flags` gains the entry `--print-briefs` with `sub_options` `["--json", "--workspace"]`, the `--workspace` description names it, and the session marker (`/etc/sandy-session.json`) gains `brief_dir` (right after `agents`; always present from 2.17.0, never `null`). `--print-state` is unchanged and still carries no agent-written text.
 - **`2.17.0` (#740):** additive, so `schema_version` stays `4` and `selected.json`'s own `schema` stays `1`. `selected.json` is documented as a published contract (see "Feature selection record" above) and gains the member `removed`. `--print-state` and `--print-schema` are unchanged.
 - **`2.16.0` (#732):** additive, so `schema_version` stays `4`. `sandy --restore-sessions --json` is a new output (see its section above), and `cli_flags` gains the entry `--restore-sessions` with `sub_options` `["--dry-run","--json","--yes"]`.

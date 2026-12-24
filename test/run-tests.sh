@@ -45102,7 +45102,7 @@ _s293_run() {
     : > "$_S293_E/curl.log"; : > "$_S293_E/docker.log"
     _S293_RC=0
     _S293_OUT="$(cd "$_S293_E/home/ws" && env -i PATH="$_S293_D/bin:$PATH" HOME="$_S293_E/home" SANDY_HOME="$_S293_E/sh" TMPDIR="${TMPDIR:-/tmp}" \
-        S293_CURL_LOG="$_S293_E/curl.log" S293_DOCKER_LOG="$_S293_E/docker.log" S293_REDIRECT="$redirect" S293_BODY="$body" \
+        S293_CURL_LOG="$_S293_E/curl.log" S293_DOCKER_LOG="$_S293_E/docker.log" S293_REDIRECT="$redirect" S293_BODY="$body" SANDY_CLAUDE_BRIEF=0 \
         ${envs[@]+"${envs[@]}"} bash "$SANDY_SCRIPT" --build-only "$@" </dev/null 2>&1)" || _S293_RC=$?
 }
 _s293_builds() { grep -c '^docker build.* -t sandy-claude-code ' "$_S293_E/docker.log" || true; }
@@ -48321,8 +48321,25 @@ res("§303(D1b) SPECIFICATION.md has the Introspection-table row, the host-side 
 res("§303(D1c) SPEC_INTROSPECTION.md has the --print-briefs section and a 2.17.0 (#744) versioning bullet; docs/guide/daemon.md and configuration.md mention --print-briefs",
     "### `--print-briefs" in intro and "`2.17.0` (#744)" in intro and "`--print-briefs`" in intro and rd("docs/guide/daemon.md").count("--print-briefs") >= 1 and rd("docs/guide/configuration.md").count("--print-briefs") >= 1)
 leak = [n for n in ["sandy", "SPECIFICATION.md", "SPEC_INTROSPECTION.md"] + ["docs/guide/" + x for x in sorted(os.listdir(os.path.join(REPO, "docs/guide"))) if x.endswith(".md")]
-        if any(w in rd(n).lower() for w in ("tidepool", "sitrep"))]
-res("§303(D2) no file among sandy, SPECIFICATION.md, SPEC_INTROSPECTION.md and docs/guide names a consumer (tidepool, sitrep)", not leak, leak)
+        if "tidepool" in rd(n).lower()]
+res("§303(D2) no file among sandy, SPECIFICATION.md, SPEC_INTROSPECTION.md and docs/guide names tidepool", not leak, leak)
+# The brief CONTRACT names none of its writers (2.17.0 #746 ships thinkkit's sitrep skill, so the
+# words are legitimate elsewhere, but not inside the contract's own text).
+import re
+def _fn(src, name):
+    m = re.search(r"^" + re.escape(name) + r"\(\) \{\n.*?^\}", src, re.S | re.M)
+    return m.group(0) if m else ""
+_sandy_src = rd("sandy")
+_hp = _sandy_src.find("<<'SANDY_BRIEF_HELPER'")
+_helper = _sandy_src[_hp:_sandy_src.index("\nSANDY_BRIEF_HELPER\n", _hp)] if _hp >= 0 else ""
+_pb = intro.find("### `--print-briefs")
+_pbs = intro[_pb:_pb + re.search(r"\n##+ ", intro[_pb + 5:]).start() + 5] if _pb >= 0 else ""
+_regions = {"SPECIFICATION.md C.11": c11, "SPEC_INTROSPECTION.md --print-briefs section": _pbs, "_sandy_print_briefs": _fn(_sandy_src, "_sandy_print_briefs"),
+            "_sandy_brief_node_prog_v": _fn(_sandy_src, "_sandy_brief_node_prog_v"), "sandy-brief helper": _helper}
+_empty = [k for k, v in _regions.items() if len(v) < 200]
+res("§303(D2a) the contract's own text was found: C.11, the --print-briefs section, _sandy_print_briefs, _sandy_brief_node_prog_v and the sandy-brief helper are each extracted (a rename would empty one and make D2b vacuous)", not _empty, _empty)
+_named = [k for k, v in _regions.items() if any(w in v.lower() for w in ("sitrep", "thinkkit", "tidepool"))]
+res("§303(D2b) none of those regions names a writer or reader of the brief (sitrep, thinkkit, tidepool)", not _named, _named)
 open(OUTF, "w").write("\n".join(RESULTS) + "\n")
 PYEOF
 mkdir -p "$_S303_D/w"
@@ -48902,6 +48919,443 @@ check "§305(0) the probes ran: the template slices are not empty and every case
     bash -c '[ -s "$1/multi.sh" ] && [ -s "$1/single.sh" ] && [ "$(ls "$1"/c-*/log | wc -l)" -ge 8 ]' _ "$_S305_T"
 rm -rf "$_S305_T"
 unset _S305_T _S305_TMPL _S305_BAD _S305_D _s305_c _s305_w _s305_k _s305_h
+echo ""
+
+section "§306: sandy makes one releases/latest lookup for the decide-with-me and sitrep skills, fetches sitrep only for a new tag, validates it (name and the heading line), bakes it into the Claude image after the decide block and rebuilds only when its content changes (#746)"
+# ============================================================
+# The REAL sandy runs --build-only against a stub curl that logs every URL and a
+# stub docker that logs its calls (the way §293 does). GitHub and thinkkit are
+# FAKED: the stub curl answers releases/latest with $S306_REDIRECT and each raw
+# file with the body this case names. Everything sandy does with the answers
+# (the shared lookup, fetch, validation, caches, Dockerfiles, build decision)
+# is real. A real image build and Claude Code are not exercised here.
+_S306_D="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$_S306_D/bin"
+cat > "$_S306_D/bin/curl" <<'EOF'
+#!/bin/bash
+out=""; prev=""
+for a in "$@"; do
+    case "$a" in http*) printf '%s\n' "$a" >> "$S306_CURL_LOG" ;; esac
+    [ "$prev" = -o ] && out="$a"
+    prev="$a"
+done
+case "$*" in
+    *github.com/rappdw/thinkkit/releases/latest*) printf '%s' "${S306_REDIRECT:-}"; exit 0 ;;
+    *raw.githubusercontent.com/*skills/sitrep/SKILL.md*)
+        [ -z "${S306_SRAW_RC:-}" ] || exit "$S306_SRAW_RC"
+        [ -z "$out" ] || cp "$S306_SBODY" "$out"
+        exit 0 ;;
+    *raw.githubusercontent.com/*skills/decide-with-me/SKILL.md*)
+        [ -z "$out" ] || cp "$S306_DBODY" "$out"
+        exit 0 ;;
+    *deb.debian.org*|*registry.npmjs.org*) [ "${S306_NET_DOWN:-0}" = 1 ] && exit 7; exit 0 ;;
+    *claude-code-releases/latest*) echo "1.0.0" ;;
+esac
+exit 0
+EOF
+cat > "$_S306_D/bin/docker" <<'EOF'
+#!/bin/bash
+printf 'docker %s\n' "$*" >> "$S306_DOCKER_LOG"
+case "$1" in
+    image) case "$*" in *'{{.Id}}'*) echo sha256:0000 ;; esac ;;
+    run) case "$*" in *.version*) echo "1.0.0" ;; esac ;;
+esac
+exit 0
+EOF
+chmod +x "$_S306_D/bin/curl" "$_S306_D/bin/docker"
+_S306_URL="https://github.com/rappdw/thinkkit/releases/tag"
+_s306_dbody() { printf -- '---\nname: decide-with-me\ndescription: x\n---\nbody %s\n' "$2" > "$1"; }
+_s306_sbody() { printf -- '---\nname: sitrep\ndescription: x\n---\n\n## Keeping the file current\n\nbody %s\n' "$2" > "$1"; }
+_s306_sha() { python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+_s306_env() {
+    _S306_E="$_S306_D/$1"
+    mkdir -p "$_S306_E/home/ws" "$_S306_E/sh"
+    : > "$_S306_E/curl.log"; : > "$_S306_E/docker.log"
+}
+# _s306_run <redirect> <decide body> <sitrep body> [VAR=value ...] [-- sandy args]
+_s306_run() {
+    local redirect="$1" dbody="$2" sbody="$3"; shift 3
+    local envs=()
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
+    [ "${1:-}" = "--" ] && shift
+    : > "$_S306_E/curl.log"; : > "$_S306_E/docker.log"
+    _S306_RC=0
+    _S306_OUT="$(cd "$_S306_E/home/ws" && env -i PATH="$_S306_D/bin:$PATH" HOME="$_S306_E/home" SANDY_HOME="$_S306_E/sh" TMPDIR="${TMPDIR:-/tmp}" \
+        S306_CURL_LOG="$_S306_E/curl.log" S306_DOCKER_LOG="$_S306_E/docker.log" S306_REDIRECT="$redirect" S306_DBODY="$dbody" S306_SBODY="$sbody" \
+        ${envs[@]+"${envs[@]}"} bash "$SANDY_SCRIPT" --build-only "$@" </dev/null 2>&1)" || _S306_RC=$?
+}
+_s306_builds() { grep -c '^docker build.* -t sandy-claude-code ' "$_S306_E/docker.log" || true; }
+_s306_hits() { grep -c -- "$1" "$_S306_E/curl.log" || true; }
+_S306_DB1="$_S306_D/dbody1"; _s306_dbody "$_S306_DB1" one
+_S306_SB1="$_S306_D/sbody1"; _s306_sbody "$_S306_SB1" one
+_S306_DSHA1="$(_s306_sha "$_S306_DB1")"; _S306_SSHA1="$(_s306_sha "$_S306_SB1")"
+
+# --- C1: the first build ---
+_s306_env m
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1"
+check "§306(pre) the priming run completed (rc $_S306_RC) and asked github.com for the release" \
+    bash -c '[ "$1" = 0 ] && [ "$2" -ge 1 ]' _ "$_S306_RC" "$(_s306_hits 'github.com/rappdw/thinkkit/releases/latest')"
+check "§306(1) both keys default: exactly ONE releases/latest request, one raw request per skill, the sitrep cache holds the body (current <sha> v1, checked v1), I1 is printed and the Claude image was built" \
+    bash -c '[ "$1" = 1 ] && [ "$2" = 1 ] && [ "$3" = 1 ] && printf "%s" "$4" | grep -q "sitrep skill: fetched from rappdw/thinkkit v1\." && cmp -s "$5/sh/sitrep/$6.md" "$7" && [ "$(cat "$5/sh/sitrep/current")" = "$6 v1" ] && [ "$(cat "$5/sh/sitrep/checked")" = v1 ] && [ "$8" -ge 1 ]' _ \
+    "$(_s306_hits 'github.com/rappdw/thinkkit/releases/latest')" "$(_s306_hits 'skills/decide-with-me/SKILL.md')" "$(_s306_hits 'skills/sitrep/SKILL.md')" "$_S306_OUT" "$_S306_E" "$_S306_SSHA1" "$_S306_SB1" "$(_s306_builds)"
+check "§306(1b) Dockerfile: the decide block, then the sitrep block (COPY, release tag, LABEL carrying the sha), then WORKDIR /workspace on the line right after the sitrep LABEL" \
+    python3 -I -c '
+import sys
+t = open(sys.argv[1]).read().split("\n"); ds, ss = sys.argv[2], sys.argv[3]
+def at(p): return next(i for i, l in enumerate(t) if l.startswith(p))
+ch, dc, dl, sc, sr, sl, wd = at("RUN chmod 0755 /usr/local/bin/entrypoint.sh"), at("COPY decide-with-me/"), at("LABEL sandy.decide_skill="), at("COPY sitrep/"), at("RUN printf \x27%s\\n\x27 \x27v1\x27 > /usr/local/share/sandy/sitrep/release"), at("LABEL sandy.sitrep_skill="), at("WORKDIR /workspace")
+assert ch < dc < dl < sc < sr < sl < wd, (ch, dc, dl, sc, sr, sl, wd)
+assert t[sc] == "COPY sitrep/%s.md /usr/local/share/sandy/sitrep/SKILL.md" % ss, t[sc]
+assert t[sl] == "LABEL sandy.sitrep_skill=" + ss and ss in t[sr + 1] and t[dl] == "LABEL sandy.decide_skill=" + ds and wd == sl + 1
+assert t[sc - 4].startswith("# sitrep skill (#746): rappdw/thinkkit v1,"), t[sc - 4]
+' "$_S306_E/sh/Dockerfile" "$_S306_DSHA1" "$_S306_SSHA1"
+cp "$_S306_E/sh/Dockerfile" "$_S306_E/Dockerfile.v1"
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1"
+check "§306(2) the same tag again: one lookup, no raw request for either skill, no docker build" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 1 ] && [ "$3" = 0 ] && [ "$4" = 0 ]' _ "$_S306_RC" "$(_s306_hits 'github.com/rappdw/thinkkit/releases/latest')" "$(_s306_hits raw.githubusercontent.com)" "$(_s306_builds)"
+_s306_run "$_S306_URL/v2" "$_S306_DB1" "$_S306_SB1"
+check "§306(3) a new tag with the SAME content: one raw request for each skill (both at v2), no build, current keeps v1, checked says v2, the Dockerfile is byte-identical" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 1 ] && grep -q "thinkkit/v2/skills/sitrep/SKILL.md" "$3/curl.log" && grep -q "thinkkit/v2/skills/decide-with-me/SKILL.md" "$3/curl.log" && [ "$6" = 2 ] && [ "$4" = 0 ] && [ "$(cat "$3/sh/sitrep/current")" = "$5 v1" ] && [ "$(cat "$3/sh/sitrep/checked")" = v2 ] && cmp -s "$3/sh/Dockerfile" "$3/Dockerfile.v1"' _ "$_S306_RC" "$(_s306_hits 'github.com/rappdw/thinkkit/releases/latest')" "$_S306_E" "$(_s306_builds)" "$_S306_SSHA1" "$(_s306_hits raw.githubusercontent.com)"
+_S306_SB3="$_S306_D/sbody3"; _s306_sbody "$_S306_SB3" three; _S306_SSHA3="$(_s306_sha "$_S306_SB3")"
+_s306_run "$_S306_URL/v3" "$_S306_DB1" "$_S306_SB3"
+check "§306(4) a new tag where only the SITREP content changed: the Claude image is rebuilt, the Dockerfile has the new sitrep sha and v3 and the OLD decide sha, and the update is announced" \
+    bash -c '[ "$1" = 0 ] && [ "$2" -ge 1 ] && grep -q "^LABEL sandy.sitrep_skill=$3\$" "$4/sh/Dockerfile" && grep -q "sitrep/release" "$4/sh/Dockerfile" && grep -q "^RUN printf .%s.n. .v3. > /usr/local/share/sandy/sitrep/release" "$4/sh/Dockerfile" && grep -q "^LABEL sandy.decide_skill=$5\$" "$4/sh/Dockerfile" && printf "%s" "$6" | grep -q "sitrep skill: rappdw/thinkkit v1 .* v3; the Claude image rebuilds with it\." && [ "$(cat "$4/sh/decide-with-me/current")" = "$5 v1" ]' _ "$_S306_RC" "$(_s306_builds)" "$_S306_SSHA3" "$_S306_E" "$_S306_DSHA1" "$_S306_OUT"
+
+# --- C2: validation, each in a fresh home with no earlier sitrep copy ---
+_S306_N=0
+_s306_bad() {   # <label> <why> <sitrep body file>
+    _S306_N=$((_S306_N + 1))
+    _s306_env "v$_S306_N"
+    _s306_run "$_S306_URL/t$_S306_N" "$_S306_DB1" "$3"
+    check "§306($1) refused ($2): rc 0, W4 with the reason, no sitrep copy or current, no sitrep in the Dockerfile, the decide block is still there, and the build ran" \
+        bash -c '[ "$1" = 0 ] && printf "%s" "$2" | grep -q "sitrep: refused skills/sitrep/SKILL.md from rappdw/thinkkit t[0-9]*: $3; the Claude image is built without the skill\." && [ -z "$(ls "$4/sh/sitrep" | grep "\.md\$")" ] && [ ! -e "$4/sh/sitrep/current" ] && [ "$(grep -c sitrep "$4/sh/Dockerfile")" = 0 ] && [ "$(grep -c "^LABEL sandy.decide_skill=" "$4/sh/Dockerfile")" = 1 ] && [ "$5" -ge 1 ]' _ "$_S306_RC" "$_S306_OUT" "$2" "$_S306_E" "$(_s306_builds)"
+}
+python3 -I -c 'import sys; h=b"---\nname: sitrep\n---\n## Keeping the file current\n"; open(sys.argv[1],"wb").write(h + b"x" * (65537 - len(h)))' "$_S306_D/big"
+_s306_bad 6a "it is larger than 65536 bytes" "$_S306_D/big"
+printf -- '---\nname: decide-with-me\n---\n## Keeping the file current\n' > "$_S306_D/other"; _s306_bad 6b "its frontmatter does not say name: sitrep" "$_S306_D/other"
+printf 'just text\nname: sitrep\n## Keeping the file current\n' > "$_S306_D/nofm"; _s306_bad 6c "its frontmatter does not say name: sitrep" "$_S306_D/nofm"
+printf -- '---\nname: sitrep\n---\nbody without the heading\n' > "$_S306_D/nohead"; _s306_bad "6c'" "it has no line '## Keeping the file current'" "$_S306_D/nohead"
+printf -- '---\ndescription: x\n---\nname: sitrep\n## Keeping the file current\n' > "$_S306_D/outside"; _s306_bad 6d "its frontmatter does not say name: sitrep" "$_S306_D/outside"
+printf -- '## Keeping the file current\n---\nname: sitrep\n---\nx\n' > "$_S306_D/headfirst"; _s306_bad 6d2 "its frontmatter does not say name: sitrep" "$_S306_D/headfirst"
+: > "$_S306_D/empty"; _s306_bad 6e "it is empty" "$_S306_D/empty"
+python3 -I -c 'import sys; h=b"---\nname: sitrep\n---\n## Keeping the file current\n"; open(sys.argv[1],"wb").write(h + b"x" * (65536 - len(h)))' "$_S306_D/exact"
+_s306_env v6f
+_s306_run "$_S306_URL/t6f" "$_S306_DB1" "$_S306_D/exact"
+check "§306(6f) CONTROL: a valid sitrep file of exactly 65536 bytes is accepted" \
+    bash -c '[ "$1" = 0 ] && [ -f "$2/sh/sitrep/$3.md" ] && [ "$(grep -c "^LABEL sandy.sitrep_skill=" "$2/sh/Dockerfile")" = 1 ]' _ "$_S306_RC" "$_S306_E" "$(_s306_sha "$_S306_D/exact")"
+_s306_env f1
+_s306_run "$_S306_URL/v4" "$_S306_DB1" "$_S306_SB1" S306_SRAW_RC=22
+check "§306(6g) the sitrep fetch fails (curl exit 22): the decide copy is still fetched and baked, sitrep warns with its own name and the cause, rc 0" \
+    bash -c '[ "$1" = 0 ] && printf "%s" "$2" | grep -q "sitrep: could not fetch skills/sitrep/SKILL.md from rappdw/thinkkit v4 (curl exit 22); the Claude image is built without the skill\." && [ "$(grep -c "^LABEL sandy.decide_skill=" "$3/sh/Dockerfile")" = 1 ] && [ "$(grep -c sitrep "$3/sh/Dockerfile")" = 0 ]' _ "$_S306_RC" "$_S306_OUT" "$_S306_E"
+
+# --- C2 (12): a damaged sitrep cache is refused, never used ---
+_s306_env c1
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1"
+printf 'x' >> "$_S306_E/sh/sitrep/$_S306_SSHA1.md"
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1" -- --no-update-check
+check "§306(12) one byte of the cached sitrep copy changed: W5 names that path, the Dockerfile has no sitrep block, the decide block stays, rc 0" \
+    bash -c '[ "$1" = 0 ] && printf "%s" "$2" | grep -q "sitrep: refused the cached copy $3/sh/sitrep/$4.md: .*; the Claude image is built without the skill\." && [ "$(grep -c sitrep "$3/sh/Dockerfile")" = 0 ] && [ "$(grep -c "^LABEL sandy.decide_skill=" "$3/sh/Dockerfile")" = 1 ]' _ "$_S306_RC" "$_S306_OUT" "$_S306_E" "$_S306_SSHA1"
+
+# --- C4: offline ---
+_s306_env o
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1"; cp "$_S306_E/sh/Dockerfile" "$_S306_E/Dockerfile.v1"
+_s306_run "$_S306_URL/v9" "$_S306_DB1" "$_S306_SB3" SANDY_OFFLINE=1
+check "§306(9) SANDY_OFFLINE=1: no request to github.com/rappdw/thinkkit or raw.githubusercontent.com, and both cached copies still select (the Dockerfile is unchanged)" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ "$3" = 0 ] && cmp -s "$4/sh/Dockerfile" "$4/Dockerfile.v1" && grep -q "^LABEL sandy.sitrep_skill=" "$4/sh/Dockerfile"' _ "$_S306_RC" "$(_s306_hits rappdw/thinkkit)" "$(_s306_hits raw.githubusercontent.com)" "$_S306_E"
+_s306_run "$_S306_URL/v9" "$_S306_DB1" "$_S306_SB3" -- --no-update-check
+check "§306(9b) --no-update-check: the same" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ "$3" = 0 ] && cmp -s "$4/sh/Dockerfile" "$4/Dockerfile.v1"' _ "$_S306_RC" "$(_s306_hits rappdw/thinkkit)" "$(_s306_hits raw.githubusercontent.com)" "$_S306_E"
+
+# --- C5: the key at 0 ---
+_s306_env k0
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1" SANDY_CLAUDE_BRIEF=0
+check "§306(10) SANDY_CLAUDE_BRIEF=0: one lookup (decide-with-me is on), a decide request, NO sitrep request, no sitrep cache directory, and no sitrep in the Dockerfile" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 1 ] && [ "$3" = 1 ] && [ "$4" = 0 ] && [ ! -e "$5/sh/sitrep" ] && [ "$(grep -c sitrep "$5/sh/Dockerfile")" = 0 ]' _ "$_S306_RC" "$(_s306_hits 'github.com/rappdw/thinkkit/releases/latest')" "$(_s306_hits 'skills/decide-with-me/SKILL.md')" "$(_s306_hits 'skills/sitrep/SKILL.md')" "$_S306_E"
+_s306_env k1
+mkdir -p "$_S306_E/home/ws/.sandy"; printf 'SANDY_CLAUDE_BRIEF=0\n' > "$_S306_E/home/ws/.sandy/config"
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1"
+check "§306(10b) SANDY_CLAUDE_BRIEF=0 in a WORKSPACE .sandy/config, no approval variable set: honoured (passive-safe), the same result" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 1 ] && [ "$3" = 0 ] && [ ! -e "$4/sh/sitrep" ]' _ "$_S306_RC" "$(_s306_hits 'skills/decide-with-me/SKILL.md')" "$(_s306_hits 'skills/sitrep/SKILL.md')" "$_S306_E"
+_s306_env k2
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1" SANDY_CLAUDE_BRIEF=0 SANDY_CLAUDE_DECIDE=0
+check "§306(10c) both keys 0: no request to rappdw/thinkkit at all and no raw request" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ "$3" = 0 ]' _ "$_S306_RC" "$(_s306_hits rappdw/thinkkit)" "$(_s306_hits raw.githubusercontent.com)"
+_s306_env k3
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1" SANDY_CLAUDE_DECIDE=0
+check "§306(10d) SANDY_CLAUDE_DECIDE=0 alone: one lookup and the sitrep request only" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 1 ] && [ "$3" = 1 ] && [ "$4" = 0 ] && [ ! -e "$5/sh/decide-with-me" ]' _ "$_S306_RC" "$(_s306_hits 'github.com/rappdw/thinkkit/releases/latest')" "$(_s306_hits 'skills/sitrep/SKILL.md')" "$(_s306_hits 'skills/decide-with-me/SKILL.md')" "$_S306_E"
+
+# --- C1: a combo carries the same block ---
+_s306_env k4
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1" SANDY_AGENT=claude,codex
+check "§306(13) SANDY_AGENT=claude,codex: Dockerfile.full has the identical sitrep block, WORKDIR right after its LABEL" \
+    bash -c '[ "$1" = 0 ] && [ -f "$2/sh/Dockerfile.full" ] && grep -q "^LABEL sandy.sitrep_skill=$3\$" "$2/sh/Dockerfile.full" && grep -q "^COPY sitrep/$3.md /usr/local/share/sandy/sitrep/SKILL.md\$" "$2/sh/Dockerfile.full" && [ "$(grep -n "^WORKDIR /workspace" "$2/sh/Dockerfile.full" | cut -d: -f1)" = "$(( $(grep -n "^LABEL sandy.sitrep_skill=" "$2/sh/Dockerfile.full" | cut -d: -f1) + 1 ))" ]' _ "$_S306_RC" "$_S306_E" "$_S306_SSHA1"
+_s306_env k5
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1" SANDY_AGENT=codex
+check "§306(13b) SANDY_AGENT=codex: no lookup, and Dockerfile.codex has no sitrep" \
+    bash -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ -f "$3/sh/Dockerfile.codex" ] && [ "$(grep -c sitrep "$3/sh/Dockerfile.codex")" = 0 ]' _ "$_S306_RC" "$(_s306_hits rappdw/thinkkit)" "$_S306_E"
+
+# --- C12: shared, not copied ---
+check "§306(14) one releases/latest curl and one install helper body in sandy, and the symlink that gives the helper its second name" \
+    bash -c '[ "$(grep -c "curl -fsS -o /dev/null --max-time 5 -w .%{redirect_url}. .https://github.com/\$_SANDY_DECIDE_REPO/releases/latest" "$1")" = 1 ] && [ "$(grep -c "^_sandy_decide_install() {" "$1")" = 1 ] && grep -q "^RUN ln -s sandy-decide-install /usr/local/bin/sandy-skill-install\$" "$1"' _ "$SANDY_SCRIPT"
+
+# --- C14: no copy and only a decide copy ---
+_s306_env nc
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1" -- --no-update-check
+_S306_FROM="$(grep -m1 '^FROM ' "$_S306_E/sh/Dockerfile" | cut -d' ' -f2)"
+mkdir -p "$_S306_E/gen"
+SANDY_HOME="$_S306_E/gen" BASE_IMAGE_NAME="$_S306_FROM" bash -c 'eval "$(sed -n "/^generate_dockerfile() {/,/^}\$/p" "$1")"; generate_dockerfile' _ "$SANDY_SCRIPT" 2>/dev/null
+check "§306(15) no cached copy, offline: Dockerfile is exactly what generate_dockerfile writes with no block, and mentions neither skill" \
+    bash -c '[ "$1" = 0 ] && [ -s "$2/gen/Dockerfile.new" ] && cmp -s "$2/gen/Dockerfile.new" "$2/sh/Dockerfile" && [ "$(grep -c "sitrep\|decide-with-me" "$2/sh/Dockerfile")" = 0 ]' _ "$_S306_RC" "$_S306_E"
+_s306_env nd
+_s306_run "$_S306_URL/v1" "$_S306_DB1" "$_S306_SB1" SANDY_CLAUDE_BRIEF=0
+check "§306(16) only a decide copy held (the key at 0): the Dockerfile ends the decide block, then WORKDIR, and says nothing of sitrep" \
+    bash -c '[ "$1" = 0 ] && [ "$(grep -c sitrep "$2/sh/Dockerfile")" = 0 ] && [ "$(grep -n "^WORKDIR /workspace" "$2/sh/Dockerfile" | cut -d: -f1)" = "$(( $(grep -n "^LABEL sandy.decide_skill=" "$2/sh/Dockerfile" | cut -d: -f1) + 1 ))" ]' _ "$_S306_RC" "$_S306_E"
+
+# --- C16: metadata and documents ---
+check "§306(k) SANDY_CLAUDE_BRIEF is a passive key right after SANDY_CLAUDE_DECIDE, with its metadata row (bool, default 1, 2.17.0)" \
+    bash -c 'grep -A1 -x "    SANDY_CLAUDE_DECIDE" "$1" | tail -n 1 | grep -qx "    SANDY_CLAUDE_BRIEF" && grep -q "^SANDY_CLAUDE_BRIEF|bool|1||2.17.0|stable|" "$1"' _ "$SANDY_SCRIPT"
+check "§306(docs) the documents name the mechanism" \
+    bash -c 'r="$(dirname "$1")"; for p in sandy.sitrep_skill /usr/local/share/sandy/sitrep sandy-skill-install /etc/claude-code/CLAUDE.md SANDY_CLAUDE_BRIEF; do grep -q -- "$p" "$r/SPECIFICATION.md" || { echo "SPECIFICATION.md lacks $p"; exit 1; }; done; grep -q SANDY_CLAUDE_BRIEF "$r/docs/guide/agents.md" && grep -q sitrep "$r/docs/guide/agents.md" && grep -q "one extra" "$r/docs/guide/agents.md" && grep -q sitrep "$r/docs/guide/daemon.md"' _ "$SANDY_SCRIPT"
+rm -rf "$_S306_D"
+unset _S306_D _S306_URL _S306_DB1 _S306_SB1 _S306_SB3 _S306_DSHA1 _S306_SSHA1 _S306_SSHA3 _S306_E _S306_RC _S306_OUT _S306_N _S306_FROM
+unset -f _s306_dbody _s306_sbody _s306_sha _s306_env _s306_run _s306_builds _s306_hits _s306_bad
+echo ""
+
+section "§307: the status brief gate writes the standing instruction as the managed CLAUDE.md only for Claude, with the key on, an image that carries the sitrep skill, and permission prompts off (#746)"
+# ============================================================
+# The decide routing gate, the status brief gate and the policy block of sandy
+# are real and run together under stubs (the way §291 does); docker is a stub
+# that logs its calls and prints the label this case names for each skill.
+# Claude Code is FAKED: that it reads /etc/claude-code/CLAUDE.md is the
+# operator's host check; the rig measured the same loader from the user tier.
+_S307_D="$(cd "$(mktemp -d)" && pwd -P)"
+_S307_DGATE="$(awk '/^# BEGIN decide-with-me routing gate/,/^# END decide-with-me routing gate/' "$SANDY_SCRIPT")"
+_S307_BGATE="$(awk '/^# BEGIN status brief gate/,/^# END status brief gate/' "$SANDY_SCRIPT")"
+_S307_POL="$(awk '/^# BEGIN claude policy settings/,/^# END claude policy settings/' "$SANDY_SCRIPT")"
+mkdir -p "$_S307_D/bin"
+cat > "$_S307_D/bin/docker" <<'EOF'
+#!/bin/sh
+printf 'docker %s\n' "$*" >> "$S307_DOCKER_LOG"
+case "$1" in image) case "$*" in *sandy.sitrep_skill*) printf '%s\n' "$S307_SLABEL" ;; *) printf '%s\n' "$S307_DLABEL" ;; esac ;; esac
+exit 0
+EOF
+chmod +x "$_S307_D/bin/docker"
+_S307_SHA="61018283e4631a17d1704cef0fd7c58972373f5fcbc0b26723538cc9367b0d88"
+_S307_DSHA="56ab6c381ea20e866283cf96f2650c067baee15f524be2c9325c0f34d4469289"
+# the text of the brief, byte for byte (a literal here, not read from sandy)
+cat > "$_S307_D/expected.md" <<'EOF'
+# Status brief (sandy)
+
+This session runs under sandy with permission prompts off. Keep this session's status brief current: at the end of every turn that did work, as the last thing before you stop (before `sandy-await-input`, if you run it), rewrite the brief quietly, without printing it. The `sitrep` skill defines a turn that did work and what each line of the brief holds.
+
+Write the brief with one Bash call that pipes one JSON object in sandy's brief format to `sandy-brief`:
+
+    sandy-brief <<'BRIEF'
+    {"v": 1, "needs_you": "nothing", "goal": "...", "needs_you_text": null, "done": "...", "now": "...", "next": "..."}
+    BRIEF
+
+`needs_you` is `nothing`, `blocking` or `when_convenient`; the five text fields are one line of plain text each. `sandy-brief` checks the object, stamps `updated_at`, and writes `<brief_dir>/<agent>.json`, where `brief_dir` is named in `/etc/sandy-session.json`. Use it rather than writing the file yourself. If it is missing or refuses, say so once and carry on.
+EOF
+# _s307_run <name> <has-claude 0|1> <BRIEF> <DECIDE> <sitrep label> <skip> <act> [offline] [sitrep sha held]
+_s307_run() {
+    local d="$_S307_D/$1"
+    mkdir -p "$d/sb"; : > "$d/docker.log"
+    ( for _v in $(compgen -e); do case "$_v" in SANDY_*|CLAUDE_*|ANTHROPIC_*|S307_*) unset "$_v" ;; esac; done
+      HAS="$2" D="$d" SANDY_CLAUDE_BRIEF="$3" SANDY_CLAUDE_DECIDE="$4" S307_SLABEL="$5" S307_DLABEL="$_S307_DSHA" S307_DOCKER_LOG="$d/docker.log" SANDY_SKIP_PERMISSIONS="$6" SANDY_CLAUDE_ACTIVITY="$7" \
+      SANDY_OFFLINE="${8:-0}" _SANDY_SITREP_SHA="${9:-}" PATH="$_S307_D/bin:$PATH" bash -c '
+        set -euo pipefail
+        trap "echo ERR-TRAP-FIRED >&2" ERR
+        _sandy_agent_has(){ [ "$HAS" = 1 ]; }; info(){ printf "INFO: %s\n" "$*"; }; warn(){ printf "WARN: %s\n" "$*"; }
+        SANDBOX_DIR="$D/sb"; _sandy_launch_id=L1; IMAGE_NAME=sandy-claude-code
+        _sandy_launch_dir(){ printf "%s/launch/%s" "$SANDBOX_DIR" "$_sandy_launch_id"; }
+        RUN_FLAGS=(); SANDY_VERBOSE=0
+        eval "$1"; eval "$2"; eval "$3"
+        printf "%s\n" "${RUN_FLAGS[@]+"${RUN_FLAGS[@]}"}" > "$D/flags"
+        : > "$D/ran"' _ "$_S307_DGATE" "$_S307_BGATE" "$_S307_POL" ) > "$d/out" 2>&1 </dev/null || true
+}
+_s307_pol() { printf '%s' "$_S307_D/$1/sb/launch/L1/claude-policy"; }
+
+_s307_run a 1 1 1 "$_S307_SHA" true 1
+check "§307(pre) the three blocks were extracted and the first case ran to its end" \
+    bash -c '[ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] && [ -e "$4/a/ran" ] || { cat "$4/a/out"; exit 1; }' _ "$_S307_DGATE" "$_S307_BGATE" "$_S307_POL" "$_S307_D"
+check "§307(a) Claude, key on, label valid, prompts off: the policy directory holds CLAUDE.md, byte-identical to the text, mode 0644" \
+    bash -c 'cmp -s "$1/CLAUDE.md" "$2" && python3 -I -c "import os,sys,stat; sys.exit(0 if stat.S_IMODE(os.stat(sys.argv[1]).st_mode)==0o644 else 1)" "$1/CLAUDE.md"' _ "$(_s307_pol a)" "$_S307_D/expected.md"
+check "§307(a1) ...the flags mount that very directory at /etc/claude-code:ro and carry -e SANDY_CLAUDE_BRIEF=1, and nothing was printed as a warning" \
+    bash -c 'grep -qxF -- "$2:/etc/claude-code:ro" "$1/a/flags" && grep -qxF SANDY_CLAUDE_BRIEF=1 "$1/a/flags" && ! grep -q "WARN\|ERR-TRAP" "$1/a/out"' _ "$_S307_D" "$(_s307_pol a)"
+_s307_run a2 1 0 1 "$_S307_SHA" true 1
+check "§307(a2) managed-settings.json is byte-identical with the key on and off (the instruction changes no setting)" \
+    bash -c 'cmp -s "$1/managed-settings.json" "$2/managed-settings.json" && [ -s "$1/managed-settings.json" ]' _ "$(_s307_pol a)" "$(_s307_pol a2)"
+_s307_run a3 1 1 0 "$_S307_SHA" true 0
+check "§307(a3) skip on, activity off, decide off: the policy directory exists because of skip, and CLAUDE.md is still written" \
+    bash -c '[ -e "$1/CLAUDE.md" ] && cmp -s "$1/CLAUDE.md" "$2" && [ -s "$1/managed-settings.json" ]' _ "$(_s307_pol a3)" "$_S307_D/expected.md"
+_s307_run b 1 1 1 "$_S307_SHA" false 1
+check "§307(b) prompts on: no CLAUDE.md, S-I3 is printed, and the flag still says the key is on (the skill is installed)" \
+    bash -c '[ -e "$1/b/ran" ] && [ ! -e "$2/CLAUDE.md" ] && grep -qF "SANDY_SKIP_PERMISSIONS=false: the status brief is not kept current unprompted (each refresh would ask for approval); ask for a sitrep to refresh it." "$1/b/out" && grep -qxF SANDY_CLAUDE_BRIEF=1 "$1/b/flags"' _ "$_S307_D" "$(_s307_pol b)"
+_s307_run b2 1 1 0 "$_S307_SHA" false 0
+check "§307(b2) prompts on, activity off, decide off: no policy directory at all" \
+    bash -c '[ -e "$1/b2/ran" ] && [ ! -e "$1/b2/sb/launch/L1/claude-policy" ] && ! grep -q "/etc/claude-code" "$1/b2/flags"' _ "$_S307_D"
+_s307_run c 1 0 1 "$_S307_SHA" true 1
+check "§307(c) key 0 with a valid label and prompts off: no CLAUDE.md, the flag says 0, S-I2 is printed, and no docker call asked for the sitrep label" \
+    bash -c '[ -e "$1/c/ran" ] && [ ! -e "$2/CLAUDE.md" ] && grep -qxF SANDY_CLAUDE_BRIEF=0 "$1/c/flags" && grep -qF "SANDY_CLAUDE_BRIEF=0: the sitrep skill is not installed and the status brief is not kept current this launch." "$1/c/out" && ! grep -q sandy.sitrep_skill "$1/c/docker.log"' _ "$_S307_D" "$(_s307_pol c)"
+_s307_run d1 1 1 1 "" true 1 0 ""
+_s307_run d2 1 1 1 "abc" true 1
+_s307_run d3 1 1 1 "${_S307_SHA}
+${_S307_SHA}" true 1
+for _S307_N in d1 d2 d3; do
+    check "§307(d) case $_S307_N (no label, a short label, two shas): no CLAUDE.md, and the warning names the image" \
+        bash -c '[ -e "$1/$3/ran" ] && [ ! -e "$2/$3/sb/launch/L1/claude-policy/CLAUDE.md" ] && grep -qF "WARN: image sandy-claude-code has no sitrep skill, so this launch does not install it or keep the status brief current:" "$1/$3/out"' _ "$_S307_D" "$_S307_D" "$_S307_N"
+done
+check "§307(d1b) with nothing fetched the cause says so" \
+    bash -c 'grep -qF "no copy has been fetched" "$1/d1/out"' _ "$_S307_D"
+_s307_run d4 1 1 1 "" true 1 0 "$_S307_SHA"
+check "§307(d4) a held copy the image predates: the cause says so and names sandy --rebuild; no CLAUDE.md" \
+    bash -c 'grep -qF "a copy the image predates" "$1/d4/out" && grep -qF "sandy --rebuild" "$1/d4/out" && [ ! -e "$1/d4/sb/launch/L1/claude-policy/CLAUDE.md" ]' _ "$_S307_D"
+_s307_run d5 1 1 1 "" true 1 1 ""
+check "§307(d5) offline with nothing fetched: the cause says SANDY_OFFLINE=1 skips its lookup" \
+    bash -c 'grep -qF "SANDY_OFFLINE=1 skips its lookup" "$1/d5/out"' _ "$_S307_D"
+_s307_run e 0 1 1 "$_S307_SHA" true 1
+check "§307(e) no Claude agent: no SANDY_CLAUDE_BRIEF flag, no docker call, no CLAUDE.md, nothing printed" \
+    bash -c '[ -e "$1/e/ran" ] && ! grep -q SANDY_CLAUDE_BRIEF "$1/e/flags" && [ ! -s "$1/e/docker.log" ] && [ ! -e "$1/e/sb/launch/L1/claude-policy/CLAUDE.md" ] && [ ! -s "$1/e/out" ]' _ "$_S307_D"
+check "§307(f) every case ended without the ERR trap firing" \
+    bash -c '! grep -l ERR-TRAP-FIRED "$1"/*/out | grep -q .' _ "$_S307_D"
+rm -rf "$_S307_D"
+unset _S307_D _S307_DGATE _S307_BGATE _S307_POL _S307_SHA _S307_DSHA _S307_N
+unset -f _s307_run _s307_pol
+echo ""
+
+section "§308: the sitrep skill is copied from the image into ~/.claude/skills/sitrep at launch by the shared helper under its second name: sandy's own copy is replaced, a user's is left alone, nothing is written through a link, the key off removes sandy's copy, a stale base installs nothing (#746)"
+# ============================================================
+# The install code is the real helper (extracted from the Dockerfile.base
+# heredoc) and the real block from templates/user-setup.sh.tmpl, run on this
+# host under set -e with the ERR trap; the container and its image are FAKED by
+# a scratch directory laid out like /usr/local/share/sandy/sitrep. A real image
+# is the container probe.
+_S308_D="$(cd "$(mktemp -d)" && pwd -P)"
+_S308_TMPL="$(dirname "$SANDY_SCRIPT")/templates/user-setup.sh.tmpl"
+_S308_BLK="$(awk '/<<.DECIDE_INSTALL_HELPER. \\$/ {f = 2; next} f == 2 {f = 1; next} /^DECIDE_INSTALL_HELPER$/ {f = 0} f == 1' "$SANDY_SCRIPT")"
+_S308_CALL="$(awk '/^# BEGIN sitrep install/,/^# END sitrep install/' "$_S308_TMPL" \
+    | sed -e 's|/usr/local/bin/sandy-skill-install|"$S308_BIN"|g' -e 's|/usr/local/share/sandy/sitrep|"$S308_SRC"|')"
+mkdir -p "$_S308_D/bin"
+printf '%s\n' "$_S308_BLK" > "$_S308_D/sandy-skill-install"; chmod +x "$_S308_D/sandy-skill-install"
+command -v sha256sum >/dev/null 2>&1 || printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' > "$_S308_D/bin/sha256sum"
+[ ! -e "$_S308_D/bin/sha256sum" ] || chmod +x "$_S308_D/bin/sha256sum"
+_s308_sha() { python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+_s308_src() {   # <name> <content> -> $_S308_D/src-<name>/{SKILL.md,sha256}
+    mkdir -p "$_S308_D/src-$1"
+    printf '%s\n' "$2" > "$_S308_D/src-$1/SKILL.md"
+    _s308_sha "$_S308_D/src-$1/SKILL.md" > "$_S308_D/src-$1/sha256"
+}
+# _s308_run <home> <src dir> <mode> [agent] [bin]: the template block; sets _S308_RC and _S308_OUT
+_s308_run() {
+    _S308_RC=0
+    _S308_OUT="$( ( for _v in $(compgen -e); do case "$_v" in SANDY_*|CLAUDE_*|ANTHROPIC_*|S308_*) unset "$_v" ;; esac; done
+        HOME="$1" S308_SRC="$2" S308_BIN="${5:-$_S308_D/sandy-skill-install}" SANDY_AGENT="${4:-claude}" SANDY_CLAUDE_BRIEF="$3" PATH="$_S308_D/bin:$PATH" bash -c '
+            set -eE
+            trap "echo ERROR: the ERR trap fired at line \$LINENO >&2" ERR
+            _sandy_has_claude() { case ",${SANDY_AGENT:-claude}," in *,claude,*) return 0 ;; esac; return 1; }
+            eval "$1"
+            echo DONE' _ "$_S308_CALL" ) 2>&1 </dev/null)" || _S308_RC=$?
+}
+# _s308_helper <home> <src dir> <args...>: the helper directly; sets _S308_RC and _S308_OUT
+_s308_helper() {
+    local h="$1" s="$2"; shift 2
+    _S308_RC=0
+    _S308_OUT="$( ( for _v in $(compgen -e); do case "$_v" in SANDY_*|CLAUDE_*|ANTHROPIC_*|S308_*) unset "$_v" ;; esac; done
+        PATH="$_S308_D/bin:$PATH" bash "$_S308_D/sandy-skill-install" "$s" "$h" "$@" ) 2>&1 </dev/null)" || _S308_RC=$?
+}
+_s308_home() { rm -rf "$_S308_D/h-$1"; mkdir -p "$_S308_D/h-$1/.claude"; printf '%s' "$_S308_D/h-$1"; }
+_s308_clean() { printf '%s' "$_S308_OUT" | grep -v '^DONE$' || true; }
+_S308_V1="---
+name: sitrep
+---
+## Keeping the file current
+one"
+_S308_V2="---
+name: sitrep
+---
+## Keeping the file current
+two"
+_s308_src v1 "$_S308_V1"; _s308_src v2 "$_S308_V2"
+_S308_SHA1="$(cat "$_S308_D/src-v1/sha256")"; _S308_SHA2="$(cat "$_S308_D/src-v2/sha256")"
+
+check "§308(pre2) the template stays under the 131072-byte argument limit" \
+    bash -c '[ "$(wc -c < "$1" | tr -d " ")" -lt 131072 ]' _ "$_S308_TMPL"
+_S308_H="$(_s308_home t1)"
+_s308_run "$_S308_H" "$_S308_D/src-v1" 1
+check "§308(pre) the helper and the user-setup.sh block were extracted and the first case ran to its end (rc $_S308_RC)" \
+    bash -c '[ -n "$1" ] && [ -n "$4" ] && [ "$2" = 0 ] && printf "%s" "$3" | grep -q "^DONE$" || { printf "%s\n" "$3"; exit 1; }' _ "$_S308_BLK" "$_S308_RC" "$_S308_OUT" "$_S308_CALL"
+check "§308(1) a fresh home, mode 1, NAME sitrep: ~/.claude/skills/sitrep/SKILL.md equals the image's copy with mode 0644, ~/.claude/.sandy-sitrep holds the sha, no output; nothing named decide-with-me exists" \
+    bash -c 'cmp -s "$1/.claude/skills/sitrep/SKILL.md" "$2/SKILL.md" && [ "$(cat "$1/.claude/.sandy-sitrep")" = "$3" ] && [ -z "$4" ] && [ ! -e "$1/.claude/skills/decide-with-me" ] && [ ! -e "$1/.claude/.sandy-decide-with-me" ] && python3 -I -c "import os,sys,stat; sys.exit(0 if stat.S_IMODE(os.stat(sys.argv[1]).st_mode)==0o644 else 1)" "$1/.claude/skills/sitrep/SKILL.md"' _ "$_S308_H" "$_S308_D/src-v1" "$_S308_SHA1" "$(_s308_clean)"
+_S308_INO1="$(ls -i "$_S308_H/.claude/skills/sitrep/SKILL.md" | awk '{print $1}')"
+_s308_run "$_S308_H" "$_S308_D/src-v1" 1
+_S308_INO2="$(ls -i "$_S308_H/.claude/skills/sitrep/SKILL.md" | awk '{print $1}')"
+check "§308(2) run again: no output, the file is not replaced (same inode)" \
+    bash -c '[ "$1" = 0 ] && [ -z "$2" ] && [ "$3" = "$4" ]' _ "$_S308_RC" "$(_s308_clean)" "$_S308_INO1" "$_S308_INO2"
+_s308_run "$_S308_H" "$_S308_D/src-v2" 1
+check "§308(3) the image's copy changed: sandy's copy is replaced and the record follows" \
+    bash -c 'cmp -s "$1/.claude/skills/sitrep/SKILL.md" "$2/SKILL.md" && [ "$(cat "$1/.claude/.sandy-sitrep")" = "$3" ] && [ -z "$4" ]' _ "$_S308_H" "$_S308_D/src-v2" "$_S308_SHA2" "$(_s308_clean)"
+_S308_H="$(_s308_home t4)"; mkdir -p "$_S308_H/.claude/skills/sitrep"; printf 'my own sitrep\n' > "$_S308_H/.claude/skills/sitrep/SKILL.md"
+_s308_run "$_S308_H" "$_S308_D/src-v1" 1
+check "§308(4) a user's own copy with no record: byte-identical afterwards, the warning says so, no record written" \
+    bash -c '[ "$(cat "$1/.claude/skills/sitrep/SKILL.md")" = "my own sitrep" ] && printf "%s" "$2" | grep -qF "WARN: ~/.claude/skills/sitrep was not installed by sandy, or was changed since; left as it is. Remove it to get sandy'"'"'s copy." && [ ! -e "$1/.claude/.sandy-sitrep" ]' _ "$_S308_H" "$_S308_OUT"
+_S308_H="$(_s308_home t5)"
+_s308_run "$_S308_H" "$_S308_D/src-v1" 1
+printf 'edited by the user\n' >> "$_S308_H/.claude/skills/sitrep/SKILL.md"; cp "$_S308_H/.claude/skills/sitrep/SKILL.md" "$_S308_D/edited"
+_s308_run "$_S308_H" "$_S308_D/src-v2" 1
+check "§308(5) sandy's copy edited by the user: left alone with the same warning" \
+    bash -c 'cmp -s "$1/.claude/skills/sitrep/SKILL.md" "$2" && printf "%s" "$3" | grep -q "left as it is"' _ "$_S308_H" "$_S308_D/edited" "$_S308_OUT"
+_S308_H="$(_s308_home t6)"; mkdir -p "$_S308_D/t6-target"; ln -s "$_S308_D/t6-target" "$_S308_H/.claude/skills"
+_s308_run "$_S308_H" "$_S308_D/src-v1" 1
+check "§308(6) ~/.claude/skills a link: its target stays empty, the link stays, the warning names it" \
+    bash -c '[ -L "$1/.claude/skills" ] && [ -z "$(ls -A "$2")" ] && printf "%s" "$3" | grep -q "skills is a link; the sitrep skill is not installed through it"' _ "$_S308_H" "$_S308_D/t6-target" "$_S308_OUT"
+_S308_H="$(_s308_home t7)"; mkdir -p "$_S308_H/.claude/skills" "$_S308_D/t7-target"; echo keep > "$_S308_D/t7-target/SKILL.md"
+ln -s "$_S308_D/t7-target" "$_S308_H/.claude/skills/sitrep"
+_s308_run "$_S308_H" "$_S308_D/src-v1" 1
+check "§308(7) ~/.claude/skills/sitrep a link: its target is unchanged and the link stays" \
+    bash -c '[ -L "$1/.claude/skills/sitrep" ] && [ "$(cat "$2/SKILL.md")" = keep ] && [ "$(ls -A "$2" | wc -l | tr -d " ")" = 1 ] && printf "%s" "$3" | grep -q "is a link"' _ "$_S308_H" "$_S308_D/t7-target" "$_S308_OUT"
+_S308_H="$(_s308_home t8)"; mkdir -p "$_S308_H/.claude/skills/sitrep"; echo keep > "$_S308_D/t8-file"; ln -s "$_S308_D/t8-file" "$_S308_H/.claude/skills/sitrep/SKILL.md"
+_s308_run "$_S308_H" "$_S308_D/src-v1" 1
+check "§308(8) SKILL.md a link: the file it points to is unchanged and the link stays" \
+    bash -c '[ -L "$1/.claude/skills/sitrep/SKILL.md" ] && [ "$(cat "$2")" = keep ] && printf "%s" "$3" | grep -q "is a link"' _ "$_S308_H" "$_S308_D/t8-file" "$_S308_OUT"
+_S308_H="$(_s308_home t10)"
+_s308_run "$_S308_H" "$_S308_D/src-v1" 1
+_s308_run "$_S308_H" "$_S308_D/src-v1" 0
+check "§308(10) mode 0 removes sandy's copy: the skill directory and the record are gone" \
+    bash -c '[ ! -e "$1/.claude/skills/sitrep" ] && [ ! -e "$1/.claude/.sandy-sitrep" ] && [ -d "$1/.claude/skills" ] && [ "$2" = 0 ]' _ "$_S308_H" "$_S308_RC"
+_S308_H="$(_s308_home t11)"; mkdir -p "$_S308_H/.claude/skills/sitrep"; printf 'my own sitrep\n' > "$_S308_H/.claude/skills/sitrep/SKILL.md"
+_s308_run "$_S308_H" "$_S308_D/src-v1" 0
+check "§308(11) mode 0 leaves a user's own copy byte-identical, with no output" \
+    bash -c '[ "$(cat "$1/.claude/skills/sitrep/SKILL.md")" = "my own sitrep" ] && [ -z "$2" ]' _ "$_S308_H" "$(_s308_clean)"
+# (12) three arguments, and decide-with-me as the fourth, are the same thing
+_S308_HA="$(_s308_home t12a)"; _S308_HB="$(_s308_home t12b)"
+mkdir -p "$_S308_D/src-dwm"; printf -- '---\nname: decide-with-me\n---\nx\n' > "$_S308_D/src-dwm/SKILL.md"; _s308_sha "$_S308_D/src-dwm/SKILL.md" > "$_S308_D/src-dwm/sha256"
+_s308_helper "$_S308_HA" "$_S308_D/src-dwm" 1
+_S308_OA="$_S308_OUT"
+_s308_helper "$_S308_HB" "$_S308_D/src-dwm" 1 decide-with-me
+check "§308(12) the helper with three arguments and with decide-with-me as the fourth: the same files, the same record, the same output; sitrep paths untouched" \
+    bash -c 'diff -r "$1/.claude" "$2/.claude" >/dev/null && [ "$3" = "$4" ] && [ -f "$1/.claude/skills/decide-with-me/SKILL.md" ] && [ -f "$1/.claude/.sandy-decide-with-me" ] && [ ! -e "$1/.claude/skills/sitrep" ]' _ "$_S308_HA" "$_S308_HB" "$_S308_OA" "$_S308_OUT"
+_S308_H="$(_s308_home t13)"
+_s308_helper "$_S308_H" "$_S308_D/src-v1" 1 ../x
+_S308_O1="$_S308_OUT"
+_s308_helper "$_S308_H" "$_S308_D/src-v1" 1 other
+check "§308(13) a NAME that is neither decide-with-me nor sitrep (../x, other): nothing is created and nothing is printed, rc 0" \
+    bash -c '[ -z "$1" ] && [ -z "$2" ] && [ "$3" = 0 ] && [ -z "$(ls -A "$4/.claude")" ] && [ ! -e "$4/.claude/x" ]' _ "$_S308_O1" "$_S308_OUT" "$_S308_RC" "$_S308_H"
+_S308_H="$(_s308_home t14)"
+_s308_run "$_S308_H" "$_S308_D/src-v1" 1 claude "$_S308_D/no-such-helper"
+check "§308(14) a stale base image (no sandy-skill-install): the block creates nothing and prints nothing, rc 0" \
+    bash -c '[ "$1" = 0 ] && [ -z "$2" ] && [ -z "$(ls -A "$3/.claude")" ]' _ "$_S308_RC" "$(_s308_clean)" "$_S308_H"
+_S308_H="$(_s308_home t15)"
+_s308_run "$_S308_H" "$_S308_D/src-v1" 1 codex
+check "§308(15) a launch without Claude installs nothing" \
+    bash -c '[ -z "$(ls -A "$1/.claude")" ]' _ "$_S308_H"
+_S308_H="$(_s308_home t16)"
+_s308_run "$_S308_H" "$_S308_D/src-v1" ""
+check "§308(16) the key unset or empty in the container (an older launcher): nothing is installed" \
+    bash -c '[ -z "$(ls -A "$1/.claude")" ] && [ "$2" = 0 ]' _ "$_S308_H" "$_S308_RC"
+rm -rf "$_S308_D"
+unset _S308_D _S308_TMPL _S308_BLK _S308_CALL _S308_V1 _S308_V2 _S308_SHA1 _S308_SHA2 _S308_H _S308_HA _S308_HB _S308_RC _S308_OUT _S308_OA _S308_O1 _S308_INO1 _S308_INO2
+unset -f _s308_sha _s308_src _s308_run _s308_helper _s308_home _s308_clean
 echo ""
 
 # BEGIN SUMMARY

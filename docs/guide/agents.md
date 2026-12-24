@@ -288,7 +288,7 @@ of your own there is left alone, with a warning, and sandy never writes through 
 A fetch that fails is a warning that names the cause; the launch goes on with the copy
 sandy already holds, or without the skill. `SANDY_OFFLINE=1` / `--no-update-check` skip the lookup.
 The skill text comes from thinkkit's latest release, so a new release reaches your sandboxes at
-their next rebuild; `SANDY_CLAUDE_DECIDE=0` is the off switch.
+their next rebuild; `SANDY_CLAUDE_DECIDE=0` is the off switch. One lookup serves both this skill and `sitrep` (below).
 
 **The routing.** When the image carries the skill, two hooks on `AskUserQuestion` are
 registered in the policy settings:
@@ -311,6 +311,40 @@ other tool. A blocked call shows as a hook error in the transcript, and the sess
 A model judges, and Claude can word a decision as a clarification, so this is routing for
 your convenience, never a boundary. Set `SANDY_CLAUDE_DECIDE=0` to turn off the lookup, the install
 (sandy's own copy is removed from `~/.claude/skills`) and both hooks.
+
+## Unprompted status briefs (2.17.0)
+
+Claude sessions get thinkkit's `sitrep` skill by default, and a session with permission
+prompts off keeps its status brief current without being asked.
+
+- **The skill.** It comes from the same thinkkit release lookup as `decide-with-me`
+  (one request for both), is checked, built into the Claude image and copied to
+  `~/.claude/skills/sitrep` at launch. A `sitrep` of your own there is left alone, with a
+  warning, and then defines the session's idea of a turn that did work. The thinkkit plugin's
+  `thinkkit:sitrep` can sit beside it. sandy refuses a `sitrep` file that lacks the
+  `## Keeping the file current` heading and keeps the copy it holds.
+- **The instruction.** Under `SANDY_SKIP_PERMISSIONS=true` (the default, the sessions whose
+  marker says `bypassPermissions`) sandy writes a managed `CLAUDE.md` to `/etc/claude-code`.
+  Claude Code reads it as policy memory: the agent cannot edit it, `claudeMdExcludes` cannot
+  skip it, and it survives `/clear`, `/compact` and resume. It asks Claude to run
+  `sandy-brief` quietly as the last thing it does in every turn that did work. What counts as
+  a turn that did work is the `sitrep` skill's definition, not sandy's; a turn that only
+  answers a question makes no call. With permission prompts on there is no instruction,
+  because each refresh would ask for approval; ask for a sitrep when you want one.
+  `--bare` or `CLAUDE_CODE_DISABLE_CLAUDE_MDS` turn memory files off, and this one with them.
+- **Cost.** Each working turn gains one extra Bash call to `sandy-brief` and one more model
+  round trip. In a small test context on Opus 5.5 that was about 200 to 300 output tokens
+  and about a cent; a long context costs more. The skill itself may load once per
+  conversation.
+- **Named sessions share one brief.** Named Claude sessions (`.sandy/sessions/`) in a sandbox
+  read the same file and write the same `claude.json`, so the brief shows the most recent
+  working turn of any of them.
+- **Switching off.** `SANDY_CLAUDE_BRIEF=0` turns off the lookup, the install (sandy's own
+  copy is removed from `~/.claude/skills`) and the instruction. `SANDY_OFFLINE=1` skips only
+  the lookup. If you leave bypass mode mid-session, the instruction stays and each
+  `sandy-brief` call asks for approval. If `SANDY_AGENT_ARGS` names another `--permission-mode`,
+  sandy does not handle it: the instruction follows `SANDY_SKIP_PERMISSIONS`, as the session
+  marker's `permission_mode` does, not the mode you passed.
 
 ## Named Claude sessions (`.sandy/sessions/`)
 

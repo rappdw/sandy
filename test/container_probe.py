@@ -137,6 +137,19 @@ def main():
     check('decide-with-me: sandy-ask-guard blocks two questions (exit 2)', blocked is not None and blocked.returncode == 2 and blocked.stdout == '')
     allowed = subprocess.run([guard], input='{}', text=True, capture_output=True, timeout=30) if guard else None
     check('decide-with-me: sandy-ask-guard lets {} through (exit 0, no output)', allowed is not None and (allowed.returncode, allowed.stdout, allowed.stderr) == (0, '', ''))
+    # #746: the sitrep skill is baked in and installed the same way, through the second
+    # name of the shared helper, and a session with prompts off carries the managed
+    # CLAUDE.md that keeps the status brief current.
+    ssrc = Path('/usr/local/share/sandy/sitrep')
+    check('sitrep: the image carries SKILL.md, release and sha256', all((ssrc / n).is_file() for n in ('SKILL.md', 'release', 'sha256')))
+    simage_sha = text_of(ssrc / 'sha256')
+    sskill = bytes_of(ssrc / 'SKILL.md')
+    check('sitrep: sha256 is the hash of SKILL.md', sskill is not None and hashlib.sha256(sskill).hexdigest() == simage_sha)
+    check('sitrep: installed into ~/.claude/skills and equal to the image copy', sskill is not None and bytes_of(Path.home() / '.claude/skills/sitrep/SKILL.md') == sskill)
+    check('sitrep: the record holds that sha', simage_sha is not None and text_of(Path.home() / '.claude/.sandy-sitrep') == simage_sha)
+    check('sitrep: sandy-skill-install is /usr/local/bin/sandy-skill-install and executable', shutil.which('sandy-skill-install') == '/usr/local/bin/sandy-skill-install')
+    standing = text_of(Path('/etc/claude-code/CLAUDE.md'))
+    check('sitrep: /etc/claude-code/CLAUDE.md exists and names sandy-brief and brief_dir', standing is not None and 'sandy-brief' in standing and 'brief_dir' in standing)
     for command in (('python3', '--version'), ('node', '--version'), ('go', 'version'),
                     ('rustc', '--version'), ('cargo', '--version'), ('uv', '--version'),
                     ('gcc', '--version'), ('git', '--version'), ('git', 'lfs', 'version')):

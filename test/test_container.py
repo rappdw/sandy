@@ -457,6 +457,13 @@ else:
         decide_sha = hashlib.sha256(body).hexdigest()
         (decide / (decide_sha + '.md')).write_bytes(body)
         (decide / 'current').write_text(decide_sha + ' vTEST\n')
+        # #746: the same for the sitrep skill, whose file also needs the heading line.
+        sitrep = generated / 'sitrep'
+        sitrep.mkdir()
+        sbody = b'---\nname: sitrep\ndescription: Sandy container-test fixture.\n---\n\n## Keeping the file current\n\nFixture body.\n'
+        sitrep_sha = hashlib.sha256(sbody).hexdigest()
+        (sitrep / (sitrep_sha + '.md')).write_bytes(sbody)
+        (sitrep / 'current').write_text(sitrep_sha + ' vTEST\n')
         # From a project directory: sandy refuses $HOME as the workspace (#636),
         # --build-only included. Its own directory keeps the build's sandbox
         # apart from the launches below.
