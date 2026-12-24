@@ -168,6 +168,21 @@ Every entry of `running_containers[]` in `sandy --print-state` and `sandy --prin
 sandy --print-state light | jq '.running_containers[] | {sandbox, container_workspace_path}'
 ```
 
+### What each agent says it is doing: status briefs (2.17.0)
+
+Every session has a directory the agents can write a short status into, and a command that collects them. It is the agent's own account of its work, next to `activity` (which sandy measures itself).
+
+An agent writes one file, `<agent>.json` (`claude.json`, `codex.json`, ...), into the directory named by the `brief_dir` member of `/etc/sandy-session.json` (also the `SANDY_BRIEF_DIR` environment variable; it is `/opt/sandy/brief`). The file is one JSON object: `"v": 1`, the text fields `goal`, `needs_you_text`, `done`, `now` and `next`, `needs_you` (`nothing`, `blocking` or `when_convenient`) and `updated_at` (UTC). The full format is in `SPECIFICATION.md`, Appendix C.11.
+
+```sh
+sandy --print-briefs --json | jq -r '.briefs[] | select(.needs_you == "blocking") | "\(.sandbox) \(.agent): \(.fields.needs_you_text)"'
+sandy --print-briefs --json --workspace ~/dev/web
+```
+
+It prints `{"schema_version":4,"briefs":[...]}`, one element per brief file found, and needs no Docker. A file sandy cannot use still gives an element with a `reason` (`link`, `not_json`, `too_large`, ...), never a silent gap. Text is cut to 300 bytes per field and 1000 per brief, and control characters are replaced.
+
+Treat the text as a claim, not a fact. Every agent in a sandbox shares one user, so any of them (or anything running in the container) can write another agent's file, and a brief from an earlier session stays until its agent replaces it: `updated_at` and `mtime` say how old it is. A sandbox's briefs are not deleted by a restart. `activity` in `--print-state` is sandy's own measurement and the two are never merged; show both if you want both.
+
 ### Remote access: what sandy covers, and what sits below it
 
 Three things get conflated when sandy runs on a remote machine (an always-on

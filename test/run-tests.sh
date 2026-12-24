@@ -11262,8 +11262,10 @@ _S114_CONV_COUNT="$(sed -n "${_S114_FMT_LINE}p" "$_S114_SANDY" | grep -o '%[sd]'
 # pre-composed object passed as ONE argument, additive.
 # 23 as of 2.9.0: `agent_wrappers` -- which feature launcher each agent's pane
 # ran through, one pre-composed object body passed as ONE argument, additive.
-check "§114(13g) marker printf format/arg count line up (23 %s/%d conversions)" \
-    test "$_S114_CONV_COUNT" -eq 23
+# 24 as of 2.17.0 (#744): `brief_dir` -- the in-container status-brief directory,
+# one plain string argument, additive.
+check "§114(13g) marker printf format/arg count line up (24 %s/%d conversions)" \
+    test "$_S114_CONV_COUNT" -eq 24
 
 # (14) sandy-handoff-sessions helper: REMOVED in 2.6.0 (#382, decision 7) along
 # with the helper itself; the pane-identity contract it was built on stays
@@ -47717,6 +47719,626 @@ unset _S301_N1 _S301_N2 _S301_N3 _S301_N4 _S301_N5 _S301_N6 _S301_N7 _S301_CN _S
 unset _S301_T0 _S301_T1 _S301_RC _S301_RC1 _S301_RC2 _S301_RC3 _S301_RCD _S301_RCR _S301_OUT _S301_OUTD _S301_F1 _S301_AT_A _S301_AT_B _S301_AT_C _S301_AT_A2
 unset _S301_LISTS _S301_LISTS2 _S301_NOW _S301_SEEDED _S301_REM4 _S301_WANT4 _S301_CK0 _S301_CK1 _S301_CK2
 unset -f _s301_name _s301_fm _s301_sb _s301_feats _s301_run _s301_rem _s301_lists _s301_one _s301_crash
+echo ""
+
+section "§302: every agent launch (each single agent, a combo) creates \$SANDBOX_DIR/brief and mounts it rw at /opt/sandy/brief with SANDY_BRIEF_DIR, records brief_dir in both marker copies, replaces a planted link or file with a real directory without following it, and keeps a brief the agent wrote across launches (#744)"
+# ============================================================
+# Fakes: the _a6 docker stub (the real launcher and marker writer run; no
+# container does). Real Docker creating the mount point under --read-only is
+# not exercised here (the feature-state mount is the precedent).
+_fx_a6
+_S302_CASES="claude codex gemini opencode grok mirror antigravity combo"
+_s302_env() {   # $1 = case -> the launch's variables
+    case "$1" in
+        claude) echo SANDY_AGENT=claude ;;
+        codex) echo SANDY_AGENT=codex SANDY_CODEX_AUTH=api_key OPENAI_API_KEY=sk-fixture-a6 ;;
+        gemini) echo SANDY_AGENT=gemini GEMINI_API_KEY=fixture ;;
+        opencode) echo SANDY_AGENT=opencode ;;
+        grok) echo SANDY_AGENT=grok XAI_API_KEY=fixture ;;
+        mirror) echo SANDY_AGENT=mirror REFLECTION_API_KEY=fixture ;;
+        antigravity) echo SANDY_AGENT=antigravity GEMINI_API_KEY=fixture ;;
+        combo) echo SANDY_AGENT=claude,codex SANDY_CODEX_AUTH=api_key OPENAI_API_KEY=sk-fixture-a6 ;;
+    esac
+}
+for _c in $_S302_CASES; do
+    # shellcheck disable=SC2046
+    _a6_bg "b302-$_c" _a6_launch "b302-$_c" $(_s302_env "$_c")
+done
+for _c in $_S302_CASES; do
+    _a6_join "b302-$_c"
+    _S302_A="$(_a6_agent_args "b302-$_c")"; _S302_SB="$(_a6_sandbox "b302-$_c")"
+    check "§302(1) $_c: the agent run mounts <sandbox>/brief at /opt/sandy/brief and exports SANDY_BRIEF_DIR=/opt/sandy/brief, and <sandbox>/brief is a real directory (rc ${_A6_RC:-none}; mutation: drop the -v or the -e)" \
+        bash -c 'test "$1" = 0 && test -n "$2" && awk -v a="$3:/opt/sandy/brief" "p==\"-v\" && \$0==a {ok=1} {p=\$0} END {exit ok?0:1}" "$2" && awk "p==\"-e\" && \$0==\"SANDY_BRIEF_DIR=/opt/sandy/brief\" {ok=1} {p=\$0} END {exit ok?0:1}" "$2" && test -d "$3" && test ! -L "$3"' _ "$_A6_RC" "$_S302_A" "$_S302_SB/brief"
+    check "§302(2) $_c: no recorded docker run other than the agent's mentions the brief mount" \
+        bash -c 'n=0; for f in "$1"/runs/*.args; do [ -f "$f" ] || continue; [ "$f" = "$2" ] && continue; n=$((n+1)); ! grep -q "/opt/sandy/brief" "$f" || exit 1; done; test -n "$2" && grep -q "/opt/sandy/brief" "$2"' _ "$_A6_DIR/b302-$_c" "$_S302_A"
+done
+for _c in claude codex; do
+    _S302_SB="$(_a6_sandbox "b302-$_c")"
+    check "§302(3) $_c: the host marker copy and the per-launch copy (the /etc/sandy-session.json mount source) both parse and carry brief_dir /opt/sandy/brief, the mount's container side (mutation: drop the marker line and its argument)" \
+        bash -c 'set -e; n=0; for f in "$1"/sandy-session.json "$1"/launch/*/sandy-session.json; do [ -f "$f" ] || exit 1; n=$((n+1)); python3 -I -c "
+import json,sys
+d = json.load(open(sys.argv[1]))
+assert d[\"brief_dir\"] == \"/opt/sandy/brief\" and d[\"agents\"] is not None
+" "$f"; done; test "$n" -ge 2' _ "$_S302_SB"
+done
+# (4) a link, then a regular file, planted where the directory goes
+_S302_OUT="$_A6_DIR/b302-outside"; mkdir -p "$_S302_OUT"; echo canary > "$_S302_OUT/canary"
+_S302_SB="$(_a6_sandbox b302-link)"; mkdir -p "$_S302_SB"; ln -s "$_S302_OUT" "$_S302_SB/brief"
+_a6_launch b302-link SANDY_AGENT=claude
+_S302_A="$(_a6_agent_args b302-link)"
+check "§302(4a) a symlink planted at <sandbox>/brief is replaced by an empty real directory, the directory it pointed at is untouched, the mount source is the real directory, and the launch says so (rc ${_A6_RC:-none}; mutation: a bare mkdir -p in place of the guard)" \
+    bash -c 'test "$1" = 0 && test -d "$2/brief" && test ! -L "$2/brief" && test -z "$(ls -A "$2/brief")" && test "$(cat "$3/canary")" = canary && test "$(ls -A "$3")" = canary && grep -qxF "$2/brief:/opt/sandy/brief" "$4" && grep -q "was a link or not a directory" "$5"' _ "$_A6_RC" "$_S302_SB" "$_S302_OUT" "$_S302_A" "$_A6_DIR/b302-link/out"
+_S302_SB="$(_a6_sandbox b302-file)"; mkdir -p "$_S302_SB"; echo notadir > "$_S302_SB/brief"
+_a6_launch b302-file SANDY_AGENT=claude
+check "§302(4b) a regular file planted at <sandbox>/brief is replaced by an empty real directory (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 0 && test -d "$2/brief" && test ! -L "$2/brief" && test -z "$(ls -A "$2/brief")"' _ "$_A6_RC" "$_S302_SB"
+# (5) a brief the agent wrote survives the next launch
+_S302_SB="$(_a6_sandbox b302-keep)"
+_a6_launch b302-keep SANDY_AGENT=claude
+printf '{"v":1,"goal":"g"}\n' > "$_S302_SB/brief/claude.json"
+_S302_I1="$(ls -i "$_S302_SB/brief/claude.json" | awk '{print $1}')"
+_a6_launch b302-keep SANDY_AGENT=claude
+_S302_I2="$(ls -i "$_S302_SB/brief/claude.json" | awk '{print $1}')"
+check "§302(5) a brief written between two launches is still there after the second: same inode, same bytes (rc ${_A6_RC:-none})" \
+    bash -c 'test "$1" = 0 && test -n "$2" && test "$2" = "$3" && test "$(cat "$4/brief/claude.json")" = "{\"v\":1,\"goal\":\"g\"}"' _ "$_A6_RC" "$_S302_I1" "$_S302_I2" "$_S302_SB"
+_a6_done
+unset _S302_CASES _S302_A _S302_SB _S302_OUT _S302_I1 _S302_I2 _c
+unset -f _s302_env
+echo ""
+
+section "§303: sandy --print-briefs --json reads each sandbox's brief/<agent>.json for the seven fixed agent names through one no-follow, non-blocking open judged by fstat, and prints one document whose text fields are well-formed UTF-8 with no control characters, cut at 300 bytes per field and 1000 per brief; a file it cannot use is an element with a reason; it calls no Docker (#744)"
+# ============================================================
+# Real: sandy, node, the filesystem (links, FIFOs, an 8 MB file). Fakes: a
+# `docker` stub that only logs (to prove no call is made), and a `node` shim
+# that logs each start and, when asked, swaps a named file for a link or a FIFO
+# just before running the real node (the swap an agent can make between sandy's
+# file check and the read), stalls, exits 2 or prints garbage.
+_fx_schema
+_S303_D="$(cd "$(mktemp -d)" && pwd -P)"   # macOS: mktemp -d returns a symlink
+cat > "$_S303_D/drive.py" <<'PYEOF'
+import hashlib, json, os, shutil, subprocess, sys, time
+
+SANDY = os.environ["S303_SANDY"]
+SCHEMA = os.environ["S303_SCHEMA"]
+REPO = os.path.dirname(os.path.abspath(SANDY))
+WORK = os.path.realpath(sys.argv[1])
+OUTF = sys.argv[2]
+BASH = shutil.which("bash")
+REALNODE = shutil.which("node")
+T0 = 1_790_000_000
+STAMP = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T0))
+RESULTS = []
+AGENTS = ["claude", "gemini", "codex", "opencode", "grok", "mirror", "antigravity"]
+NULLF = dict(goal=None, needs_you_text=None, done=None, now=None, next=None)
+LOG = os.path.join(WORK, "log")
+os.makedirs(LOG)
+
+
+def res(desc, ok, detail=""):
+    RESULTS.append("%s\t%s\t%s" % ("ok" if ok else "FAIL", desc, str(detail).replace("\n", " ").replace("\t", " ")[:500]))
+
+
+def skipped(desc, why):
+    RESULTS.append("skip\t%s\t%s" % (desc, why))
+
+
+# ---- PATH: a shim dir ahead of the real PATH, and a farm without node ----
+SHIM = os.path.join(WORK, "shim")
+os.makedirs(SHIM)
+with open(os.path.join(SHIM, "docker"), "w") as f:
+    f.write('#!/bin/sh\nmkdir -p "$S303_LOG/docker"\necho "$$ $*" > "$S303_LOG/docker/$$"\nexit 0\n')
+with open(os.path.join(SHIM, "node"), "w") as f:
+    f.write(
+        '#!/bin/sh\nmkdir -p "$S303_LOG/node"\nSPEC=\n'
+        'for a in "$@"; do case "$a" in */sandy-brief.*) SPEC=1 ;; esac; done\n'
+        'echo "$$" > "$S303_LOG/node/$$"\n'
+        'if [ -n "$SPEC" ] && [ -n "$S303_SWAP" ] && [ -f "$S303_SWAP" ]; then\n'
+        '  rm -f "$S303_SWAP"\n'
+        '  case "$S303_SWAP_TO" in fifo) mkfifo "$S303_SWAP" ;; *) ln -s "$S303_SWAP_TO" "$S303_SWAP" ;; esac\nfi\n'
+        'if [ -n "$SPEC" ]; then case "$S303_MODE" in\n'
+        '  stall) exec sleep 603 ;;\n  exit2) exit 2 ;;\n'
+        '  garbage) printf \'garbage\\n\\n99\\t{"sandbox":"x"}\\n0\\tnotjson\\n\'; exit 0 ;;\n'
+        'esac; fi\n'
+        'exec "%s" "$@"\n' % REALNODE)
+os.chmod(os.path.join(SHIM, "docker"), 0o755)
+os.chmod(os.path.join(SHIM, "node"), 0o755)
+FARM = os.path.join(WORK, "farm")
+os.makedirs(FARM)
+seen = set()
+for d in os.environ["PATH"].split(":"):
+    try:
+        names = os.listdir(d)
+    except OSError:
+        continue
+    for n in names:
+        p = os.path.join(d, n)
+        if n in seen or n in ("node", "docker", "tmux"):
+            continue
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            seen.add(n)
+            os.symlink(p, os.path.join(FARM, n))
+REALPATH = SHIM + ":" + os.environ["PATH"]
+NONODE = FARM + ":" + SHIM + "-none"
+
+
+def run(home, args, path=None, extra=None, timeout=60):
+    env = {"PATH": path or REALPATH, "HOME": WORK, "SANDY_HOME": home, "TMPDIR": WORK, "S303_LOG": LOG, "LANG": "C.UTF-8"}
+    env.update(extra or {})
+    t = time.time()
+    p = subprocess.run([BASH, SANDY] + args, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+    return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace"), time.time() - t
+
+
+HN = [0]
+
+
+def newhome():
+    HN[0] += 1
+    h = os.path.join(WORK, "h%d" % HN[0])
+    os.makedirs(os.path.join(h, "sandboxes"))
+    return h
+
+
+def put(home, sb, ag, data, mt=True):
+    d = os.path.join(home, "sandboxes", sb, "brief")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, ag + ".json")
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    with open(p, "wb") as f:
+        f.write(data)
+    if mt:
+        os.utime(p, (T0, T0))
+    return p
+
+
+def doc(out):
+    return json.loads(out.decode("utf-8"))
+
+
+def brief(**kw):
+    d = {"v": 1, "goal": "ship it", "needs_you": "blocking", "needs_you_text": "pick a name", "done": "a", "now": "b", "next": "c",
+         "updated_at": "2026-12-23T14:00:00Z"}
+    d.update(kw)
+    return d
+
+
+def E(sb, ag, **kw):
+    f = dict(NULLF)
+    f.update(kw.pop("fields", {}))
+    e = {"sandbox": sb, "agent": ag, "session": sb, "updated_at": kw.pop("updated_at", None), "mtime": kw.pop("mtime", STAMP),
+         "needs_you": kw.pop("needs_you", None), "fields": f, "truncated": kw.pop("truncated", False)}
+    if "reason" in kw:
+        e["reason"] = kw.pop("reason")
+    return e
+
+
+def one(home, sb, ag, **kw):
+    rc, out, err, _ = run(home, ["--print-briefs", "--json"], **kw)
+    try:
+        els = doc(out)["briefs"]
+    except Exception:
+        return rc, None, err
+    els = [e for e in els if e["sandbox"] == sb and e["agent"] == ag]
+    return rc, (els[0] if els else None), err
+
+
+def refused(e, reason, mtime_null=False):
+    return (e is not None and e.get("reason") == reason and e["updated_at"] is None and e["needs_you"] is None
+            and all(v is None for v in e["fields"].values()) and e["truncated"] is False
+            and (e["mtime"] is None) == mtime_null)
+
+
+SB = "web-1a2b3c4d"
+TOKEN = "TOKEN-%d-UNIQUE" % os.getpid()
+EMPTYDOC = b'{"schema_version":4,"briefs":[]}\n'
+
+
+def node_starts():
+    d = os.path.join(LOG, "node")
+    return len(os.listdir(d)) if os.path.isdir(d) else 0
+
+
+# (1) a valid brief, exactly
+h = newhome()
+put(h, SB, "claude", json.dumps(brief(), indent=2))
+rc, out, err, _ = run(h, ["--print-briefs", "--json"])
+want = E(SB, "claude", updated_at="2026-12-23T14:00:00Z", needs_you="blocking",
+         fields=dict(goal="ship it", needs_you_text="pick a name", done="a", now="b", next="c"))
+d = doc(out)
+res("§303(1) a valid pretty-printed claude.json gives exactly the expected element, member order included; exit 0, empty stderr, one line on stdout",
+    rc == 0 and err == "" and out.count(b"\n") == 1 and d["schema_version"] == 4 and d["briefs"] == [want]
+    and list(d["briefs"][0].keys()) == list(want.keys()) and list(d["briefs"][0]["fields"].keys()) == list(NULLF.keys()),
+    (rc, err, out[:300]))
+res("§303(1b) a deliberately wrong expectation does not match (the comparison can fail)", d["briefs"] != [dict(want, goal="x")])
+
+# (2) needs_you
+ok = True
+det = []
+for v, exp in [("nothing", "nothing"), ("blocking", "blocking"), ("when_convenient", "when_convenient"), ("urgent", None), (1, None),
+               (None, None), ("Blocking", None), ("ABSENT", None)]:
+    h = newhome()
+    b = brief()
+    if v == "ABSENT":
+        del b["needs_you"]
+    else:
+        b["needs_you"] = v
+    put(h, SB, "claude", json.dumps(b))
+    rc, e, err = one(h, SB, "claude")
+    good = e is not None and e["needs_you"] == exp and e["fields"]["goal"] == "ship it" and "reason" not in e
+    ok = ok and good
+    det.append((v, e and e["needs_you"]))
+res("§303(2) needs_you passes nothing, blocking and when_convenient through; anything else (another string, a number, null, wrong case, absent) is null and the rest is read", ok, det)
+
+# (3) unknown members
+h = newhome()
+put(h, SB, "claude", json.dumps(brief()))
+_, e1, _ = one(h, SB, "claude")
+put(h, SB, "claude", json.dumps(brief(x={"deep": [1, 2]}, extra="y")))
+_, e2, _ = one(h, SB, "claude")
+res("§303(3) unknown members leave the element identical to the same file without them", e1 is not None and e1 == e2, (e1, e2))
+
+# (4) non-string fields
+h = newhome()
+b = brief(goal=5, needs_you_text={"a": 1}, done=True, now=None)
+del b["next"]
+put(h, SB, "claude", json.dumps(b))
+_, e, _ = one(h, SB, "claude")
+res("§303(4) a number, an object, true, null and an absent field are each null", e is not None and e["fields"] == NULLF and "reason" not in e, e)
+
+# (5) v
+ok = True
+for name, mut in [("absent", lambda b: b.pop("v")), ("2", lambda b: b.update(v=2)), ('"1"', lambda b: b.update(v="1"))]:
+    h = newhome()
+    b = brief()
+    mut(b)
+    put(h, SB, "claude", json.dumps(b))
+    _, e, _ = one(h, SB, "claude")
+    ok = ok and refused(e, "unsupported_version")
+res("§303(5) v absent, 2 and \"1\" each give reason unsupported_version with null fields", ok)
+
+# (6) nothing to read: no node start
+n0 = node_starts()
+h = newhome()
+rc1, o1, e1, _ = run(h, ["--print-briefs", "--json"])
+os.makedirs(os.path.join(h, "sandboxes", SB, "brief"))
+os.makedirs(os.path.join(h, "sandboxes", "other-11111111", "brief"))
+os.makedirs(os.path.join(h, "sandboxes", "nobrief-22222222"))
+rc2, o2, e2, _ = run(h, ["--print-briefs", "--json"])
+res("§303(6) no sandboxes, no brief directories and empty ones give the empty document, exit 0, and no node is started",
+    rc1 == 0 and rc2 == 0 and o1 == EMPTYDOC and o2 == EMPTYDOC and e1 == "" and e2 == "" and node_starts() == n0, (o1, o2, e2))
+
+# (7) no sandboxes directory
+h = os.path.join(WORK, "h-none")
+os.makedirs(h)
+rc, out, err, _ = run(h, ["--print-briefs", "--json"])
+res("§303(7) no $SANDY_HOME/sandboxes gives the empty document, exit 0", rc == 0 and out == EMPTYDOC, (rc, out))
+
+# (8) unlistable sandboxes
+h = newhome()
+put(h, SB, "claude", json.dumps(brief()))
+if os.getuid() == 0:
+    skipped("§303(8) a sandboxes directory with mode 000 exits 1 with nothing on stdout and one ERROR line", "running as root, mode 000 does not stop a listing")
+else:
+    os.chmod(os.path.join(h, "sandboxes"), 0)
+    rc, out, err, _ = run(h, ["--print-briefs", "--json"])
+    os.chmod(os.path.join(h, "sandboxes"), 0o755)
+    res("§303(8) a sandboxes directory with mode 000 exits 1 with nothing on stdout and one ERROR line",
+        rc == 1 and out == b"" and err.count("\n") == 1 and err.startswith("[sandy] ERROR:"), (rc, out, err))
+    hf = os.path.join(WORK, "h-file")
+    os.makedirs(hf)
+    open(os.path.join(hf, "sandboxes"), "w").write("x")
+    rc, out, err, _ = run(hf, ["--print-briefs", "--json"])
+    res("§303(8b) a sandboxes that is a regular file exits 1 with nothing on stdout", rc == 1 and out == b"" and "ERROR" in err, (rc, out, err))
+
+# (9) --workspace
+h = newhome()
+wsa = os.path.join(WORK, "wsA")
+wsb = os.path.join(WORK, "wsB")
+wsn = os.path.join(WORK, "wsNone")
+for w in (wsa, wsb, wsn):
+    os.makedirs(w)
+sa = "wsA-" + hashlib.sha256(wsa.encode()).hexdigest()[:8]
+sbb = "wsB-" + hashlib.sha256(wsb.encode()).hexdigest()[:8]
+put(h, sa, "claude", json.dumps(brief(goal="A")))
+put(h, sbb, "claude", json.dumps(brief(goal="B")))
+r1 = run(h, ["--print-briefs", "--json", "--workspace", wsa])
+r2 = run(h, ["--print-briefs", "--workspace=" + wsb, "--json"])
+r3 = run(h, ["--print-briefs", "--json", "--workspace", wsn])
+r4 = run(h, ["--print-briefs", "--json", "--workspace", os.path.join(WORK, "missing")])
+r5 = run(h, ["--print-briefs", "--json"])
+res("§303(9) --workspace P lists only P's sandbox (both forms); a workspace with no sandbox gives the empty document; a missing one exits 1; without it both are listed",
+    [e["fields"]["goal"] for e in doc(r1[1])["briefs"]] == ["A"] and [e["fields"]["goal"] for e in doc(r2[1])["briefs"]] == ["B"]
+    and r3[0] == 0 and r3[1] == EMPTYDOC and r4[0] == 1 and r4[1] == b"" and "ERROR" in r4[2]
+    and sorted(e["sandbox"] for e in doc(r5[1])["briefs"]) == sorted([sa, sbb]), (r1[:1], r3[:2], r4[:3]))
+
+# (10) usage errors
+h = newhome()
+put(h, SB, "claude", json.dumps(brief()))
+bad = [run(h, ["--print-briefs"]), run(h, ["--print-briefs", "--json", "--bogus"]), run(h, ["--print-briefs", "--json", "--workspace"]),
+       run(h, ["--print-briefs", "--json", "--workspace="]), run(h, ["--print-briefs", "--workspace", "", "--json"])]
+res("§303(10) no --json, an unknown argument and --workspace without a value each exit 1 with nothing on stdout and an ERROR on stderr",
+    all(r[0] == 1 and r[1] == b"" and r[2].startswith("[sandy] ERROR:") for r in bad) and "--json" in bad[0][2], [r[:3] for r in bad])
+
+# (11) two agents in order; other names never read
+h = newhome()
+put(h, SB, "codex", json.dumps(brief(goal="cx")))
+put(h, SB, "claude", json.dumps(brief(goal="cl")))
+for n in ("notes.json", "claude.json.bak", "evil.json", "claude.txt"):
+    put(h, SB, n[:-5] if n.endswith(".json") else n, json.dumps(brief(goal=TOKEN)))
+os.rename(os.path.join(h, "sandboxes", SB, "brief", "notes.json"), os.path.join(h, "sandboxes", SB, "brief", "notes.json"))
+rc, out, err, _ = run(h, ["--print-briefs", "--json"])
+d = doc(out)
+res("§303(11) two agents give two elements in agent order; notes.json, claude.json.bak, evil.json and claude.txt are never opened (their token is in no output)",
+    rc == 0 and [(e["agent"], e["fields"]["goal"]) for e in d["briefs"]] == [("claude", "cl"), ("codex", "cx")] and TOKEN not in out.decode() and TOKEN not in err, out[:300])
+
+# (13) agent list equals the schema's
+sch = json.load(open(SCHEMA))
+names = [a["name"] for a in sch["agents"]]
+h = newhome()
+for a in names:
+    put(h, SB, a, json.dumps(brief(goal=a)))
+rc, out, err, _ = run(h, ["--print-briefs", "--json"])
+got = [e["agent"] for e in doc(out)["briefs"]]
+res("§303(13) a brief for every --print-schema agent name gives one element per name, and the set equals the schema's agents", rc == 0 and sorted(got) == sorted(names) and len(got) == len(names) and names == AGENTS, (got, names))
+
+# (14) not JSON / not an object
+h = newhome()
+cases = {"claude": b'{"v":1,', "gemini": b"", "codex": b'{"v":1,"goal":"a\x1bb"}', "opencode": b"[1,2]", "grok": b'"str"', "mirror": b"null", "antigravity": b"\xef\xbb\xbf" + json.dumps(brief()).encode()}
+want = {"claude": "not_json", "gemini": "not_json", "codex": "not_json", "opencode": "not_object", "grok": "not_object", "mirror": "not_object", "antigravity": "not_json"}
+for a, c in cases.items():
+    put(h, SB, a, c)
+rc, out, err, _ = run(h, ["--print-briefs", "--json"])
+els = {e["agent"]: e for e in doc(out)["briefs"]}
+res("§303(14) '{\"v\":1,', an empty file, a raw ESC inside a string and a BOM give not_json; an array, a string and null give not_object; each has null fields, null needs_you and updated_at, truncated false and a non-null mtime",
+    rc == 0 and all(refused(els.get(a), r) for a, r in want.items()), {a: els.get(a, {}).get("reason") for a in want})
+
+# (15) --print-state carries no brief text
+h = newhome()
+put(h, SB, "claude", json.dumps(brief(goal=TOKEN, now=TOKEN)))
+r1 = run(h, ["--print-state"], extra={"S303_LOG": os.path.join(WORK, "log-state")})
+r2 = run(h, ["--print-state", "light"], extra={"S303_LOG": os.path.join(WORK, "log-state")})
+res("§303(15) --print-state and --print-state light over a home whose brief holds a token never contain it (both produced a document)",
+    all(r[1].startswith(b"{") and TOKEN.encode() not in r[1] and TOKEN not in r[2] for r in (r1, r2)), (r1[0], r2[0], r1[1][:80]))
+
+# (16) invalid UTF-8
+h = newhome()
+raw = b'{"v":1,"goal":"a\xff\xfeb\x9bc","now":"ok"}'
+put(h, SB, "claude", raw)
+rc, out, err, _ = run(h, ["--print-briefs", "--json"])
+try:
+    out.decode("utf-8")
+    dec = True
+except UnicodeDecodeError:
+    dec = False
+e = doc(out)["briefs"][0]
+res("§303(16) invalid UTF-8 bytes inside a field: stdout decodes strictly and each run of bad bytes became U+FFFD", dec and e["fields"]["goal"] == "a\ufffd\ufffdb\ufffdc" and e["fields"]["now"] == "ok", e["fields"])
+
+# (17) control characters, line separators, bidi controls, lone surrogate
+h = newhome()
+body = ('{"v":1,"goal":"a\\u001bb\\u0007c\\u007fd\\u009be","needs_you_text":"x\u0080y\u009fz","done":"p\\u2028q\\u2029r\\u202es\\u2066t",'
+        '"now":"s\\ud800t","next":"tab\\there\\nnl"}')
+put(h, SB, "claude", body)
+rc, out, err, _ = run(h, ["--print-briefs", "--json"])
+e = doc(out)["briefs"][0]
+forbidden = lambda c: ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f or ord(c) in (0x2028, 0x2029) or 0x202a <= ord(c) <= 0x202e or 0x2066 <= ord(c) <= 0x2069 or 0xd800 <= ord(c) <= 0xdfff
+chars = [c for v in e["fields"].values() if v for c in v]
+try:
+    json.dumps(e, ensure_ascii=False).encode("utf-8")
+    enc = True
+except UnicodeEncodeError:
+    enc = False
+res("§303(17) ESC, BEL, DEL, C1 (escaped and raw), U+2028/2029, bidi controls, tab and newline each become one space and a lone surrogate U+FFFD: no field holds a forbidden code point, and the document encodes as strict UTF-8",
+    rc == 0 and enc and not any(forbidden(c) for c in chars) and e["fields"]["goal"] == "a b c d e" and e["fields"]["needs_you_text"] == "x y z"
+    and e["fields"]["done"] == "p q r s t" and e["fields"]["now"] == "s\ufffdt" and e["fields"]["next"] == "tab here nl" and e["truncated"] is False, e["fields"])
+
+# (18) per-field byte cap (one field per brief, so the brief cap does not enter)
+fl = {"goal": "a" * 300, "needs_you_text": "b" * 301, "done": "c" * 299 + "\u00e9", "now": "d" * 298 + "\U0001F600", "next": "\u00e9" * 150}
+got = {}
+for k, v in fl.items():
+    h = newhome()
+    put(h, SB, "claude", json.dumps({"v": 1, k: v}))
+    _, e, _ = one(h, SB, "claude")
+    got[k] = e["fields"][k]
+res("§303(18) 300 bytes kept whole; 301 cut to 300; 299 ASCII + a 2-byte character cut to 299; 298 + a 4-byte emoji cut to 298; 150 two-byte characters kept (300 bytes)",
+    got["goal"] == "a" * 300 and got["needs_you_text"] == "b" * 300 and got["done"] == "c" * 299 and got["now"] == "d" * 298 and got["next"] == "\u00e9" * 150, {k: len(v.encode()) for k, v in got.items()})
+h = newhome()
+put(h, SB, "claude", json.dumps(dict(v=1, goal="a" * 300)))
+_, e, _ = one(h, SB, "claude")
+h = newhome()
+put(h, SB, "claude", json.dumps(dict(v=1, goal="a" * 301)))
+_, e2, _ = one(h, SB, "claude")
+res("§303(18b) truncated is false at exactly 300 bytes and true at 301", e["truncated"] is False and e2["truncated"] is True)
+
+# (19) per-brief cap
+h = newhome()
+put(h, SB, "claude", json.dumps(dict(v=1, goal="a" * 300, needs_you_text="b" * 300, done="c" * 300, now="d" * 300, next="e" * 300)))
+_, e, _ = one(h, SB, "claude")
+f = e["fields"]
+res("§303(19) five 300-byte fields: the five lengths sum to 1000, goal, needs_you_text and done whole, now holds 100 bytes, next is the empty string, truncated true",
+    sum(len(v.encode()) for v in f.values()) == 1000 and f["goal"] == "a" * 300 and f["done"] == "c" * 300 and f["now"] == "d" * 100 and f["next"] == "" and e["truncated"] is True, f)
+
+# (20) updated_at
+ok = True
+det = []
+for v, exp in [("ABSENT", None), ("yesterday", None), ("2026-13-01T00:00:00Z", None), ("2026-12-23T14:00:00+01:00", None),
+               ("2026-12-23T14:00:00.123Z", "2026-12-23T14:00:00Z"), ("2026-12-23T14:00:00Z", "2026-12-23T14:00:00Z"), (5, None)]:
+    h = newhome()
+    b = brief()
+    if v == "ABSENT":
+        del b["updated_at"]
+    else:
+        b["updated_at"] = v
+    put(h, SB, "claude", json.dumps(b))
+    _, e, _ = one(h, SB, "claude")
+    ok = ok and e is not None and e["updated_at"] == exp and "reason" not in e and e["fields"]["goal"] == "ship it"
+    det.append((v, e and e["updated_at"]))
+res("§303(20) updated_at: absent, a non-timestamp, month 13, an offset and a number are null with the rest read; fraction digits are dropped", ok, det)
+
+# (21) a link at <agent>.json
+h = newhome()
+tokfile = os.path.join(WORK, "token-brief.json")
+open(tokfile, "w").write(json.dumps(brief(goal=TOKEN)))
+d = os.path.join(h, "sandboxes", SB, "brief")
+os.makedirs(d)
+os.symlink(tokfile, os.path.join(d, "claude.json"))
+rc, out, err, _ = run(h, ["--print-briefs", "--json"])
+e = doc(out)["briefs"][0]
+res("§303(21) a link at claude.json to a valid brief gives reason link, mtime null, and the token is in no output", rc == 0 and refused(e, "link", True) and TOKEN not in out.decode(), e)
+
+# (22) a link at brief/, and a sandbox entry that is a link
+h = newhome()
+tokdir = os.path.join(WORK, "tokdir")
+os.makedirs(tokdir)
+open(os.path.join(tokdir, "claude.json"), "w").write(json.dumps(brief(goal=TOKEN)))
+os.makedirs(os.path.join(h, "sandboxes", SB))
+os.symlink(tokdir, os.path.join(h, "sandboxes", SB, "brief"))
+realsb = os.path.join(WORK, "realsb")
+os.makedirs(os.path.join(realsb, "brief"))
+open(os.path.join(realsb, "brief", "claude.json"), "w").write(json.dumps(brief(goal=TOKEN)))
+os.symlink(realsb, os.path.join(h, "sandboxes", "linked-33333333"))
+os.makedirs(os.path.join(h, "sandboxes", "filebrief-44444444"))
+open(os.path.join(h, "sandboxes", "filebrief-44444444", "brief"), "w").write(TOKEN)
+rc, out, err, _ = run(h, ["--print-briefs", "--json"])
+res("§303(22) a link at brief/, a link as the sandbox entry and a regular file at brief give no element, a stderr warning naming each sandbox, exit 0, and the token in no output",
+    rc == 0 and out == EMPTYDOC and SB in err and "linked-33333333" in err and "filebrief-44444444" in err and err.count("WARN") == 3 and TOKEN not in out.decode(), (rc, err))
+
+# (23) the swap between sandy's check and the read
+tmo = os.path.join(WORK, "target-token")
+open(tmo, "w").write(json.dumps(brief(goal=TOKEN)))
+h = newhome()
+p = put(h, SB, "claude", json.dumps(brief()))
+rc, out, err, _ = run(h, ["--print-briefs", "--json"], extra={"S303_SWAP": p, "S303_SWAP_TO": tmo})
+e = doc(out)["briefs"][0]
+res("§303(23a) a regular file swapped for a link after sandy's check and before the read gives reason link and the token is in no output", rc == 0 and refused(e, "link", True) and TOKEN not in out.decode() and os.path.islink(p), e)
+h = newhome()
+p = put(h, SB, "claude", json.dumps(brief()))
+rc, out, err, secs = run(h, ["--print-briefs", "--json"], extra={"S303_SWAP": p, "S303_SWAP_TO": "fifo"})
+e = doc(out)["briefs"][0]
+res("§303(23b) a regular file swapped for a FIFO gives reason not_regular_file, and the run ends well inside the bound (%.1f s)" % secs, rc == 0 and refused(e, "not_regular_file") and secs < 5, e)
+
+# (24) a FIFO at codex.json
+h = newhome()
+put(h, SB, "claude", json.dumps(brief()))
+d = os.path.join(h, "sandboxes", SB, "brief")
+os.mkfifo(os.path.join(d, "codex.json"))
+rc, out, err, secs = run(h, ["--print-briefs", "--json"])
+els = {e["agent"]: e for e in doc(out)["briefs"]}
+res("§303(24) a FIFO at codex.json gives not_regular_file in under 5 s (%.1f s) and a valid claude.json beside it is still reported" % secs,
+    rc == 0 and refused(els.get("codex"), "not_regular_file") and els["claude"]["fields"]["goal"] == "ship it" and secs < 5, els)
+
+# (25) 8 MB files
+h = newhome()
+put(h, SB, "claude", b'{"v":1,"goal":"' + b"x" * (8 * 1024 * 1024) + b'"}')
+rc, out, err, secs = run(h, ["--print-briefs", "--json"])
+e1 = doc(out)["briefs"][0]
+h = newhome()
+put(h, SB, "claude", json.dumps(brief()).encode() + b" " * (8 * 1024 * 1024))
+rc2, out2, err2, secs2 = run(h, ["--print-briefs", "--json"])
+e2 = doc(out2)["briefs"][0]
+res("§303(25) an 8 MB string field gives too_large; a valid brief followed by 8 MB of spaces is read with truncated true; both under 5 s (%.1f, %.1f)" % (secs, secs2),
+    rc == 0 and refused(e1, "too_large") and e2["fields"]["goal"] == "ship it" and e2["truncated"] is True and "reason" not in e2 and secs < 5 and secs2 < 5, (e1.get("reason"), e2))
+
+# (26) the 8 KiB boundary
+ok = True
+det = []
+for size, trunc in [(8192, False), (8193, True)]:
+    h = newhome()
+    base = json.dumps(brief()).encode()
+    put(h, SB, "claude", base + b" " * (size - len(base)))
+    _, e, _ = one(h, SB, "claude")
+    ok = ok and e is not None and e["truncated"] is trunc and "reason" not in e and e["fields"]["goal"] == "ship it"
+    det.append((size, e and e["truncated"]))
+res("§303(26) a brief padded to exactly 8192 bytes is not truncated; at 8193 it is", ok, det)
+
+# (27) content is never interpreted
+canary = os.path.join(WORK, "canary")
+h = newhome()
+put(h, SB, "claude", json.dumps(brief(goal="$(touch %s)" % canary, now="`touch %s`" % canary, next="%s%n")))
+_, e, _ = one(h, SB, "claude")
+res("§303(27) $(...), backticks and printf directives in fields come back verbatim and nothing is run", e["fields"]["goal"] == "$(touch %s)" % canary and e["fields"]["now"] == "`touch %s`" % canary and e["fields"]["next"] == "%s%n" and not os.path.exists(canary), e)
+
+# (28) no node
+h = newhome()
+put(h, SB, "claude", json.dumps(brief(goal=TOKEN)))
+d = os.path.join(h, "sandboxes", SB, "brief")
+os.symlink(tokfile, os.path.join(d, "codex.json"))
+os.mkfifo(os.path.join(d, "gemini.json"))
+rc, out, err, secs = run(h, ["--print-briefs", "--json"], path=NONODE)
+els = {e["agent"]: e for e in doc(out)["briefs"]}
+res("§303(28) with no node on PATH every present file (a link and a FIFO included) is reason no_parser with mtime null, exit 0, nothing read",
+    rc == 0 and sorted(els) == ["claude", "codex", "gemini"] and all(refused(e, "no_parser", True) for e in els.values()) and TOKEN not in out.decode() and secs < 5, els)
+
+# (29) node stalls, exits 2, prints garbage
+h = newhome()
+put(h, SB, "claude", json.dumps(brief()))
+put(h, SB, "codex", json.dumps(brief()))
+rc, out, err, secs = run(h, ["--print-briefs", "--json"], extra={"S303_MODE": "stall", "_SANDY_TEST_BRIEF_BOUND": "2"})
+els = doc(out)["briefs"]
+res("§303(29a) a node that stalls: every candidate is reader_failed, exit 0, back in under 8 s (%.1f s)" % secs, rc == 0 and len(els) == 2 and all(refused(e, "reader_failed", True) for e in els) and secs < 8, els)
+rc, out, err, secs = run(h, ["--print-briefs", "--json"], extra={"S303_MODE": "exit2"})
+els = doc(out)["briefs"]
+res("§303(29b) a node that exits 2: every candidate is reader_failed", rc == 0 and len(els) == 2 and all(refused(e, "reader_failed", True) for e in els), els)
+rc, out, err, secs = run(h, ["--print-briefs", "--json"], extra={"S303_MODE": "garbage"})
+els = doc(out)["briefs"]
+res("§303(29c) a node that prints garbage, a line for an unsent index and a bad line for a sent one: every sent index is reader_failed and the garbage is in no output",
+    rc == 0 and len(els) == 2 and all(refused(e, "reader_failed", True) for e in els) and b"garbage" not in out and b"notjson" not in out and b'"x"' not in out, out[:200])
+
+# (30)/(31) discovery
+cf = {c["name"]: c for c in sch["cli_flags"]}
+pb = cf.get("--print-briefs")
+res("§303(30) --print-schema's cli_flags has --print-briefs, sub_options exactly [--json, --workspace], a description naming --json; --workspace's description names --print-briefs",
+    pb is not None and pb["sub_options"] == ["--json", "--workspace"] and "--json" in pb["description"] and "--print-briefs" in cf["--workspace"]["description"], pb)
+rc, out, err, _ = run(newhome(), ["--help"])
+res("§303(31) --help has a left-column --print-briefs entry", any(l.startswith("  --print-briefs ") for l in out.decode().splitlines()))
+
+# (12) no Docker call, no lock directory, no stray process
+dk = os.path.join(LOG, "docker")
+res("§303(12a) no run of this section called docker (the stub never logged a call)", not os.path.isdir(dk) or not os.listdir(dk), os.listdir(dk) if os.path.isdir(dk) else "")
+locks = []
+for hh in os.listdir(WORK):
+    sbd = os.path.join(WORK, hh, "sandboxes")
+    if os.path.isdir(sbd):
+        locks += [n for n in os.listdir(sbd) if n.startswith(".")]
+res("§303(12b) no run created a $SANDY_HOME/sandboxes/.<name>.lock", not locks, locks)
+left = subprocess.run(["ps", "-axo", "args"], capture_output=True).stdout.decode().splitlines()
+res("§303(12c) no stalled stand-in (sleep 603) from this section is still alive", not [l for l in left if l.strip() == "sleep 603"], [l for l in left if "sleep 603" in l][:3])
+
+# docs (D1, D2)
+def rd(n):
+    return open(os.path.join(REPO, n), encoding="utf-8").read()
+spec, intro = rd("SPECIFICATION.md"), rd("SPEC_INTROSPECTION.md")
+guide = rd("docs/guide/daemon.md") + rd("docs/guide/configuration.md")
+reasons = [l.split("=", 1)[1].strip().strip('"') for l in open(SANDY, encoding="utf-8") if l.startswith("_SANDY_BRIEF_REASONS=")][0].split()
+c11 = spec[spec.index("C.11 "):] if "C.11 " in spec else ""
+c11 = c11[:c11.find("\n## ", 10)] if "\n## " in c11[10:] else c11
+need = ["goal", "needs_you_text", "done", "now", "next", "updated_at", "needs_you", '"v"', "nothing", "blocking", "when_convenient", "300", "1000", "8192",
+        "MUST ignore unknown members", "uid"] + reasons
+miss = [n for n in need if n not in c11]
+res("§303(D1a) SPECIFICATION.md has Appendix C.11 naming the file members, the three needs_you values, the caps, every reason in _SANDY_BRIEF_REASONS, the unknown-member rule and the shared-uid caveat", bool(c11) and not miss, miss)
+res("§303(D1b) SPECIFICATION.md has the Introspection-table row, the host-side path contract entry and brief_dir in C.9",
+    "| `--print-briefs --json" in spec and "/opt/sandy/brief" in spec and spec.count("brief_dir") >= 3, spec.count("brief_dir"))
+res("§303(D1c) SPEC_INTROSPECTION.md has the --print-briefs section and a 2.17.0 (#744) versioning bullet; docs/guide/daemon.md and configuration.md mention --print-briefs",
+    "### `--print-briefs" in intro and "`2.17.0` (#744)" in intro and "`--print-briefs`" in intro and rd("docs/guide/daemon.md").count("--print-briefs") >= 1 and rd("docs/guide/configuration.md").count("--print-briefs") >= 1)
+leak = [n for n in ["sandy", "SPECIFICATION.md", "SPEC_INTROSPECTION.md"] + ["docs/guide/" + x for x in sorted(os.listdir(os.path.join(REPO, "docs/guide"))) if x.endswith(".md")]
+        if any(w in rd(n).lower() for w in ("tidepool", "sitrep"))]
+res("§303(D2) no file among sandy, SPECIFICATION.md, SPEC_INTROSPECTION.md and docs/guide names a consumer (tidepool, sitrep)", not leak, leak)
+open(OUTF, "w").write("\n".join(RESULTS) + "\n")
+PYEOF
+mkdir -p "$_S303_D/w"
+_S303_RC=0
+( for _v in $(compgen -e); do case "$_v" in SANDY_*|S303_*) unset "$_v" ;; esac; done
+  S303_SANDY="$SCRIPT" S303_SCHEMA="$_SCHEMA_CACHE" python3 -I "$_S303_D/drive.py" "$_S303_D/w" "$_S303_D/results" ) >"$_S303_D/drive.out" 2>&1 </dev/null || _S303_RC=$?
+check "§303(0) the driver ran every case to its end (rc $_S303_RC)" \
+    bash -c '[ "$1" = 0 ] && [ "$(grep -c . "$2")" -gt 40 ] || { tail -20 "$3"; exit 1; }' _ "$_S303_RC" "$_S303_D/results" "$_S303_D/drive.out"
+while IFS=$'\t' read -r _S303_ST _S303_DESC _S303_DET; do
+    [ -n "$_S303_DESC" ] || continue
+    if [ "$_S303_ST" = skip ]; then skip "$_S303_DESC ($_S303_DET)"; continue; fi
+    check "$_S303_DESC" bash -c '[ "$1" = ok ] || { printf "%s\n" "$2"; exit 1; }' _ "$_S303_ST" "$_S303_DET"
+done < "$_S303_D/results"
+chmod -R u+w "$_S303_D" 2>/dev/null || true
+rm -rf "$_S303_D"
+unset _S303_D _S303_RC _S303_ST _S303_DESC _S303_DET _v
 echo ""
 
 # BEGIN SUMMARY

@@ -45,7 +45,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 25 | `sandy --restore-sessions`: start the recorded sessions again and take over unsupervised containers | #732 | 22, 23, 24 | done |
 | — | **Stop:** the operator released 2.16.0 and bumped `build` to `2.17.0-dev`. Steps 26 to 29 are additive and ship in **2.17.0** (D30) | | | |
 | 26 | `selected.json` is a published contract, and records removed sandboxes | #740 | — | done |
-| 27 | `sandy --print-briefs`: agent-written status briefs through a sandy-owned contract | #744 | — | todo |
+| 27 | `sandy --print-briefs`: agent-written status briefs through a sandy-owned contract | #744 | — | done |
 | 28 | `sandy-brief`: an in-container helper that stamps and writes the agent's status brief | #745 | 27 | todo |
 | 29 | Unprompted status briefs: the brief skill by default, kept current in bypassPermissions sessions | #746 | 27, 28 | todo |
 

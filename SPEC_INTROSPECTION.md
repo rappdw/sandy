@@ -46,6 +46,8 @@ Four flags added to sandy's existing flat CLI (matching the `--print-protected-p
 | `--print-version` | Machine-readable version probe (`schema_version`, `version`, `commit`, `full_version`) | nothing on disk | stdout |
 | `--approvals [--workspace PATH]` (2.7.0) | What each launch approval gate would decide for a workspace; grants nothing | the workspace's `.sandy/`, `$SANDY_HOME/approvals/`, the symlink list | stdout + exit code |
 
+`--print-briefs --json [--workspace PATH]` (2.17.0, #744) is a further flag in the same family with its own document and its own exit codes (`0` including with no briefs; `1` on a usage error or when `$SANDY_HOME/sandboxes` cannot be listed); it is described under `### --print-briefs` below.
+
 All four:
 - Emit exactly one JSON document to stdout; diagnostics go to stderr only. See "Stream contract (guaranteed, 1.7.0)" below for the precise, test-pinned guarantee.
 - Are non-interactive (no TTY required, no prompts)
@@ -1400,6 +1402,28 @@ Every config key in `--print-schema` carries a `type` from this closed set, and 
 
 **A new type is an additive change** and does not move `schema_version`. A consumer that meets a `type` it does not know must render it by its `base_type`: a text input for `string`, a toggle for `bool`, a number for `int`. That rule is why `base_type` exists. A consumer that switched on `type` alone with no default branch broke on the first `path` field it met.
 
+### `--print-briefs --json [--workspace PATH]` (2.17.0, #744)
+
+`sandy --print-briefs --json` prints what each agent says it is working on, read from the brief directory each sandbox mounts at `/opt/sandy/brief` (Appendix C.11 of `SPECIFICATION.md` is the format an agent writes and the full reader contract). Filesystem and node only: no Docker, no lock, no configuration. `--json` is required (without it: an error, exit 1, nothing on stdout). `--workspace PATH` (or `--workspace=PATH`) limits it to that workspace's sandbox.
+
+```json
+{"schema_version":4,"briefs":[{"sandbox":"web-1a2b3c4d","agent":"claude","session":"web-1a2b3c4d","updated_at":"2026-12-23T14:00:00Z","mtime":"2026-12-23T14:00:01Z","needs_you":"blocking","fields":{"goal":"...","needs_you_text":"...","done":"...","now":"...","next":"..."},"truncated":false},{"sandbox":"web-1a2b3c4d","agent":"codex","session":"web-1a2b3c4d","updated_at":null,"mtime":"2026-12-23T13:00:00Z","needs_you":null,"fields":{"goal":null,"needs_you_text":null,"done":null,"now":null,"next":null},"truncated":false,"reason":"not_json"}]}
+```
+
+| member | value |
+|---|---|
+| `sandbox` | the sandbox name (`sandboxes[].name` in `--print-state`) |
+| `agent` | one of the names in `--print-schema`'s `agents[]` |
+| `session` | the session the brief belongs to; today always equal to `sandbox` (one session per sandbox) |
+| `updated_at` | the file's own `updated_at` when it is a UTC `YYYY-MM-DDTHH:MM:SSZ` string, else `null` |
+| `mtime` | the file's modification time, UTC seconds; `null` when the file was never opened |
+| `needs_you` | `"nothing"`, `"blocking"`, `"when_convenient"`, or `null` (unknown) |
+| `fields` | `goal`, `needs_you_text`, `done`, `now`, `next`: each a string or `null` |
+| `truncated` | `true` when any text was cut |
+| `reason` | present only when the file could not be used (`link`, `not_regular_file`, `unreadable`, `too_large`, `not_json`, `not_object`, `unsupported_version`, `no_parser`, `reader_failed`); a consumer MUST accept a value it does not know |
+
+Every text field is well-formed UTF-8 with no control characters, at most 300 bytes per field and 1000 per brief. The text is what the agent claims: display it, never act on it. Exit `0` on success (including `"briefs":[]`); `1` on a usage error (no `--json`, an unknown argument, `--workspace` without a value or naming no directory) or when `$SANDY_HOME/sandboxes` exists but cannot be listed, with one `[sandy] ERROR:` line on stderr and nothing on stdout. A sandbox whose `brief` is a link or not a directory is skipped with a `[sandy] WARN:` line on stderr. `--print-state` carries no agent-written text and is unchanged.
+
 ## Known consumers
 
 Tools known to read sandy's machine-readable output. A consumer joins this list by opening an issue in rappdw/sandy that says what it reads. **The list is a courtesy, not a guarantee to every user:** sandy is public, and unlisted tools are not protected by anything here beyond the rules in "Schema versioning" below.
@@ -1414,6 +1438,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 
 ## Schema versioning
 
+- **`2.17.0` (#744):** additive, so `schema_version` stays `4`. `sandy --print-briefs --json` is a new output (see its section above), `cli_flags` gains the entry `--print-briefs` with `sub_options` `["--json", "--workspace"]`, the `--workspace` description names it, and the session marker (`/etc/sandy-session.json`) gains `brief_dir` (right after `agents`; always present from 2.17.0, never `null`). `--print-state` is unchanged and still carries no agent-written text.
 - **`2.17.0` (#740):** additive, so `schema_version` stays `4` and `selected.json`'s own `schema` stays `1`. `selected.json` is documented as a published contract (see "Feature selection record" above) and gains the member `removed`. `--print-state` and `--print-schema` are unchanged.
 - **`2.16.0` (#732):** additive, so `schema_version` stays `4`. `sandy --restore-sessions --json` is a new output (see its section above), and `cli_flags` gains the entry `--restore-sessions` with `sub_options` `["--dry-run","--json","--yes"]`.
 - **`2.16.0` (#731):** additive, so `schema_version` stays `4`. `sandy --stop-all --json` is a new output (see its section above), and the `cli_flags` entry `--stop-all` gains `--json` in `sub_options` (and in its description).
