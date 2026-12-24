@@ -83,7 +83,9 @@ There is no `to` field, so there is nothing to police and nothing to allowlist. 
 
 Sandy writes `selected.json` beside the manifest at every launch and every removal: the slugs currently selected, and for a candidate that was not, which pattern excluded it.
 
-It exists because the router **executes nothing** — no subprocess, no dependencies, which is the basis of its claim to be a trusted runtime. Running `sandy --print-state` to learn membership would invert the trust direction between the repositories. A file it reads does not.
+It exists because a consumer that executes nothing (no subprocess) cannot run `sandy --print-state`, so sandy writes a file it can read.
+
+As of 2.17.0 (#740) the file is a published contract (SPECIFICATION.md Appendix C.10) and gains a member, `removed`: `{slug, at}` for each sandbox `sandy --remove-sandbox` started removing, kept 30 days. A slug comes back when a workspace is recreated at the same path, so a feature that keeps per-slug state needs to learn that the sandbox it knew is gone.
 
 **It is last-launch data for the agent dimension, necessarily.** Selection depends on the agent *this launch runs*, so for a sandbox that is not running the answer is unknowable rather than merely stale. That caveat has been misread here three times (`agents`, `handoff_enabled`, `handoff.state`), so it is **stated in the file itself** — a `note` field plus the launch timestamp — not left to the reader. `--print-state` reports the same data with the same caveat.
 
@@ -93,7 +95,7 @@ It exists because the router **executes nothing** — no subprocess, no dependen
 
 ### D8 — `--remove-sandbox` destroys `instances/<slug>/`
 
-It is per-sandbox state and the command already enumerates what it will destroy. It is **named in the plan**, like `relay-bin/relay` and each `agent-args.<agent>`.
+It is per-sandbox state and the command already enumerates what it will destroy. It is **named in the plan**, like `relay-bin/relay` and each `agent-args.<agent>`; the plan also counts the files a non-empty tree holds (`N files will be destroyed`) and says the removal is recorded in the feature's `selected.json`. The `removed` entry (D6) is written **before** the sandbox directory, the instance tree or the selection record is deleted, so a removal that stops partway still leaves it; if it cannot be written the removal refuses (exit 1, nothing of that sandbox deleted). (2.17.0, #740)
 
 `--reset-sandbox` leaves it alone: the instance tree is feature state under `$SANDY_HOME`, in the same class as `relay-bin/` and `.handoff-enabled`, which a reset preserves.
 
@@ -159,6 +161,7 @@ Assert the property, never the presence of a mechanism; mutation-test every guar
 - `--remove-sandbox` names `instances/<slug>/` in its plan and destroys it; `--reset-sandbox` preserves it.
 - With both `entry` and `relay-bin/relay`, the slot runs and the notice names it.
 - `selected.json` carries its `note` and timestamp; a hand-edited copy is overwritten at the next launch.
+- `--remove-sandbox` records each removed sandbox in `selected.json`'s `removed` before deleting anything of it (2.17.0, #740).
 
 ## 8. Out of scope
 

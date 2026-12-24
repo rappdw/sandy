@@ -61,6 +61,8 @@ sandy --print-state | jq '.sandboxes[] | {name, features, feature_problems}'
 
 and `$SANDY_HOME/features/<name>/selected.json` says the same thing for tools that cannot run sandy.
 
+`selected.json` is a published contract (2.17.0): `selected` and `not_selected` say what the last launch of each sandbox resolved to, and `removed` lists the sandboxes `sandy --remove-sandbox` started removing (`{slug, at}`, UTC, kept 30 days, written before anything of the sandbox is deleted). The same slug can be in `removed` and `selected` at once, when a workspace was recreated at the same path: compare the `at` values. A reader must ignore members it does not know. The file never holds a workspace path. `sandy --remove-sandbox` lists, for each feature, how many files its instance tree holds before it deletes them.
+
 **`agent_args` wires the agent, not just the files** (2.1.0). Mounting a config does not make the agent read it; these are passed to the agent at launch, per agent, straight from the `:ro` payload — so a feature needs no write into the sandbox and leaves nothing behind when you remove it.
 
 A manifest is **all-or-nothing**: an unknown key, an unknown agent name, or a token containing a space refuses the whole file, and that feature's mounts and exports do not happen either. So before a tool writes `agent_args` into a manifest, it should check that the host accepts it — by membership, never by version number:

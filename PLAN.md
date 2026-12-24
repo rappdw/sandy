@@ -43,6 +43,7 @@ true when the step is done. How to build it is the planner's job, written to
 | 23 | `sandy --restart --workspace P`: restart one daemon session with its recorded agent | #730 | 20, 21 | done |
 | 24 | `--stop-all` records the sessions it stopped | #731 | 21 | done |
 | 25 | `sandy --restore-sessions`: start the recorded sessions again and take over unsupervised containers | #732 | 22, 23, 24 | done |
+| 26 | `selected.json` is a published contract, and records removed sandboxes | #740 | — | done |
 
 Status is `todo` or `done`. A step inserted later takes a letter suffix (`04a`) so
 existing numbers never move. Only the operator adds a row.
@@ -75,6 +76,7 @@ issues listed here; every other step says `Part of #N`.
 | 23 | #730 | #702 |
 | 24 | #731 | #702 |
 | 25 | #732, #702 | |
+| 26 | #740 | |
 
 ## Decisions
 
@@ -1072,3 +1074,40 @@ D25).
 - **Tests:** restore order and exit codes, a missing workspace, a pending
   approval, and the take-over of a container with a dead `sandy.daemon_pid`,
   against the `docker` stub.
+
+---
+
+## Step 26: `selected.json` is a published contract, and records removed sandboxes (#740)
+
+**Goal.** A feature can tell that one of its sandboxes was removed for good, not just
+unselected at its last launch, so a feature that keeps per-slug state can retire it
+before a recreated workspace reuses the slug. Added by the operator on 2026-12-23
+after design work with the maintainers of a feature that keeps per-slug state. Which release it ships in is the operator's
+call; D23 is unchanged.
+
+**Acceptance.**
+- **Contract:** `$SANDY_HOME/features/<f>/selected.json` is documented as a
+  contract (SPECIFICATION.md's JSON-schema appendix and SPEC_INTROSPECTION.md):
+  `schema` (stays `1`), `note`, `selected` (`slug`, `at`), `not_selected`
+  (`slug`, `why`, `at`), and the rule that readers MUST ignore unknown members.
+  Readers are not required to read `schema`.
+- **`removed`:** `[{"slug", "at"}]`, `at` the UTC time the removal STARTED, in the
+  same format as `at` on `selected` entries; no workspace path. Written by
+  `--remove-sandbox` (every selector, `--orphans` included) for each feature whose
+  selection record or instance tree names the slug, BEFORE the instance tree is
+  deleted, with the file replaced atomically. Kept when a later launch selects the
+  slug again; the contract says a slug in both `removed` and `selected` is normal.
+  Entries older than 30 days are dropped at the next write. `--reset-sandbox` and
+  `--dry-run` write nothing.
+- **Plan warning:** the removal plan's per-feature note says how many files a
+  non-empty instance tree holds ("N files will be destroyed").
+- **Generic:** nothing names a consumer (CLAUDE.md consumer boundary); provenance
+  ("requested in #740") is fine.
+- **Listed:** SPECIFICATION.md (`--remove-sandbox` row and the appendix),
+  SPEC_INTROSPECTION.md (contract and a versioning bullet: additive),
+  docs/design/FEATURE-MANIFEST.md (D6, D8), docs/guide/features.md.
+- **Tests:** each criterion, including a crash between the entry and the deletion
+  leaving the entry, the keep-on-reselection rule, the 30-day expiry, and the file
+  count; mutation-test the write-before-delete order and the keep-on-reselection
+  rule.
+

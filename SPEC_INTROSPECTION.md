@@ -1370,6 +1370,18 @@ Not a flag on this list — it is read from live tmux state **inside** the conta
 
 Reading identity from `pane_index`, a scrollback marker, or the pane title is unsupported and unreliable for the reasons in SPECIFICATION.md; read the pane option. **Not a security boundary**: a process inside the session can rewrite or clear the option, and the worst that buys it is stopping delivery within its own sandbox — it can never redirect delivery elsewhere. A property test pins the contract in `test/run-tests.sh` §171.
 
+## Feature selection record: `selected.json` (stable, 2.17.0, #740)
+
+Like the in-container pane identity, this is not a flag on this list. `$SANDY_HOME/features/<f>/selected.json` is a file sandy writes for a host tool that executes nothing (so it cannot run `--print-state`), and as of 2.17.0 it is a **published contract**. Its shape, members and the seven rules are in `SPECIFICATION.md` Appendix C.10; the parts a reader depends on:
+
+- `schema` is `1`. It moves only for a change that is not additive. A reader need not read it.
+- Members: `schema`, `note`, `selected[]` (`{slug, at}`), `not_selected[]` (`{slug, why, at}`) and, since 2.17.0, `removed[]` (`{slug, at}`).
+- **Readers MUST ignore members they do not know**, at the top level and inside entries. A sandy older than 2.17.0 has no `removed`; one that has it always writes it, `[]` when empty.
+- `removed[]` says `sandy --remove-sandbox` started removing that sandbox at `at` (UTC), and the feature's selection record or instance tree named it then. The entry is written before anything of the sandbox is deleted, kept 30 days, and one per slug (the latest removal).
+- A slug in both `removed` and `selected` (or `not_selected`) is normal: a workspace recreated at the same path gets the same slug. Compare the two `at` values.
+- The file carries no workspace path. Sandy alone writes it, atomically; `.selected/` and `.removed/` beside it are private.
+- A selected sandbox's agent dimension is unknowable for a sandbox that is not running (see `sandboxes[].features` above): `selected.json` is last-launch data.
+
 ## Config field types
 
 Every config key in `--print-schema` carries a `type` from this closed set, and (since 2.8.0) a `base_type` derived from it:
@@ -1402,6 +1414,7 @@ Tools known to read sandy's machine-readable output. A consumer joins this list 
 
 ## Schema versioning
 
+- **`2.17.0` (#740):** additive, so `schema_version` stays `4` and `selected.json`'s own `schema` stays `1`. `selected.json` is documented as a published contract (see "Feature selection record" above) and gains the member `removed`. `--print-state` and `--print-schema` are unchanged.
 - **`2.16.0` (#732):** additive, so `schema_version` stays `4`. `sandy --restore-sessions --json` is a new output (see its section above), and `cli_flags` gains the entry `--restore-sessions` with `sub_options` `["--dry-run","--json","--yes"]`.
 - **`2.16.0` (#731):** additive, so `schema_version` stays `4`. `sandy --stop-all --json` is a new output (see its section above), and the `cli_flags` entry `--stop-all` gains `--json` in `sub_options` (and in its description).
 - **`2.16.0` (#730):** additive, so `schema_version` stays `4`. `sandy --restart --json` is a new output (see its section above), and `cli_flags` gains the entry `--restart` with `sub_options` `["--json","--workspace"]`; the `--workspace` description names `--restart` among the flags that honor it.

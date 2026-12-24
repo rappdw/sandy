@@ -2348,10 +2348,10 @@ _sandy_fm_dest() {
 }
 
 # --- selected.json (D6) -----------------------------------------------------
-# The router executes nothing -- no subprocess, no dependencies, which is the
-# basis of its claim to be a trusted runtime. Running `sandy --print-state` to
-# learn membership would invert the trust direction between the repositories,
-# so sandy writes a file instead and the router reads it.
+# A consumer that executes nothing (no subprocess) cannot run
+# `sandy --print-state` to learn membership, so sandy writes a file it can
+# read. The file is a published contract (SPECIFICATION.md Appendix C.10,
+# SPEC_INTROSPECTION.md; 2.17.0, #740).
 #
 # STATE IS PER-SLUG FILES, RENDERED. Each launch writes one tiny record under
 # .selected/<slug>; selected.json is re-rendered from that directory with
@@ -2423,8 +2423,38 @@ _sandy_fm_forget() {
     # it works with no parser on the host.
     rm -f "$1/.selected/$2" 2>/dev/null || true
 }
+# A removal record outlives the sandbox and any later launch of the same slug
+# (a workspace recreated at the same path gets the same slug); it is dropped
+# at the next write of that feature's selected.json once it is this old.
+_SANDY_FM_REMOVED_TTL=2592000
+_sandy_fm_mark_removed() {
+    # $1 = feature dir (canonical), $2 = slug, $3 = epoch seconds (digits),
+    # $4 = ISO-8601 UTC. Writes $1/.removed/<slug> = "<epoch>\t<iso>\n".
+    # Returns 0 when written, 1 otherwise. Never writes through a link: a
+    # linked .removed is refused, a linked destination is replaced, and a
+    # directory at the destination is refused (mv -f would move INTO it).
+    local _d="$1/.removed" _t
+    [ -L "$_d" ] && return 1
+    if [ ! -d "$_d" ]; then
+        mkdir "$_d" 2>/dev/null || return 1
+    fi
+    { [ -d "$_d" ] && [ ! -L "$_d" ]; } || return 1
+    _t="$_d/.$2.tmp.$$"
+    printf '%s\t%s\n' "$3" "$4" > "$_t" 2>/dev/null || { rm -f "$_t" 2>/dev/null; return 1; }
+    if [ -L "$_d/$2" ]; then
+        rm -f "$_d/$2" 2>/dev/null || { rm -f "$_t" 2>/dev/null; return 1; }
+    elif [ -d "$_d/$2" ]; then
+        rm -f "$_t" 2>/dev/null; return 1
+    fi
+    mv -f "$_t" "$_d/$2" 2>/dev/null || { rm -f "$_t" 2>/dev/null; return 1; }
+    return 0
+}
 _sandy_fm_render_selected() {
+    # $1 = feature dir; $2 = "strict" to return 1 when selected.json could not
+    # be published (the default returns 0 on every failure, so a launch never
+    # stops on it).
     local _fdir="$1" _d="$1/.selected" _f _slug _why _at _sel="" _not="" _line
+    local _rem="" _rd="$1/.removed" _re _rt _now
     [ -d "$_fdir" ] || return 0
     if [ -d "$_d" ]; then
         for _f in "$_d"/*; do
@@ -2442,13 +2472,36 @@ _sandy_fm_render_selected() {
             fi
         done
     fi
+    # removed: one file per slug, "<epoch>\t<iso>". Expired or malformed
+    # records are deleted here; an epoch in the future is kept.
+    _now="${EPOCHSECONDS:-}"
+    case "$_now" in ''|*[!0-9]*) _now="$(date -u +%s 2>/dev/null || true)" ;; esac
+    case "$_now" in ''|*[!0-9]*) _now="" ;; esac
+    if [ -d "$_rd" ] && [ ! -L "$_rd" ]; then
+        for _f in "$_rd"/*; do
+            { [ -f "$_f" ] && [ ! -L "$_f" ]; } || continue
+            _slug="${_f##*/}"
+            IFS= read -r _line < "$_f" || _line=""
+            _re="${_line%%	*}"; _rt="${_line#*	}"
+            case "$_re" in ''|*[!0-9]*) rm -f "$_f" 2>/dev/null || true; continue ;; esac
+            if [ "$_rt" = "$_line" ]; then rm -f "$_f" 2>/dev/null || true; continue; fi
+            if [ -n "$_now" ] && [ $(( _now - _re )) -gt "$_SANDY_FM_REMOVED_TTL" ]; then
+                rm -f "$_f" 2>/dev/null || true
+                continue
+            fi
+            _rem="$_rem${_rem:+,}
+    {\"slug\": \"$(_sandy_fm_jesc "$_slug")\", \"at\": \"$(_sandy_fm_jesc "$_rt")\"}"
+        done
+    fi
     {
         printf '{\n'
         printf '  "schema": 1,\n'
-        printf '  "note": "Written by sandy at each launch and removal. An entry records what the LAST LAUNCH of that sandbox resolved to. Selection depends on the agents a launch runs, so for a sandbox that is not currently running the agent dimension is UNKNOWABLE rather than merely stale -- a sandbox absent from both lists has simply not been launched since this feature was configured. Use the slug dimension for orphan checks; an instance directory exists only because a launch was selected.",\n'
+        printf '  "note": "Written by sandy at each launch and removal. An entry records what the LAST LAUNCH of that sandbox resolved to. Selection depends on the agents a launch runs, so for a sandbox that is not currently running the agent dimension is UNKNOWABLE rather than merely stale -- a sandbox absent from both lists has simply not been launched since this feature was configured. Use the slug dimension for orphan checks; an instance directory exists only because a launch was selected. An entry in removed records that sandy --remove-sandbox started removing that sandbox at its at (UTC), before deleting anything; it is kept for 30 days whatever later launches do, so the same slug can also appear in selected or not_selected after a workspace at the same path is launched again: compare the at values.",\n'
         printf '  "selected": [%s%s],\n' "$_sel" "${_sel:+
   }"
-        printf '  "not_selected": [%s%s]\n' "$_not" "${_not:+
+        printf '  "not_selected": [%s%s],\n' "$_not" "${_not:+
+  }"
+        printf '  "removed": [%s%s]\n' "$_rem" "${_rem:+
   }"
         printf '}\n'
     # #329: the temp name is PER-PROCESS. A fixed name was atomic against a
@@ -2460,9 +2513,12 @@ _sandy_fm_render_selected() {
     # $$ is the same uniqueness token the network naming uses (sandy_net_$$).
     # The temp is removed on the failure path so a dead launch does not leave
     # one per pid behind.
-    } > "$_fdir/selected.json.tmp.$$" 2>/dev/null || { rm -f "$_fdir/selected.json.tmp.$$" 2>/dev/null; return 0; }
-    mv -f "$_fdir/selected.json.tmp.$$" "$_fdir/selected.json" 2>/dev/null \
-        || rm -f "$_fdir/selected.json.tmp.$$" 2>/dev/null || true
+    } > "$_fdir/selected.json.tmp.$$" 2>/dev/null || { rm -f "$_fdir/selected.json.tmp.$$" 2>/dev/null; [ "${2:-}" = "strict" ] && return 1; return 0; }
+    if ! mv -f "$_fdir/selected.json.tmp.$$" "$_fdir/selected.json" 2>/dev/null; then
+        rm -f "$_fdir/selected.json.tmp.$$" 2>/dev/null || true
+        [ "${2:-}" = "strict" ] && return 1
+    fi
+    return 0
 }
 
 # --- Applying a feature to a launch (2.0.0) ---------------------------------
@@ -12683,7 +12739,17 @@ if [[ "${1:-}" == "--remove-sandbox" ]]; then
             [ -d "$_rms_ft" ] || continue
             [ -e "${_rms_ft}instances/$_rms_n" ] || [ -e "${_rms_ft}.selected/$_rms_n" ] || continue
             _rms_ft="${_rms_ft%/}"
-            printf '    NOTE: feature %s: its instance tree and selection record for this sandbox will be destroyed.\n' "${_rms_ft##*/}"
+            _rms_nf=0
+            if [ -d "${_rms_ft}/instances/$_rms_n" ] && [ ! -L "${_rms_ft}/instances/$_rms_n" ]; then
+                _rms_nf="$(find "${_rms_ft}/instances/$_rms_n" -type f 2>/dev/null | wc -l | tr -d ' ')" || _rms_nf=0
+                _rms_nf="${_rms_nf:-0}"
+            fi
+            if [ "$_rms_nf" -ge 1 ] 2>/dev/null; then
+                _rms_nfs="files"; [ "$_rms_nf" -eq 1 ] && _rms_nfs="file"
+                printf '    NOTE: feature %s: its instance tree (%s %s will be destroyed) and selection record for this sandbox will be destroyed; the removal is recorded in its selected.json.\n' "${_rms_ft##*/}" "$_rms_nf" "$_rms_nfs"
+            else
+                printf '    NOTE: feature %s: its instance tree and selection record for this sandbox will be destroyed; the removal is recorded in its selected.json.\n' "${_rms_ft##*/}"
+            fi
         done
         for _rms_aa in "$_rms_dir"/agent-args.*; do
             [ -e "$_rms_aa" ] || continue
@@ -12761,6 +12827,37 @@ if [[ "${1:-}" == "--remove-sandbox" ]]; then
         # not follow symlinks met during the walk (GNU and BSD default -P), and
         # it runs on the canonical path the containment check just verified.
         chmod -R u+w "$_rms_real_dir" 2>/dev/null || true
+        # #740: record the removal in each feature's selected.json BEFORE
+        # anything of this sandbox is deleted, so a removal that stops partway
+        # still leaves the fact. One instant per sandbox. If it cannot be
+        # recorded, delete nothing: re-running after the cause is fixed
+        # completes the removal.
+        _rms_now="$(date -u '+%s %Y-%m-%dT%H:%M:%SZ' 2>/dev/null)" || _rms_now=""
+        _rms_ep="${_rms_now%% *}"; _rms_iso="${_rms_now#* }"
+        case "$_rms_ep" in ''|*[!0-9]*) _rms_ep="" ;; esac
+        case "$_rms_iso" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+            *) _rms_ep="" ;;
+        esac
+        if [ -z "$_rms_ep" ]; then
+            error "--remove-sandbox: cannot read the clock to record the removal of $_rms_n; nothing of $_rms_n was removed."
+            exit 1
+        fi
+        for _rms_ft in "$_rms_home_sb/../features"/*/; do
+            [ -d "$_rms_ft" ] || continue
+            _rms_ft="${_rms_ft%/}"
+            _rms_ft_real="$(cd "$_rms_ft" 2>/dev/null && pwd -P)" || continue
+            case "$_rms_ft_real" in
+                "$_rms_real_sb"/*|"$_rms_real_sb") continue ;;   # never inside sandboxes/
+            esac
+            [ -e "$_rms_ft_real/instances/$_rms_n" ] || [ -e "$_rms_ft_real/.selected/$_rms_n" ] || continue
+            if ! { _sandy_fm_mark_removed "$_rms_ft_real" "$_rms_n" "$_rms_ep" "$_rms_iso" \
+                    && _sandy_fm_render_selected "$_rms_ft_real" strict; }; then
+                error "--remove-sandbox: could not record the removal of $_rms_n in $_rms_ft_real/selected.json; nothing of $_rms_n was removed."
+                exit 1
+            fi
+        done
+        unset _rms_ft_real
         if ! rm -rf "$_rms_real_dir"; then
             error "--remove-sandbox: could not fully remove $_rms_dir."
             error "  Files there may belong to another user. Fix their ownership, then re-run this command."
