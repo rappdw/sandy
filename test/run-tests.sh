@@ -49155,7 +49155,7 @@ Write the brief with one Bash call that pipes one JSON object in sandy's brief f
     {"v": 1, "needs_you": "nothing", "goal": "...", "needs_you_text": null, "done": "...", "now": "...", "next": "..."}
     BRIEF
 
-`needs_you` is `nothing`, `blocking` or `when_convenient`; the five text fields are one line of plain text each. `sandy-brief` checks the object, stamps `updated_at`, and writes `<brief_dir>/<agent>.json`, where `brief_dir` is named in `/etc/sandy-session.json`. Use it rather than writing the file yourself. If it is missing or refuses, say so once and carry on.
+`needs_you` is `blocking` when your work is stopped until the operator answers (a question you are waiting on, a decision not yet locked, an approval you cannot go on without), however long they may take; `when_convenient` when nothing is stopped (you can keep working, or the work is done and only awaits review); otherwise `nothing`. The five text fields are one line of plain text each. `sandy-brief` checks the object, stamps `updated_at`, and writes `<brief_dir>/<agent>.json`, where `brief_dir` is named in `/etc/sandy-session.json`. Use it rather than writing the file yourself. If it is missing or refuses, say so once and carry on.
 EOF
 # _s307_run <name> <has-claude 0|1> <BRIEF> <DECIDE> <sitrep label> <skip> <act> [offline] [sitrep sha held]
 _s307_run() {
