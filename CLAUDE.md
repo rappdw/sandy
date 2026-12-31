@@ -141,7 +141,7 @@ Other macOS traps: `mktemp -d` returns a symlinked path, so canonicalize it (`D=
 - The gate is `bash test/run-tests.sh --host-only`. It must pass before and after every step.
 - The Decisions table in `PLAN.md` is the operator's, as are the security invariants and compatibility rules above and the records under `decisions/`. No agent changes them. No step starts while a row says `ASSUMED`.
 - A step never touches `.claude/`, `.github/` or `.gitmodules` (a workflow change is a patch file beside the step's plan, applied by the operator), never touches `main`, and publishes nothing outward.
-- Only the operator promotes `build` to `main`, with a merge commit, after a macOS run of the host suite. The loop runs on Linux, so macOS behaviour is always carried as unverified.
+- Only the operator promotes `build` to `main`, by a fast-forward push of a `build` commit whose CI has passed, after a macOS run of the host suite. The loop runs on Linux, so macOS behaviour is always carried as unverified.
 - The loop stops and asks on: a change to an operator decision, four failed verify rounds, a red or missing CI run, a host action, or a model's refusal.
 
 ## Subsystem pointers

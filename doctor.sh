@@ -237,9 +237,17 @@ if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
     ok "CLAUDE_CODE_OAUTH_TOKEN is set in the environment"
     _found_creds=1
 fi
-if [ -f "$HOME/.sandy/.secrets" ] && grep -qE '^(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN)=' "$HOME/.sandy/.secrets" 2>/dev/null; then
-    # shellcheck disable=SC2088  # a message telling the user where to look
-    ok "~/.sandy/.secrets contains a Claude credential"
+# macOS keeps the login in the Keychain, where a launch reads it. Existence
+# only: without -w or -g, security prints attributes, never the secret, and
+# does not prompt.
+if [ "$OS" = "macos" ] && command -v security >/dev/null 2>&1 \
+   && security find-generic-password -s "Claude Code-credentials" -a "$(whoami)" >/dev/null 2>&1; then
+    ok "Claude Code login found in the macOS Keychain (seeded fresh each launch)"
+    _found_creds=1
+fi
+_secrets="${SANDY_HOME:-$HOME/.sandy}/.secrets"
+if [ -f "$_secrets" ] && grep -qE '^(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN)=' "$_secrets" 2>/dev/null; then
+    ok "$_secrets contains a Claude credential"
     _found_creds=1
 fi
 if [ "$_found_creds" -eq 0 ]; then
