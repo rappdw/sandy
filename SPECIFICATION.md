@@ -146,6 +146,10 @@ All unrecognized arguments (including `-p "prompt"`, `--resume`, `--continue`) a
 
 Flags are parsed with a `while [ $# -gt 0 ]` loop with `shift`. Sandy's flags are consumed; everything else is collected into `REMAINING_ARGS` and forwarded to `claude`.
 
+**First-argument commands (2.18.0, #671).** The maintenance and introspection commands that are recognised only as the first argument (`--login`, `--list`, `--doctor`, `--gc`, `--exec`, ...) are refused anywhere later on the line (exit `1`, "must be the first argument: sandy --login ..."), before Docker is called; they used to be forwarded to the agent. `--version` and `--help` are not in this set, because the agents have them. After a `--`, these words are forwarded as before.
+
+**Invalid `SANDY_<AGENT>_AUTH` (2.18.0, #615).** For Gemini, Codex, OpenCode and Grok, a value outside the key's list is named in a warning and read as `auto`, before the agent's credentials are loaded and before the key is passed to the container (`_sandy_auth_mode_check`); Claude and Antigravity already did this. A value that does not look like a plain word is not printed. The workspace approval gate is unchanged: an invalid value from a workspace still differs from the host's, so it still needs approval.
+
 ---
 
 ## 2. Configuration System
@@ -1027,7 +1031,7 @@ This is defense-in-depth, not a fix — with the proxy off, raw-IP access (`curl
 
 | Setting | Mode (`mode` field in proxy config) | Egress policy | Workspace-config tiering |
 |---|---|---|---|
-| `SANDY_EGRESS=permissive` *(or unset)* | `permissive` (default) | Block private/LAN/link-local/CGNAT/`169.254.169.254` metadata and well-known DoH resolvers (below); allow all other internet. Resolve-then-check also defeats DNS rebinding. | **approval-gated** (downgrades a host-set strict, #371) |
+| `SANDY_EGRESS=permissive` *(or unset)* | `permissive` (default) | Block private/LAN/link-local/CGNAT/`169.254.169.254` metadata, (2.18.0, #701) Azure's host endpoint `168.63.129.16` and `0.0.0.0/8`, and well-known DoH resolvers (below); allow all other internet. Resolve-then-check also defeats DNS rebinding. | **approval-gated** (downgrades a host-set strict, #371) |
 | `SANDY_EGRESS=strict` | `strict` | Deny all except the built-in default allowlist + `SANDY_ALLOW_HOSTS`; fail closed. | passive-safe (strengthens) |
 | `SANDY_EGRESS=off` | — (proxy off) | Linux: legacy iptables. macOS: none. | approval-gated (weakens) |
 

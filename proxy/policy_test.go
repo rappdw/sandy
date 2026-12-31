@@ -39,12 +39,16 @@ func TestIsPrivateIP(t *testing.T) {
 		"fe80::1",       // IPv6 link-local
 		"fc00::1",       // IPv6 ULA
 		"0.0.0.0", "::", // unspecified
+		"0.1.2.3", "0.255.255.255", // the rest of 0.0.0.0/8
+		"168.63.129.16",                          // Azure WireServer
+		"::ffff:168.63.129.16", "::ffff:0.1.2.3", // IPv4-mapped
 	}
 	public := []string{
 		"8.8.8.8", "1.1.1.1", "140.82.112.3", // github
-		"2606:4700:4700::1111", // cloudflare v6
-		"100.63.255.255",       // just below CGNAT
-		"100.128.0.0",          // just above CGNAT
+		"2606:4700:4700::1111",                      // cloudflare v6
+		"100.63.255.255",                            // just below CGNAT
+		"100.128.0.0",                               // just above CGNAT
+		"168.63.129.15", "168.63.129.17", "1.0.0.0", // neighbours of the two above
 	}
 	for _, s := range private {
 		if !isPrivateIP(net.ParseIP(s)) {

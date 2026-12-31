@@ -179,8 +179,8 @@ func (p *Policy) dialOrDeny(host string, port int) (net.Conn, string) {
 
 // isPrivateIP reports whether ip is one we refuse in permissive mode: RFC1918,
 // IPv6 ULA, loopback, link-local (incl. 169.254.169.254 cloud metadata),
-// unspecified, or CGNAT (100.64.0.0/10). A nil/unparseable IP is treated as
-// unsafe.
+// unspecified and the rest of 0.0.0.0/8, CGNAT (100.64.0.0/10), or the Azure
+// host endpoint 168.63.129.16. A nil/unparseable IP is treated as unsafe.
 func isPrivateIP(ip net.IP) bool {
 	if ip == nil {
 		return true
@@ -189,9 +189,17 @@ func isPrivateIP(ip net.IP) bool {
 		ip.IsUnspecified() || ip.IsPrivate() {
 		return true
 	}
-	// CGNAT 100.64.0.0/10 (RFC 6598) — not covered by net.IP.IsPrivate.
-	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
-		return true
+	v4 := ip.To4() // also unwraps an IPv4-mapped IPv6 address
+	if v4 == nil {
+		return false
+	}
+	switch {
+	case v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127:
+		return true // CGNAT 100.64.0.0/10 (RFC 6598), not covered by net.IP.IsPrivate
+	case v4[0] == 0:
+		return true // "this network" (RFC 1122): on Linux 0.x.y.z can reach the local host
+	case v4.Equal(net.IPv4(168, 63, 129, 16)):
+		return true // Azure WireServer: a public-looking address that serves the VM's own configuration
 	}
 	return false
 }

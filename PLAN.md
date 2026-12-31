@@ -95,7 +95,7 @@ and the records under `decisions/`, are operator decisions too.
 | Id | Decision | Status |
 |---|---|---|
 | D1 | The gate is `bash test/run-tests.sh --host-only`, run inside the sandbox on Linux. | DECIDED 2026-12-07 (default, not challenged) |
-| D2 | Steps merge into `build` by squash. Only the operator promotes `build` to `main`: with a merge commit (not a squash, so each step keeps its commit), after the operator's own macOS run of the host suite at the head of `build`. | DECIDED 2026-12-07 (default, not challenged) |
+| D2 | Steps merge into `build` by squash. Only the operator promotes `build` to `main`: by a fast-forward push of a `build` commit whose CI has passed (`main` requires linear history, and each step keeps its commit; corrected 2026-12-31, #676), after the operator's own macOS run of the host suite at the head of `build`. | DECIDED 2026-12-07 (default, not challenged) |
 | D3 | CI is required: a step merges only when every workflow run for its head commit passed. Before the loop starts, the operator applies `steps/00-loop-setup.ci-on-build.patch`, so CI runs on pull requests to `build`. | DECIDED 2026-12-07 (default, not challenged) |
 | D4 | The planner and the verifier run on Opus, the implementer on Sonnet. | DECIDED 2026-12-07 (default, not challenged) |
 | D5 | A step never changes `SANDY_VERSION` or cuts a release. Only step 05 edits the README `## Deprecated` table, and only to add the `all` row. The operator does the version bumps D8 needs. | DECIDED 2026-12-07 |

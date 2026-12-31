@@ -13692,9 +13692,17 @@ if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
     ok "CLAUDE_CODE_OAUTH_TOKEN is set in the environment"
     _found_creds=1
 fi
-if [ -f "$HOME/.sandy/.secrets" ] && grep -qE '^(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN)=' "$HOME/.sandy/.secrets" 2>/dev/null; then
-    # shellcheck disable=SC2088  # a message telling the user where to look
-    ok "~/.sandy/.secrets contains a Claude credential"
+# macOS keeps the login in the Keychain, where a launch reads it. Existence
+# only: without -w or -g, security prints attributes, never the secret, and
+# does not prompt.
+if [ "$OS" = "macos" ] && command -v security >/dev/null 2>&1 \
+   && security find-generic-password -s "Claude Code-credentials" -a "$(whoami)" >/dev/null 2>&1; then
+    ok "Claude Code login found in the macOS Keychain (seeded fresh each launch)"
+    _found_creds=1
+fi
+_secrets="${SANDY_HOME:-$HOME/.sandy}/.secrets"
+if [ -f "$_secrets" ] && grep -qE '^(ANTHROPIC_API_KEY|CLAUDE_CODE_OAUTH_TOKEN)=' "$_secrets" 2>/dev/null; then
+    ok "$_secrets contains a Claude credential"
     _found_creds=1
 fi
 if [ "$_found_creds" -eq 0 ]; then
@@ -15903,6 +15911,7 @@ SANDY_VERBOSE="${SANDY_VERBOSE:-0}"
 # want the CLI flag to win over per-project and user config. The override is
 # applied just before agent resolution.
 SANDY_AGENT_OVERRIDE=""
+_sandy_past_ddash=false
 REMAINING_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -15967,6 +15976,24 @@ while [ $# -gt 0 ]; do
             echo "[sandy] ERROR: --sizes is only accepted with --print-state (e.g. sandy --print-state --sizes)" >&2
             exit 1
             ;;
+        # These commands are read only as the FIRST argument, long before this
+        # loop. Later on the line they used to go to the agent, which does not
+        # know them (#671). Not --version or --help: the agents have those.
+        # After a -- everything is the agent's.
+        --accounts|--ack-report|--approvals|--doctor|--exec|\
+        --fingerprint-token|--gc|--list|--login|--print-briefs|\
+        --print-schema|--print-state|--print-version|--provision|\
+        --prune-orphans|--remove-sandbox|--reset-sandbox|--restart|\
+        --restore-sessions|--rsync|--rsync-from|--stop-all|--unlock|\
+        --validate-config)
+            if [ "$_sandy_past_ddash" = true ]; then
+                REMAINING_ARGS+=("$1")
+            else
+                echo "[sandy] ERROR: $1 must be the first argument: sandy $1 ... (its own options, such as --workspace PATH, go after it)" >&2
+                exit 1
+            fi
+            ;;
+        --)           _sandy_past_ddash=true; REMAINING_ARGS+=("$1") ;;
         *)            REMAINING_ARGS+=("$1") ;;
     esac
     shift
@@ -30704,6 +30731,23 @@ load_antigravity_credentials() {
         _sandy_agy_settings_sync none || { _sandy_daemon_fatal; exit 1; }
     fi
 }
+
+# An unrecognised SANDY_<AGENT>_AUTH used to match no branch of its loader: a
+# working credential was dropped and the launch blamed a missing one (#615).
+# Named here and read as auto, before any loader runs or the value is passed to
+# the container. Claude's and Antigravity's own loaders do the same.
+_sandy_auth_mode_check() {   # $1 = key  $2 = its values, comma-separated
+    local _v="${!1:-auto}" _shown="(value not shown)"
+    case ",$2," in *",$_v,"*) return 0 ;; esac
+    # Shown only when it looks like a mistyped word, not a pasted credential.
+    case "$_v" in *[!A-Za-z0-9._-]*) ;; *) [ "${#_v}" -gt 40 ] || _shown="$_v" ;; esac
+    warn "$1=$_shown is not one of ${2//,/, }; using auto."
+    printf -v "$1" '%s' auto
+}
+if _sandy_agent_has gemini; then _sandy_auth_mode_check SANDY_GEMINI_AUTH auto,api_key,oauth,adc; fi
+if _sandy_agent_has codex; then _sandy_auth_mode_check SANDY_CODEX_AUTH auto,api_key,oauth; fi
+if _sandy_agent_has opencode; then _sandy_auth_mode_check SANDY_OPENCODE_AUTH auto,api_key,oauth; fi
+if _sandy_agent_has grok; then _sandy_auth_mode_check SANDY_GROK_AUTH auto,api_key,oauth; fi
 
 if [ "${_SANDY_AGENT_ALL_ALIAS:-0}" = 1 ]; then
     # Announced in README ## Deprecated (2.13.0, removal 3.0.0; #635). Once per

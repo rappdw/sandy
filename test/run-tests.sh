@@ -49516,6 +49516,76 @@ unset _S309_D _S309_NOJQ _S309_NONE _S309_U _S309_N _s309_r _s309_name
 fi
 echo ""
 
+# ============================================================
+section "§310: an invalid SANDY_<AGENT>_AUTH is named and read as auto (#615); a flag sandy knows only as its first argument is refused later on the line, not handed to the agent (#671); the doctor sees a macOS Keychain login without reading it (#622)"
+# ============================================================
+# (1)-(5) real launches through the §A6 docker stub, read from the recorded
+# argv. (6)-(8) every fast-path command found in sandy itself, so a new one
+# that is not refused fails here. (9)-(12) the real doctor.sh with fake
+# `uname` and `security`.
+_fx_a6
+_a6_bg s310cx _a6_launch s310cx SANDY_AGENT=codex SANDY_CODEX_AUTH=openai-api OPENAI_API_KEY=sk-fixture-310
+_a6_bg s310gm _a6_launch s310gm SANDY_AGENT=gemini SANDY_GEMINI_AUTH=key GEMINI_API_KEY=fixture-310
+_a6_bg s310oc _a6_launch s310oc SANDY_AGENT=opencode SANDY_OPENCODE_AUTH=nope ANTHROPIC_API_KEY=sk-fixture-310
+_a6_bg s310gk _a6_launch s310gk SANDY_AGENT=grok "SANDY_GROK_AUTH=xai secret/310" XAI_API_KEY=xai-fixture-310
+_a6_bg s310ok _a6_launch s310ok SANDY_AGENT=codex SANDY_CODEX_AUTH=api_key OPENAI_API_KEY=sk-fixture-310
+_a6_bg s310fw _a6_launch s310fw SANDY_AGENT=claude ANTHROPIC_API_KEY=sk-fixture-310 -- -p fixture -- --list
+_s310_auth() {   # $1 = CASE  $2 = KEY  $3 = the value as shown
+    grep -qF "$2=$3 is not one of " "$_A6_DIR/$1/out" && grep -qF "; using auto." "$_A6_DIR/$1/out" \
+        && _a6_pair "$(_a6_agent_args "$1")" -e "$2=auto" && ! grep -qi 'no .*credentials found' "$_A6_DIR/$1/out"
+}
+_a6_join s310cx; check "§310(1) codex: the bad value is named, the launch uses auto and the key is not reported missing" _s310_auth s310cx SANDY_CODEX_AUTH openai-api
+_a6_join s310gm; check "§310(2) gemini: the same" _s310_auth s310gm SANDY_GEMINI_AUTH key
+_a6_join s310oc; check "§310(3) opencode: the same" _s310_auth s310oc SANDY_OPENCODE_AUTH nope
+_a6_join s310gk; check "§310(4) grok: the same, and a value that is not a plain word is not printed" _s310_auth s310gk SANDY_GROK_AUTH "(value not shown)"
+_a6_join s310ok; check "§310(5) a valid value is passed on unchanged with no warning" \
+    bash -c '! grep -q "is not one of" "$1" && grep -qx "SANDY_CODEX_AUTH=api_key" "$2"' _ "$_A6_DIR/s310ok/out" "$(_a6_agent_args s310ok)"
+_a6_join s310fw; check "§310(6) after -- the same word is the agent's: the launch runs and the refusal does not fire" \
+    bash -c '[ "$1" = 0 ] && ! grep -q "must be the first argument" "$2" && [ -n "$3" ]' _ "$_A6_RC" "$_A6_DIR/s310fw/out" "$(_a6_agent_args s310fw)"
+
+_S310_D="$(cd "$(mktemp -d)" && pwd -P)"   # macOS: mktemp -d returns a symlink
+mkdir -p "$_S310_D/bin" "$_S310_D/home" "$_S310_D/ws"
+printf '#!/bin/sh\n: > "%s/docker-called"\nexit 1\n' "$_S310_D" > "$_S310_D/bin/docker"
+# --version and --help are flags of the agents too, and stay theirs.
+_S310_FLAGS="$(grep -E '^if \[\[ "\$\{1:-\}" ==' "$SANDY_SCRIPT" | grep -oE '"--[a-z][a-z-]*"' | tr -d '"' | grep -vxE -- '--(version|help|print-protected-paths)' | sort -u)"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/security.log"\n[ "${S310_KC:-0}" = 1 ]\n' "$_S310_D" > "$_S310_D/bin/security"
+printf '#!/bin/sh\n[ "${1:-}" = -s ] && [ -n "${S310_OS:-}" ] && { echo "$S310_OS"; exit 0; }\nexec %s "$@"\n' "$(command -v uname)" > "$_S310_D/bin/uname"
+chmod +x "$_S310_D/bin/docker" "$_S310_D/bin/security" "$_S310_D/bin/uname"
+_s310_one() {
+    local rc=0
+    ( cd "$_S310_D/ws" && env -i PATH="$_S310_D/bin:$PATH" HOME="$_S310_D/home" SANDY_HOME="$_S310_D/home/.sandy" bash "$SANDY_SCRIPT" --agent claude "$1" x </dev/null > "$_S310_D/f$1" 2>&1 ) || rc=$?
+    if [ "$rc" = 1 ] && grep -qF -- "$1 must be the first argument: sandy $1" "$_S310_D/f$1"; then : > "$_S310_D/ok$1"; fi
+}
+_s310_n=0
+for _s310_f in $_S310_FLAGS; do
+    _s310_one "$_s310_f" &
+    _s310_n=$((_s310_n + 1)); [ $((_s310_n % ${SANDY_TEST_INNER_JOBS:-4})) -ne 0 ] || wait
+done
+wait
+_S310_BAD=""
+for _s310_f in $_S310_FLAGS; do [ -e "$_S310_D/ok$_s310_f" ] || _S310_BAD="$_S310_BAD $_s310_f"; done
+check "§310(7) each of the $_s310_n first-argument commands is refused after another flag, naming the right form (not refused:${_S310_BAD:- none})" \
+    bash -c '[ -z "$1" ] && [ "$2" -ge 20 ]' _ "$_S310_BAD" "$_s310_n"
+check "§310(8) ...before docker is called" test ! -e "$_S310_D/docker-called"
+
+_s310_doc() { env -i PATH="$_S310_D/bin:$PATH" HOME="$_S310_D/home" S310_OS="$1" S310_KC="$2" "${@:3}" bash "$(dirname "$SANDY_SCRIPT")/doctor.sh" </dev/null > "$_S310_D/doc" 2>&1 || true; }
+rm -f "$_S310_D/security.log"; _s310_doc Darwin 1 A=b
+check "§310(9) macOS with the Keychain item: reported as found, no missing-credentials warning" \
+    bash -c 'grep -q "Keychain" "$1" && ! grep -q "No Claude credentials" "$1"' _ "$_S310_D/doc"
+check "§310(10) ...asking only whether it exists: never -w or -g, which read the secret" \
+    bash -c 'grep -q "Claude Code-credentials" "$1" && ! grep -qE "(^| )-[a-z]*[wg]( |$)" "$1"' _ "$_S310_D/security.log"
+_s310_doc Darwin 0 A=b
+check "§310(11) macOS without it: the warning is still given" grep -q "No Claude credentials" "$_S310_D/doc"
+rm -f "$_S310_D/security.log"; mkdir -p "$_S310_D/sh2"; echo 'CLAUDE_CODE_OAUTH_TOKEN=fixture' > "$_S310_D/sh2/.secrets"
+_s310_doc Linux 1 SANDY_HOME="$_S310_D/sh2"
+check "§310(12) Linux never calls security, and .secrets is read from \$SANDY_HOME" \
+    bash -c '[ ! -e "$1" ] && grep -qF "$2/.secrets contains a Claude credential" "$3"' _ "$_S310_D/security.log" "$_S310_D/sh2" "$_S310_D/doc"
+_a6_done
+rm -rf "$_S310_D"
+unset _S310_D _S310_FLAGS _S310_BAD _s310_n _s310_f
+unset -f _s310_auth _s310_one _s310_doc
+echo ""
+
 # BEGIN SUMMARY
 # ============================================================
 # Summary

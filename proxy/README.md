@@ -36,7 +36,8 @@ The proxy runs in one of two policies (set by the launcher from
 `SANDY_EGRESS`):
 
 - **permissive** (`SANDY_EGRESS=permissive`) — block only private/LAN/link-local/
-  CGNAT/metadata destinations; allow all internet. DNS answers any well-formed
+  CGNAT/metadata destinations (`169.254.169.254`, Azure's `168.63.129.16`) and
+  `0.0.0.0/8`; allow all internet. DNS answers any well-formed
   name with the proxy IP; the forward path resolves the real address and refuses
   it only if it's private (resolving-then-checking also defeats DNS rebinding).
   `allow` is a LAN-**exception** list (e.g. a local registry, or
