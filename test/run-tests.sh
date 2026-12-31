@@ -6668,7 +6668,7 @@ _S91_SANDY="$(cd "$(dirname "$0")/.." && pwd)/sandy"
 # Curated exception lists -- each entry is an intentional, hand-verified
 # exception to the parser<->cli_flags identity, not a loophole papering over
 # drift. See the independently-verified framing facts this PR was built on.
-_S91_SUBOPT="--dry-run --yes --idle-for --keep-approvals --keep-history --purge-history --sandbox --orphans --fix --all --dest-workspace --dest-sandy-home --src-workspace --src-sandy-home --no-workspace --exclude --json"   # sub-options of a parent flag (--gc/--stop-all/--update-sessions/--reset-sandbox/--remove-sandbox/--doctor/--provision/--rsync/--rsync-from); not standalone cli_flags entries, must instead appear in >=1 description
+_S91_SUBOPT="--dry-run --yes --idle-for --keep-approvals --keep-history --purge-history --sandbox --orphans --fix --all --dest-workspace --dest-sandy-home --src-workspace --src-sandy-home --no-workspace --exclude --json --usage --long --running"   # sub-options of a parent flag (--gc/--stop-all/--update-sessions/--reset-sandbox/--remove-sandbox/--doctor/--provision/--rsync/--rsync-from/--list); not standalone cli_flags entries, must instead appear in >=1 description
 _S91_PRIVATE="--print-protected-paths"                        # real, private/debug fast-path flag; deliberately unadvertised
 _S91_FORWARDED="--resume"                                     # a real cli_flags entry with ZERO parser cases (forwarded verbatim to the agent, sandy:4103/4127)
 
@@ -49356,6 +49356,164 @@ check "§308(16) the key unset or empty in the container (an older launcher): no
 rm -rf "$_S308_D"
 unset _S308_D _S308_TMPL _S308_BLK _S308_CALL _S308_V1 _S308_V2 _S308_SHA1 _S308_SHA2 _S308_H _S308_HA _S308_HB _S308_RC _S308_OUT _S308_OA _S308_O1 _S308_INO1 _S308_INO2
 unset -f _s308_sha _s308_src _s308_run _s308_helper _s308_home _s308_clean
+echo ""
+
+# ============================================================
+section "§309: sandy --list prints one aligned row per sandbox from the same data as --print-state and --accounts --json, shows what it does not know as ?, prints no control character and follows no link from a sandbox, and calls no Docker (#759)"
+# ============================================================
+# Real: sandy, jq/node, the filesystem. Fake: a `docker` stub that only records
+# that it was called. The reference is the two JSON documents themselves, read
+# by python, so the table cannot drift from them.
+if ! command -v jq >/dev/null 2>&1 && ! command -v node >/dev/null 2>&1; then
+    skip "§309 needs jq or node on the host"
+else
+_S309_D="$(cd "$(mktemp -d)" && pwd -P)"   # macOS: mktemp -d returns a symlink
+_S309_NOJQ=""; _S309_NONE="$_S309_D/none"
+_path_farm "$_S309_NONE" jq node docker
+if command -v jq >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then _S309_NOJQ="$_S309_D/nojq"; _path_farm "$_S309_NOJQ" jq docker; fi
+cat > "$_S309_D/drive.py" <<'PYEOF'
+import json, os, re, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+SANDY, D, NOJQ, NONE = sys.argv[1:5]
+H = os.path.join(D, "home"); SH = os.path.join(H, ".sandy"); SB = os.path.join(SH, "sandboxes")
+BIN = os.path.join(D, "bin"); CALLED = os.path.join(D, "docker-called")
+for p in (BIN, SB, os.path.join(H, "dev", "web"), os.path.join(H, "dev", "caf\u00e9 one")): os.makedirs(p)
+with open(os.path.join(BIN, "docker"), "w") as f: f.write('#!/bin/sh\n: > "%s"\nexit 1\n' % CALLED)
+os.chmod(os.path.join(BIN, "docker"), 0o755)
+
+def res(name, ok, got=None):
+    print("%s\t%s" % ("ok" if ok else "bad", name if ok else "%s (got: %s)" % (name, ascii(got)[:300])))
+def run(args, path=None, sh=SH, **extra):
+    e = {"PATH": BIN + ":" + (path or os.environ["PATH"]), "HOME": H, "SANDY_HOME": sh, "LC_ALL": os.environ.get("S309_LC", "C")}
+    e.update(extra)
+    p = subprocess.run(["bash", SANDY] + args, env=e, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+def runs(calls):   # independent read-only calls, side by side, results in order
+    with ThreadPoolExecutor(int(os.environ.get("SANDY_TEST_INNER_JOBS") or 4)) as x: return list(x.map(lambda c: run(*c[:1], **(c[1] if len(c) > 1 else {})), calls))
+def iso(t): return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+def mk(name, ws=None, agents=None, used=None, marker=None, ver="2.17.0"):
+    b = os.path.join(SB, name); os.makedirs(os.path.join(b, "claude"))
+    if ws is not None:
+        with open(os.path.join(b, "WORKSPACE.json"), "w") as f: f.write('{\n  "workspace_path": "%s"\n}\n' % ws)
+    if used is not None:
+        with open(os.path.join(b, ".sandy_last_version"), "w") as f: f.write(ver + "\n")
+        os.utime(os.path.join(b, ".sandy_last_version"), (used, used))
+    m = {"schema": 1}
+    if agents is not None: m["agents"] = agents
+    m.update(marker or {})
+    if agents is not None or marker:
+        with open(os.path.join(b, "sandy-session.json"), "w") as f:
+            f.write("{\n" + ",\n".join('  "%s": %s' % (k, json.dumps(v)) for k, v in m.items()) + "\n}\n")
+    return b
+def usage(b, cred, kind, now, d7=86400, d5=3600):
+    os.makedirs(os.path.join(b, "claude", "rate-limits"), exist_ok=True)
+    w = lambda p, d: {"used_percentage": p, "resets_at": int(now + d), "resets_at_utc": iso(now + d)}
+    with open(os.path.join(b, "claude", "rate-limits", "rate-limits-latest.json"), "w") as f:
+        json.dump({"captured_at": iso(now - 60), "credential": cred, "credential_kind": kind, "seven_day": w(15.0, d7), "five_hour": w(42.5, d5)}, f)
+def login(b, email):
+    with open(os.path.join(b, "claude", ".claude.json"), "w") as f: json.dump({"oauthAccount": {"emailAddress": email}}, f)
+def tok(fp): return {"cred_mode": "oauth-token", "credentials": {"claude": {"kind": "oauth-token", "fingerprint": fp, "since": "2026-10-01T00:00:00Z"}}}
+
+NOW = time.time(); T = 1790000000
+web = os.path.join(H, "dev", "web"); cafe = os.path.join(H, "dev", "caf\u00e9 one")
+a = mk("web-11111111", web, ["claude", "codex"], T + 300, tok("aaaaaaaa")); usage(a, "aaaaaaaa", "oauth-token", NOW)
+mk("old-22222222", os.path.join(H, "dev", "gone"), None, T + 200)                       # agents unknown, workspace gone
+mk("bare-33333333")                                                                      # nothing recorded at all
+b = mk("cafe-44444444", cafe, ["claude"], T + 400, {"cred_mode": "full"}); login(b, "dev@example.com"); usage(b, "12345678", "login", NOW, d5=-5)
+c = mk("swap-55555555", web, ["claude"], T + 100, tok("bbbbbbbb")); usage(c, "aaaaaaaa", "oauth-token", NOW)  # recorded for another token
+e = mk("evil-66666666", "/nowhere/x", ["claude"], T, {"cred_mode": "full"}); login(e, "x\u001b]0;pwn\u0007@e\u009b.example")
+l = mk("link-77777777", web, ["codex"], T - 100, {"cred_mode": "full"})
+host = os.path.join(D, "host.json")
+with open(host, "w") as f: json.dump({"oauthAccount": {"emailAddress": "leak@host.example"}}, f)
+os.symlink(host, os.path.join(l, "claude", ".claude.json"))
+usage(l, "", "login", NOW); rl = os.path.join(l, "claude", "rate-limits"); os.rename(rl, os.path.join(D, "rl")); os.symlink(os.path.join(D, "rl"), rl)
+with open(os.path.join(SH, "credential-labels"), "w") as f: f.write("aaaaaaaa personal\n")
+os.makedirs(os.path.join(SB, ".web-11111111.lock"))
+with open(os.path.join(SB, ".web-11111111.lock", "pid"), "w") as f: f.write("%d\n" % os.getpid())
+
+def cells(line): return re.split(r" {2,}", line)
+def table(out):
+    ls = out.splitlines(); return cells(ls[0]), {cells(x)[0]: cells(x) for x in ls[1:]}, [cells(x)[0] for x in ls[1:]]
+def names(out): return sorted(table(out)[2]) if out else []
+
+st = {s["name"]: s for s in json.loads(run(["--print-state"])[1])["sandboxes"]}
+if os.path.exists(CALLED): os.remove(CALLED)
+with open(os.path.join(e, "WORKSPACE.json"), "w", encoding="utf-8") as f: f.write('{\n  "workspace_path": "/nowhere/\u001b[2Jx\u009b1m\u202ey"\n}\n')
+L = ["--list"]
+(rc, out, err), A, U, G, J, T0, F1, F2, F3, F4, R0 = runs([[L], [L + ["--accounts"]], [L + ["--usage"]], [L + ["--long", "--usage", "--sizes"]], [["--accounts", "--json"]], [["--accounts"]],
+    [L + ["--running"]], [L + ["--orphans"]], [L + ["--agent", "codex"]], [L + ["--agent=codex", "--running"]], [L + ["--workspace", web]]])
+called = os.path.exists(CALLED)
+hd, rows, order = table(out)
+res("§309(1) --list exits 0 with a header and one row per sandbox, stderr empty", rc == 0 and err == "" and hd == ["SANDBOX", "WORKSPACE", "EXISTS", "LAST USED (UTC)", "AGENTS"] and len(rows) == 7, (rc, out, err))
+q = lambda v: "?" if v is None or v == "" else v
+tilde = lambda p: p.replace(H + "/", "~/", 1) if p else p
+want = {n: [n, q(tilde(s["workspace_path"])), {True: "yes", False: "no", None: "?"}[s["workspace_exists"]], q(s["last_used_at"]), ",".join(s["agents"]) if s["agents"] else "?"] for n, s in st.items() if n != "evil-66666666"}
+res("§309(2) every cell is --print-state's value (home as ~), and an unknown one is ?", len(want) == 6 and all(rows.get(n) == w for n, w in want.items()), {n: (rows.get(n), w) for n, w in want.items() if rows.get(n) != w})
+res("§309(3) a sandbox with nothing recorded is a full row of ?", rows["bare-33333333"] == ["bare-33333333", "?", "?", "?", "?"], rows["bare-33333333"])
+res("§309(4) most recently used first, unknown last", order == ["cafe-44444444", "web-11111111", "old-22222222", "swap-55555555", "evil-66666666", "link-77777777", "bare-33333333"], order)
+rc, ac, _ = A
+hd2, r2, _o = table(ac)
+aj = J[1]
+acc = {s["sandbox"]: s for s in json.loads(aj)["sandboxes"]}
+def cred(s):
+    k = s["accounts"].get("claude") or {}
+    return k.get("credential_label") or k.get("credential_fingerprint") or k.get("email") or ("(%s)" % k["problem"] if k.get("problem") else "?")
+w2 = {n: [n, s["session"], cred(s)] for n, s in acc.items() if n != "evil-66666666"}
+res("§309(5) --accounts shows session and Claude credential exactly as --accounts --json has them", rc == 0 and hd2 == ["SANDBOX", "SESSION", "CLAUDE CREDENTIAL"] and len(r2) == 7 and all(r2.get(n) == w for n, w in w2.items()), (hd2, r2, w2))
+res("§309(6) label, then fingerprint, then email; running only for a live lock", r2["web-11111111"][1:] == ["running", "personal"] and r2["swap-55555555"][1:] == ["stopped", "bbbbbbbb"] and r2["cafe-44444444"][1:] == ["stopped", "dev@example.com"], r2)
+rc, us, _ = U
+hd3, r3, _o = table(us)
+res("§309(7) --usage shows the recorded windows for the current credential", rc == 0 and r3["web-11111111"][1:5] == ["personal", "15%", iso(NOW + 86400), "42%"] and r3["web-11111111"][6] == iso(NOW - 60), (hd3, r3["web-11111111"]))
+res("§309(8) a window whose reset has passed is ?, the other one stays", r3["cafe-44444444"][2] == "15%" and r3["cafe-44444444"][4:6] == ["?", "?"], r3["cafe-44444444"])
+res("§309(9) usage recorded for another token is not shown as this credential's", r3["swap-55555555"][1:] == ["bbbbbbbb"] + ["?"] * 5, r3["swap-55555555"])
+rc, lg, _ = G
+hd4, r4, _o = table(lg)
+res("§309(10) --long keeps the default columns and adds version, session and credential; --sizes adds a size", rc == 0 and hd4[1:8] == ["WORKSPACE", "EXISTS", "LAST USED (UTC)", "AGENTS", "VERSION", "SESSION", "CLAUDE CREDENTIAL"] and hd4[-1] == "SIZE" and all(re.match(r"^[0-9.]+[KMG]$", r[-1]) and len(r) == len(hd4) for r in r4.values()) and r4["web-11111111"][5] == "2.17.0", (hd4, r4))
+allout = out + ac + us + lg + T0[1]
+res("§309(11) no control character, C1 or bidi override from a sandbox reaches the terminal, from --accounts either, and the hostile sandbox still has its row",
+    not re.search("[\x00-\x09\x0b-\x1f\x7f\x80-\x9f\u202a-\u202e\u2066-\u2069]", allout) and "evil-66666666" in rows and "evil-66666666" in r2 and "pwn" in ac, [ac, rows.get("evil-66666666")])
+res("§309(12) a linked account file or rate-limits directory is not followed", "leak@host" not in allout and r2["link-77777777"][1] == "stopped" and r3["link-77777777"][2:] == ["?"] * 5, (r2["link-77777777"], r3["link-77777777"]))
+f = lambda *x: names(run(["--list"] + list(x))[1])
+run_, orph, cod, both = (names(x[1]) for x in (F1, F2, F3, F4))
+res("§309(13) --running, --orphans, --agent and --workspace select, and combine", run_ == ["web-11111111"] and orph == ["evil-66666666", "old-22222222"] and cod == ["link-77777777", "web-11111111"] and both == ["web-11111111"],
+    (run_, orph, cod, both))
+rm = run(["--remove-sandbox", "--orphans", "--dry-run"])[1]
+res("§309(14) --orphans lists what --remove-sandbox --orphans would remove", all((n in rm) == (n in orph) for n in rows), rm)
+slug = subprocess.run(["bash", "-c", 'eval "$(sed -n \'/^sha256()/p;/^_sandy_slug_for()/,/^}/p\' "$1")"; _sandy_slug_for "$2"', "_", SANDY, web], capture_output=True, text=True).stdout.strip()
+r0 = R0
+os.rename(os.path.join(SB, "swap-55555555"), os.path.join(SB, slug))
+res("§309(15) --workspace shows that workspace's sandbox, with --accounts too, and is an error when it has none", r0[0] == 1 and r0[1] == "" and f("--workspace", web) == [slug] and f("--accounts", "--workspace=" + web) == [slug], (r0, slug))
+none = run(["--list", "--agent", "grok"]); empty = run(["--list"], sh=os.path.join(D, "nohome"))
+res("§309(16) no match and no sandboxes both exit 0 with a note on stderr and nothing on stdout", all(x[0] == 0 and x[1] == "" and x[2] for x in (none, empty)), (none, empty))
+bad = runs([[L + x] for x in (["--bogus"], ["--json"], ["--agent"], ["--agent", "nope"], ["--agent="], ["--workspace"], ["--workspace="], ["--workspace", os.path.join(D, "missing")])])
+res("§309(17) usage errors exit 1 with stdout empty, and --json names the JSON commands", all(x[0] == 1 and x[1] == "" and "[sandy] --list: " in x[2] for x in bad) and "--print-state" in bad[1][2], bad)
+res("§309(18) --list never calls docker", not called)
+utf = os.environ.get("S309_UTF8")
+if utf:
+    ls = run(["--list"], LC_ALL=utf)[1].splitlines(); col = ls[0].index("EXISTS")
+    res("§309(19) a non-ASCII path does not misalign its row", all(re.match(r"(yes|no|\?) ", x[col:]) and x[col - 1] == " " for x in ls[1:]) and any("caf\u00e9" in x for x in ls), ls)
+else: print("skip\t§309(19) needs a UTF-8 locale")
+if NOJQ:
+    x = runs([[L + ["--long", "--usage"]], [L + ["--long", "--usage"], {"path": NOJQ}]])
+    res("§309(20) node gives the same table as jq", x[0][0] == 0 and x[0] == x[1], x)
+else: print("skip\t§309(20) needs both jq and node")
+x = [run(["--list"], path=NONE), run(["--list", "--accounts"], path=NONE)]
+res("§309(21) with neither jq nor node the default table still works and --accounts says what it needs", x[0][0] == 0 and len(x[0][1].splitlines()) == 8 and x[1][0] == 1 and "jq or node" in x[1][2], x)
+PYEOF
+_S309_U="$(locale -a 2>/dev/null | grep -i -m1 -E '^(C|en_US)\.utf-?8$' || true)"
+env S309_UTF8="$_S309_U" python3 "$_S309_D/drive.py" "$SANDY_SCRIPT" "$_S309_D" "$_S309_NOJQ" "$_S309_NONE" > "$_S309_D/res" 2> "$_S309_D/err" || true
+_S309_N=0
+while IFS=$'\t' read -r _s309_r _s309_name; do
+    case "$_s309_r" in
+        skip) skip "$_s309_name" ;;
+        ok|bad) check "$_s309_name" bash -c '[ "$1" = ok ]' _ "$_s309_r" ;;
+    esac
+    _S309_N=$((_S309_N + 1))
+done < "$_S309_D/res"
+check "§309(22) the driver ran to its end: 21 results (got $_S309_N; $(tail -n 1 "$_S309_D/err"))" bash -c '[ "$1" = 21 ]' _ "$_S309_N"
+rm -rf "$_S309_D"
+unset _S309_D _S309_NOJQ _S309_NONE _S309_U _S309_N _s309_r _s309_name
+fi
 echo ""
 
 # BEGIN SUMMARY
